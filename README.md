@@ -14,7 +14,7 @@ Built with Electron and plain HTML, CSS and JavaScript.
 
 ## Install
 
-Download **Eclipse-Setup-<version>.exe** from the [latest release](https://github.com/TarkinDev/Eclipse/releases/latest) and run it. It installs for your user only (no admin prompt) and adds Eclipse to the Start menu. After that, Eclipse keeps itself up to date (see [Updates](#updates)).
+Download **Eclipse-Setup-<version>.exe** from the [latest release](https://github.com/tarkindev/Eclipse/releases/latest) and run it. It installs for your user only (no admin prompt) and adds Eclipse to the Start menu. After that, Eclipse keeps itself up to date (see [Updates](#updates)).
 
 The installer isn't code-signed, so Windows SmartScreen may say it's from an unknown publisher. Click **More info → Run anyway**.
 
@@ -44,7 +44,7 @@ Every release has an `update.json` that lists both. It is signed with an Ed25519
 
 ### Publishing a release
 
-Updates are published as GitHub Releases on the repo in `package.json` → `eclipse.updates.github` (now `TarkinDev/Eclipse`). The repo must be public, so installed copies can download without signing in, and it needs at least one commit pushed.
+Updates are published as GitHub Releases on the repo in `package.json` → `eclipse.updates.github` (now `tarkindev/Eclipse`). The repo must be public, so installed copies can download without signing in, and it needs at least one commit pushed.
 
 One-time setup:
 
