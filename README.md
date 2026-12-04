@@ -1,0 +1,235 @@
+# Eclipse
+
+A Windows desktop app for rating albums and seeing your music taste.
+
+- **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, or find it on Spotify.
+- **Taste map.** Every album you rate is a star on a map. Genres pull albums together, genre families sit around the rim, and crossover albums drift to the middle. Higher ratings are bigger and brighter, a glow shows where your best-rated albums cluster, and an eclipse marks your taste's center. Overlay a friend's profile to see where your tastes meet.
+- **Taste profile.** Your rating habits, favorite genres and decades, top artists, and a side-by-side comparison with any imported profile: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
+- **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify data exports or Last.fm. Export your own taste as a file a friend can import to compare.
+- **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
+- **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
+- **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
+
+Built with Electron and plain HTML, CSS and JavaScript.
+
+## Install
+
+Download **Eclipse-Setup-<version>.exe** from the [latest release](https://github.com/TarkinDev/Eclipse/releases/latest) and run it. It installs for your user only (no admin prompt) and adds Eclipse to the Start menu. After that, Eclipse keeps itself up to date (see [Updates](#updates)).
+
+The installer isn't code-signed, so Windows SmartScreen may say it's from an unknown publisher. Click **More info → Run anyway**.
+
+Requires Windows 10 (1809 or later) or Windows 11, with Windows PowerShell 5.1 (included with Windows).
+
+## Run from source
+
+Needs Node.js 20+ and npm.
+
+```powershell
+npm install
+npm start
+```
+
+Rating, the map and every file import work without any keys or accounts. `config.local.json` (copy it from `config.example.json`) is only needed for a Last.fm import, the Discord status or custom media shortcuts. Running from source, it goes in the project folder. In the installed app it goes in `%APPDATA%\eclipse\config.local.json`; the Import & share screen shows the path.
+
+## Updates
+
+Eclipse checks for updates when it starts and every 4 hours, and downloads them in the background. When one is ready, the sidebar shows **Restart**. Click it, or just close Eclipse: the update applies next time. The version and a **Check for updates** button are at the bottom of Import & share.
+
+There are two kinds of update:
+
+- **Code updates**: changes to the app itself (anything in `src/`). A small bundle (about 130 KB) is downloaded to `%APPDATA%\eclipse\code\<version>` and used from the next launch. The exe isn't rebuilt or reinstalled.
+- **Installer updates**: changes to what's inside the exe: the Electron version, npm dependencies, `shell/`, the build settings in `package.json` or the icon. The new installer is downloaded and runs silently when you restart or quit, and keeps your library and shortcuts.
+
+Every release has an `update.json` that lists both. It is signed with an Ed25519 key whose public half is built into the exe, and each download must match the SHA-256 in it. If anything doesn't check out, nothing is installed. If a downloaded code version fails to start twice, or throws while loading, Eclipse goes back to the previous version and won't offer that one again.
+
+### Publishing a release
+
+Updates are published as GitHub Releases on the repo in `package.json` → `eclipse.updates.github` (now `TarkinDev/Eclipse`). The repo must be public, so installed copies can download without signing in, and it needs at least one commit pushed.
+
+One-time setup:
+
+1. `npm run keygen` makes the signing key. The private key goes to `%USERPROFILE%\.eclipse-release\update-signing-key.pem`, outside the project. **Back it up somewhere safe and never commit it.** Installed copies accept only updates signed with it. If it's lost, everyone has to reinstall from a new installer by hand. (Already done for this project.)
+2. Make a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for the repo with **Contents: Read and write**.
+
+Each release:
+
+```powershell
+$env:GH_TOKEN = "<your token>"; npm run release -- --bump patch --notes "What changed"
+```
+
+`--bump patch` (or `minor`, `major`) raises the version in `package.json`. The script compares what's inside the exe with the last release and builds a new installer only when it changed. Otherwise it publishes just the code bundle. Add `--installer` to force a new installer anyway.
+
+Other commands:
+
+- `npm run build:win` builds only the installer, in `dist\Eclipse-Setup-<version>.exe`, without publishing anything.
+- `npm run release -- --local <folder> --base-url <url>` writes a release to a folder instead of GitHub. Serve the folder at that URL and start a built Eclipse with `ECLIPSE_UPDATE_URL=<url>/update.json` to test updates end to end. Plain http is allowed only when `ECLIPSE_UPDATE_URL` is set.
+
+Changing `eclipse.updates.github` changes what's built into the exe, so copies that are already installed keep checking the old repo until they get one installer update from it.
+
+## Where your data lives
+
+Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as you go and never leaves your computer. Preferences such as the Discord status switches and the cover source are in `prefs.json` in the same folder, and covers you added from your computer are in `covers`. The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
+
+## Ratings and genres
+
+Ratings are stored on a 1–10 scale and shown as half stars. In the album panel, click a star (click the left half for a half star), or use the arrow keys. Press 0–5 for whole stars and Delete to clear.
+
+Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The sidebar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
+
+## Album covers
+
+Covers come from the [Cover Art Archive](https://coverartarchive.org) by default. Under **Import & share → Album covers** you can switch to Apple Music or Deezer. Both are often sharper and cover more albums. When the chosen source has no cover for an album, Eclipse tries the other two. Switching sources updates every cover you haven't picked yourself, in the background; the sidebar shows how many are left. Apple Music allows about 20 searches a minute, so a large library takes a while.
+
+To change one album's cover, open it and click **Change cover** on the artwork (**Add cover** when it has none). The picker offers:
+
+- **Cover Art Archive:** every edition of the album with artwork (vinyl, regional and deluxe releases), when the album is matched on MusicBrainz.
+- **Apple Music** and **Deezer:** search results for the album. Edit the search if the name differs there.
+- **Your own:** choose an image file, paste one with Ctrl+V, drop one onto the picker, or use an image link (https only). You can also drop an image straight onto the cover in the album panel.
+
+Images you add from your computer are scaled to at most 1200 px and saved in `%APPDATA%\eclipse\covers`. They show in Eclipse and on share cards, but Discord and exported profiles can't use them, so those show no cover for that album. Covers you picked never change automatically. **Use original cover** in the picker goes back to the automatic one.
+
+## How the taste map is built
+
+1. The 36 most common genres in view become anchor points. Each one starts in its family's arc of the rim (Metal, Punk, Rock, Folk & country, Blues, Jazz, Soul & R&B, Hip hop, Reggae, Latin & global, Pop, Electronic, Ambient & experimental, Classical). Musically close families sit side by side.
+2. Genres that often appear on the same albums pull toward each other. Every genre repels the others so labels stay readable.
+3. Each album sits at the weighted average of its genres, so a jazz-rap record lands between Jazz and Hip hop.
+4. Overlapping stars are pushed apart, and the layout is seeded from each album's name, so the map stays the same between visits. Rating an album changes its size and brightness, and moves it only enough to keep stars from overlapping.
+
+Your **taste center** is the average position of your albums, weighted toward your highest ratings. **Genre match** in comparisons is the cosine similarity of two people's rating-weighted genre profiles, blending specific genres (60%) and families (40%).
+
+## Importing
+
+Every import shows a preview first. Then choose:
+
+- **Add to my library.** The albums become yours. Ratings you've already given are never overwritten.
+- **Keep as a profile to compare.** For someone else's taste. It stays separate and shows as rings on your map.
+
+| Source | What to export | What Eclipse reads |
+| --- | --- | --- |
+| RateYourMusic | Profile → *Export your data* (CSV) | Ratings (same half-star scale) and reviews |
+| Album of the Year | albumoftheyear.org → Settings → export your ratings (CSV) | Ratings, converted from 0–100 to half stars (85 → 4½★; 0 counts as ½★, a blank as unrated), review text and the date you rated |
+| Spreadsheet (CSV) | Any CSV with **artist** and **album** columns | Optional rating/score (5-star, 10- or 100-point, detected automatically), year, plays, review. A CSV with one row per play and a **track** column becomes play counts per album. |
+| Spotify library | Account → Privacy → *Download your data* → `YourLibrary.json` | Saved albums, plus albums with 3+ saved songs |
+| Spotify history | *Extended streaming history* → `Streaming_History_Audio_*.json` | Plays per album (streams over 30 s; albums with 5+ plays) |
+| Eclipse profile | A friend's *Export profile…* file | Ratings and genres, so no lookups needed |
+| Last.fm | A username | Top 300 albums by play count |
+
+### Album of the Year
+
+AOTY added a ratings export (CSV) to its settings page in April 2026. Use the **Album of the Year** card so the file is read on AOTY's 0–100 scale. Eclipse finds the artist, album, rating, release-year, review and rated-date columns by name. It skips site-average columns such as "Critic Score" or "User Score", and it handles a single "Artist - Album" column. If a file can't be read, the error lists the columns it found.
+
+### Last.fm
+
+Last.fm only allows account data to be read with an API key owned by a **Last.fm Pro** member. A free key gets "Pro Required". With a Pro member's key:
+
+1. Create an API account at <https://www.last.fm/api/account/create>.
+2. Copy `config.example.json` to `config.local.json` and put the key in `lastfm.apiKey`. Optionally set `lastfm.username` to pre-fill the import box.
+
+Keys are only read by the app's main process and are never sent to the window's page. Without Pro, export your scrobbles to CSV with any scrobble-export tool and import that file under **Spreadsheet**.
+
+## Share cards
+
+Every **Share** button opens a share sheet with a live preview. Pick a format (Story 1080×1920, Square 1080×1080, Wide 1200×630) and a theme (dark or light), then **Copy image** or **Save PNG…**. The format, theme and the name you put on cards are remembered.
+
+| Card | Where to find Share | What's on it |
+| --- | --- | --- |
+| Album | Album panel (rated albums) | Cover, title, artist, your stars and rating word. Your review only if you tick **Include your review**. |
+| Taste profile | Taste profile header, Import & share | Your four favorite covers, rating personality, albums rated, average, home family and top genres. |
+| Taste match | “You and …” card on Taste profile, Import & share | Genre match as an eclipse (the closer your tastes, the more the two discs overlap), albums in common, rating agreement and albums you both love. |
+| Taste map | Taste map controls, Import & share | Your whole map, plus your taste center's families. Includes the friend you're comparing with on the map, if any. |
+
+Cards use the app's palette: black, white and grays, with color only in the artwork. Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
+
+## Discord status
+
+Eclipse can set your Discord status (Rich Presence) through the Discord desktop app running on the same computer. It's off until you turn it on under **Import & share → Discord status**.
+
+- **While music plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. When the album is in your library, its cover is shown (unless it's an image from your computer) and others see an **Album on MusicBrainz** button.
+- **Otherwise:** *Playing Eclipse*, with the view you have open (library, taste map, comparing tastes, taste profile or importing) and how many albums you've rated. The names of friends you compare with are never shown.
+
+Switches let you hide what's playing or your ratings. Turning the status off clears it. Discord also clears it when Eclipse closes.
+
+Discord needs an application ID to show a status. To make one:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and click **New Application**. Name it **Eclipse**; Discord shows this name in your status.
+2. Copy the **Application ID** from General Information.
+3. Put it in `config.local.json` as a quoted string: `"discord": { "clientId": "123456789012345678" }`.
+4. Optional: under **Rich Presence → Art Assets**, upload a square image named `eclipse`. It's shown when there's no album cover.
+
+Eclipse talks to Discord only through Discord's local pipe on your computer. If Discord isn't open, Eclipse keeps trying every 15 seconds. Spotify sets its own Discord status, so with Spotify you may see both.
+
+## Keyboard shortcuts
+
+Global media shortcuts work from any app:
+
+| Action     | Default shortcut             |
+| ---------- | ---------------------------- |
+| Play/pause | `Ctrl + Alt + Shift + Space` |
+| Next       | `Ctrl + Alt + Shift + →`     |
+| Previous   | `Ctrl + Alt + Shift + ←`     |
+
+Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
+
+In the app, **Esc** closes the album panel. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
+
+## How media control works
+
+Eclipse uses [`win-media-control-enhanced`](https://www.npmjs.com/package/win-media-control-enhanced) (MIT) to read the current Windows media session and send play/pause, next and previous to it, through PowerShell scripts, so there's nothing native to compile. Artwork is read by `src/main/smtc-artwork.ps1`, one long-running PowerShell process that compiles a few lines of C# against Windows metadata already on the system. These processes run with `-ExecutionPolicy Bypass` for that process only. No system setting is changed.
+
+**Rate this album** matches the playing track's artist and album name on MusicBrainz. Some apps (many browser tabs) don't report an album name. For those, search for the album in the Library instead.
+
+## Project layout
+
+```
+shell/                 inside the exe; changing it needs a new installer
+  boot.js              entry point: picks the newest code that fits this exe, runs it
+  updater.js           checks update.json, downloads code bundles and installers
+  common.js            versions, code bundle format, manifest signatures
+  update-public-key.pem  verifies updates (the private key is never in the project)
+scripts/
+  release.js           builds and publishes releases (npm run release, build:win)
+  keygen.js            makes the signing key pair (npm run keygen)
+src/                   the app code; ships as code updates
+  main/
+    main.js            window, IPC, background genre tagging, imports
+    store.js           the library file: albums, ratings, profiles
+    musicbrainz.js     album search, lookup and genres (rate-limited queue)
+    covers.js          cover providers, automatic covers and covers you add
+    importers.js       RateYourMusic, Album of the Year, CSV, Spotify and Eclipse profile parsers
+    lastfm.js          Last.fm top-albums import
+    media.js           Windows media session state and controls
+    smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
+    spotify.js         opens searches in the Spotify app or web player
+    share.js           share cards: artwork fetching and saving PNGs
+    discord.js         Discord status over Discord's local IPC pipe
+    prefs.js           app preferences (prefs.json next to the library)
+    config.js          reads config.local.json
+  preload.js           safe bridge between the window and the main process
+  renderer/
+    index.html, styles.css
+    app.js             helpers, star rating, album panel, navigation
+    genres.js          genre families and taste-similarity math
+    share.js           share cards (canvas renderer) and the share sheet
+    covers.js          the cover picker
+    library.js, map.js, taste.js, import.js, player.js   one file per view
+```
+
+Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. All motion stays under 400 ms and is turned off when Windows' "Animation effects" setting is off.
+
+## Development check
+
+Two environment variables help check the UI without clicking through it:
+
+- `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
+- `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
+
+```powershell
+$env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start
+```
+
+## Troubleshooting
+
+- **An album has no genres.** MusicBrainz couldn't match its title and artist. Add genres in the album panel, or check the spelling and click **Re-tag**.
+- **"Tagging genres…" is paused.** If MusicBrainz is unreachable, Eclipse retries every minute.
+- **"Nothing playing" while music plays.** The app must publish Windows media controls. If the media flyout (volume keys) doesn't show your music, Eclipse can't see it either.
+- **library.json was unreadable.** Eclipse moves the damaged file aside as `library.json.broken-<time>` and starts fresh rather than overwriting it.

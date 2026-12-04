@@ -1,0 +1,385 @@
+'use strict';
+
+// The library: your albums, ratings and reviews, plus imported taste profiles
+// kept for comparison. Stored as one JSON file in Electron's userData folder
+// (%APPDATA%\eclipse\library.json), written atomically and debounced.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const { normalize } = require('./musicbrainz');
+const covers = require('./covers');
+
+const MAX_REVIEW = 5000;
+const MAX_GENRES = 10;
+
+const albumKey = (artist, title) => `${normalize(artist)}|${normalize(title)}`;
+const newId = () => crypto.randomBytes(6).toString('hex');
+const clampRating = (r) => (r == null || r === '' ? null : Math.min(10, Math.max(1, Math.round(Number(r)))) || null);
+const cleanText = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
+
+function cleanGenres(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const g of list) {
+    const name = cleanText(g && (g.name || g), 60).toLowerCase();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const w = Number(g && g.w);
+    out.push({ name, w: Number.isFinite(w) && w > 0 ? Math.min(1, w) : 1 });
+    if (out.length >= MAX_GENRES) break;
+  }
+  return out;
+}
+
+function cleanImage(url) {
+  try {
+    const u = new URL(String(url || ''));
+    return u.protocol === 'https:' ? u.toString() : '';
+  } catch { return ''; }
+}
+
+// Library albums keep two covers: `autoImage`, found by the cover providers,
+// and `customImage`, one you picked (a link, or an eclipse-cover: file).
+// `image` is the one shown: yours when you've picked one. `autoFor` is the
+// default provider the automatic cover was last looked up for.
+function syncImage(a) {
+  a.image = a.customImage || a.autoImage || '';
+}
+
+function coverFields(image) {
+  return { customImage: '', autoImage: image || '', autoBy: covers.providerOf(image), autoFor: '' };
+}
+
+/** Bring an album saved by an older version up to date. */
+function upgrade(a) {
+  if (typeof a.autoImage !== 'string') Object.assign(a, coverFields(a.image));
+  if (typeof a.customImage !== 'string') a.customImage = '';
+  syncImage(a);
+}
+
+/** A sanitized album entry from any source (search result, importer, profile file). */
+function cleanAlbum(a) {
+  const title = cleanText(a.title);
+  const artist = cleanText(a.artist);
+  if (!title || !artist) return null;
+  const year = parseInt(a.year, 10);
+  const plays = parseInt(a.plays, 10);
+  return {
+    key: albumKey(artist, title),
+    mbid: /^[0-9a-f-]{36}$/i.test(a.mbid || '') ? a.mbid.toLowerCase() : '',
+    title,
+    artist,
+    year: year > 1000 && year < 3000 ? year : null,
+    image: cleanImage(a.image),
+    genres: cleanGenres(a.genres),
+    rating: clampRating(a.rating),
+    review: String(a.review || '').slice(0, MAX_REVIEW),
+    ratedAt: Number(a.ratedAt) || null,
+    plays: plays > 0 ? plays : 0,
+  };
+}
+
+/** Fill in details a library album is missing from another copy of it. */
+function fillIn(existing, a) {
+  for (const field of ['mbid', 'year']) if (!existing[field] && a[field]) existing[field] = a[field];
+  if (!existing.autoImage && a.image) {
+    Object.assign(existing, { autoImage: a.image, autoBy: covers.providerOf(a.image) });
+    syncImage(existing);
+  }
+}
+
+class Store extends EventEmitter {
+  constructor(dir) {
+    super();
+    this.file = path.join(dir, 'library.json');
+    this.data = { version: 1, albums: {}, profiles: {} };
+    this.saveTimer = null;
+    this.changeTimer = null;
+  }
+
+  load() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        this.data.albums = raw.albums && typeof raw.albums === 'object' ? raw.albums : {};
+        this.data.profiles = raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {};
+        for (const a of Object.values(this.data.albums)) upgrade(a);
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        // Keep the unreadable file instead of overwriting it.
+        const aside = `${this.file}.broken-${Date.now()}`;
+        try { fs.renameSync(this.file, aside); } catch { /* ignore */ }
+        console.error(`[eclipse] library.json could not be read (${err.message}); moved it to ${aside}`);
+      }
+    }
+  }
+
+  snapshot() {
+    return { albums: Object.values(this.data.albums), profiles: Object.values(this.data.profiles) };
+  }
+
+  changed() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.flush(), 400);
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(() => this.emit('change'), 60);
+  }
+
+  flush() {
+    clearTimeout(this.saveTimer);
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.data));
+      fs.renameSync(tmp, this.file);
+    } catch (err) {
+      console.error('[eclipse] could not save library:', err.message);
+    }
+  }
+
+  find(info) {
+    const albums = Object.values(this.data.albums);
+    if (info.mbid) {
+      const byMbid = albums.find((a) => a.mbid === info.mbid);
+      if (byMbid) return byMbid;
+    }
+    const key = info.key || albumKey(info.artist, info.title);
+    return albums.find((a) => a.key === key) || null;
+  }
+
+  /** Add an album or fill in missing details on the existing entry. Returns its id. */
+  add(raw, source = 'search') {
+    const a = cleanAlbum(raw);
+    if (!a) return null;
+    const existing = this.find(a);
+    if (existing) {
+      fillIn(existing, a);
+      if (!existing.genres.length && a.genres.length) existing.genres = a.genres;
+      if (a.plays > existing.plays) existing.plays = a.plays;
+      this.changed();
+      return existing.id;
+    }
+    const id = newId();
+    this.data.albums[id] = {
+      id, ...a, ...coverFields(a.image), source, addedAt: Date.now(),
+      enrich: a.mbid && a.genres.length && raw.enriched ? 'done' : 'pending',
+    };
+    this.changed();
+    return id;
+  }
+
+  rate(id, rating) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    a.rating = clampRating(rating);
+    a.ratedAt = a.rating ? Date.now() : null;
+    this.changed();
+    return true;
+  }
+
+  review(id, text) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    a.review = String(text || '').slice(0, MAX_REVIEW);
+    this.changed();
+    return true;
+  }
+
+  setGenres(id, names) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    const old = new Map(a.genres.map((g) => [g.name, g.w]));
+    a.genres = cleanGenres((names || []).map((n) => ({ name: n, w: old.get(String(n).toLowerCase()) || 1 })));
+    a.genresEdited = true;
+    this.changed();
+    return true;
+  }
+
+  /** Use your own cover: an https link or an eclipse-cover: file. */
+  setCustomCover(id, url) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    a.customImage = String(url || '');
+    syncImage(a);
+    this.changed();
+    return true;
+  }
+
+  /** Go back to the automatic cover. */
+  resetCover(id) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    a.customImage = '';
+    syncImage(a);
+    this.changed();
+    return true;
+  }
+
+  /** Next album whose automatic cover hasn't been looked up for this provider. Waits for genre tagging, which finds the MusicBrainz match. */
+  nextCoverPending(provider) {
+    return Object.values(this.data.albums).find((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending') || null;
+  }
+
+  coverPendingCount(provider) {
+    return Object.values(this.data.albums).filter((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending').length;
+  }
+
+  /** Record what the cover finder found ({ image, by }; image '' when nothing). */
+  setAutoCover(id, found, provider) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    if (found.image) {
+      a.autoImage = found.image;
+      a.autoBy = found.by;
+    } else if (covers.providerOf(a.autoImage) === 'caa') {
+      // The Cover Art Archive link was a guess, and the archive has nothing.
+      a.autoImage = '';
+      a.autoBy = '';
+    }
+    // Any other link (from an import, say) is kept when nobody has better.
+    a.autoFor = provider;
+    syncImage(a);
+    this.changed();
+    return true;
+  }
+
+  /** eclipse-cover: files some album still uses. */
+  localCoversInUse() {
+    return new Set(Object.values(this.data.albums).map((a) => a.customImage).filter(covers.isLocal));
+  }
+
+  remove(id) {
+    if (!this.data.albums[id]) return false;
+    delete this.data.albums[id];
+    this.changed();
+    return true;
+  }
+
+  /**
+   * Merge imported albums into the library. Ratings you already gave are never overwritten.
+   * @returns {{ added: number, rated: number, kept: number }}
+   */
+  merge(albums, source) {
+    let added = 0; let rated = 0; let kept = 0;
+    for (const raw of albums) {
+      const a = cleanAlbum(raw);
+      if (!a) continue;
+      const existing = this.find(a);
+      if (!existing) {
+        const id = newId();
+        this.data.albums[id] = {
+          id, ...a, ...coverFields(a.image), ratedAt: a.rating ? a.ratedAt || Date.now() : null,
+          source, addedAt: Date.now(), enrich: a.genres.length && a.mbid ? 'done' : 'pending',
+        };
+        added++;
+        if (a.rating) rated++;
+        continue;
+      }
+      if (a.rating && !existing.rating) { existing.rating = a.rating; existing.ratedAt = a.ratedAt || Date.now(); rated++; } else if (a.rating) kept++;
+      if (a.review && !existing.review) existing.review = a.review;
+      fillIn(existing, a);
+      if (!existing.genres.length && a.genres.length) existing.genres = a.genres;
+      if (a.plays > existing.plays) existing.plays = a.plays;
+    }
+    this.changed();
+    return { added, rated, kept };
+  }
+
+  addProfile(name, source, albums) {
+    const seen = new Set();
+    const list = [];
+    for (const raw of albums) {
+      const a = cleanAlbum(raw);
+      if (!a || seen.has(a.key)) continue;
+      seen.add(a.key);
+      list.push({ ...a, enrich: a.genres.length ? 'done' : 'pending' });
+    }
+    const id = newId();
+    this.data.profiles[id] = { id, name: cleanText(name, 80) || 'Imported profile', source, importedAt: Date.now(), albums: list };
+    this.changed();
+    return { id, count: list.length };
+  }
+
+  removeProfile(id) {
+    if (!this.data.profiles[id]) return false;
+    delete this.data.profiles[id];
+    this.changed();
+    return true;
+  }
+
+  /** Next album (library first, then profiles) still waiting for genre tagging. */
+  nextPending() {
+    const own = Object.values(this.data.albums).find((a) => a.enrich === 'pending');
+    if (own) return { kind: 'album', id: own.id, album: own };
+    for (const p of Object.values(this.data.profiles)) {
+      const a = p.albums.find((x) => x.enrich === 'pending');
+      if (a) return { kind: 'profile', id: p.id, album: a };
+    }
+    return null;
+  }
+
+  /** An already-tagged copy of the same album (in the library or any profile), to skip a lookup. */
+  known(key) {
+    const done = (a) => a.key === key && a.enrich === 'done' && a.genres.length;
+    const own = Object.values(this.data.albums).find(done);
+    if (own) return own;
+    for (const p of Object.values(this.data.profiles)) {
+      const hit = p.albums.find(done);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  pendingCount() {
+    let n = Object.values(this.data.albums).filter((a) => a.enrich === 'pending').length;
+    for (const p of Object.values(this.data.profiles)) n += p.albums.filter((a) => a.enrich === 'pending').length;
+    return n;
+  }
+
+  /** Apply what MusicBrainz found (or `null` when nothing matched) without touching your edits. */
+  applyEnrichment(target, found) {
+    const a = target.album;
+    if (found) {
+      if (!a.mbid) a.mbid = found.mbid;
+      if (!a.year && found.year) a.year = found.year;
+      const image = /^https:/.test(found.image || '') ? found.image : '';
+      if (target.kind === 'album') {
+        if (!a.autoImage && image) { a.autoImage = image; a.autoBy = covers.providerOf(image); syncImage(a); }
+      } else if (!a.image && image) a.image = image;
+      if (!a.genresEdited && found.genres.length) a.genres = cleanGenres(found.genres);
+    }
+    a.enrich = found ? 'done' : 'none';
+    // A found mbid may reveal a duplicate of an album already in the library.
+    if (target.kind === 'album' && a.mbid) {
+      const dup = Object.values(this.data.albums).find((x) => x.id !== a.id && x.mbid === a.mbid);
+      if (dup) {
+        if (!dup.rating && a.rating) { dup.rating = a.rating; dup.ratedAt = a.ratedAt; }
+        if (!dup.review && a.review) dup.review = a.review;
+        dup.plays = Math.max(dup.plays || 0, a.plays || 0);
+        if (!dup.customImage && a.customImage) { dup.customImage = a.customImage; syncImage(dup); }
+        delete this.data.albums[a.id];
+      }
+    }
+    this.changed();
+  }
+
+  exportProfile(name) {
+    return {
+      format: 'eclipse-profile',
+      version: 1,
+      name: cleanText(name, 80) || 'My taste',
+      exportedAt: new Date().toISOString(),
+      albums: Object.values(this.data.albums).map((a) => ({
+        // Covers saved on this computer can't travel with the file.
+        title: a.title, artist: a.artist, year: a.year, mbid: a.mbid, image: covers.isLocal(a.image) ? '' : a.image,
+        genres: a.genres, rating: a.rating, plays: a.plays || 0,
+      })),
+    };
+  }
+}
+
+module.exports = { Store, albumKey, cleanAlbum };

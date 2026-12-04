@@ -1,0 +1,264 @@
+'use strict';
+
+/* global eclipse, App, Share, h, $, fill, toast, starRow */
+
+// Import & share: bring in ratings and listening history from elsewhere,
+// keep friends' profiles for comparison, and export your own.
+(() => {
+  const view = $('view-import');
+  let pending = null;   // preview of a parsed import awaiting confirmation
+  let busy = '';
+  let lastfmUser = '';
+  let discord = null;   // { prefs, status, ready } from the main process
+  let coverPrefs = null; // { provider, providers } from the main process
+  let coversLeft = 0;
+
+  async function run(label, fn) {
+    if (busy) return;
+    busy = label;
+    update(true);
+    try {
+      const res = await fn();
+      if (res && res.ok) { pending = res; }
+      else if (res && !res.canceled) toast(res.error || 'That import didn’t work');
+    } finally {
+      busy = '';
+      update(true);
+    }
+  }
+
+  async function commit(mode, name) {
+    const p = pending;
+    const res = await eclipse.imports.commit(p.token, mode, name);
+    pending = null;
+    if (!res.ok) { toast(res.error); update(true); return; }
+    if (mode === 'profile') {
+      toast(`Added ${name} (${res.count.toLocaleString()} albums). Compare on the map or taste profile.`);
+    } else {
+      const parts = [`${res.added.toLocaleString()} added`];
+      if (res.rated) parts.push(`${res.rated.toLocaleString()} ratings imported`);
+      if (res.kept) parts.push(`${res.kept.toLocaleString()} kept your existing rating`);
+      toast(parts.join(' · '));
+    }
+    update(true);
+  }
+
+  function previewPanel() {
+    const p = pending;
+    const nameInput = h('input', { class: 'text-input', value: p.name, maxlength: '80', 'aria-label': 'Profile name' });
+    const what = [
+      `${p.total.toLocaleString()} albums`,
+      p.rated ? `${p.rated.toLocaleString()} with ratings` : '',
+      p.withPlays ? `${p.withPlays.toLocaleString()} with play counts` : '',
+    ].filter(Boolean).join(' · ');
+    return h('section', { class: 'card import-preview', 'aria-label': 'Import preview' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: `${p.format}: ${p.name}` }), h('span', { class: 'muted', text: what })),
+      h('ul', { class: 'mini-list' }, p.sample.map((a) => h('li', { class: 'mini-album' },
+        h('span', { class: 'result-text' }, h('span', { class: 'result-title', text: a.title }), h('span', { class: 'result-sub', text: a.artist })),
+        h('span', { class: 'result-meta' }, a.rating ? starRow(a.rating, 'stars-sm') : a.plays ? `${a.plays.toLocaleString()} plays` : '')))),
+      p.total > p.sample.length && h('p', { class: 'muted', text: `…and ${(p.total - p.sample.length).toLocaleString()} more.` }),
+      h('div', { class: 'import-choices' },
+        h('div', { class: 'choice' },
+          h('h3', { text: 'Add to my library' }),
+          h('p', { class: 'muted', text: 'These become your albums and ratings. Ratings you’ve already given are never overwritten.' }),
+          h('button', { class: 'button button-primary', onclick: () => commit('merge') }, 'Add to my library')),
+        h('div', { class: 'choice' },
+          h('h3', { text: 'Keep as a profile to compare' }),
+          h('p', { class: 'muted', text: 'For a friend’s taste. It stays separate and appears as rings on your map.' }),
+          h('label', { class: 'field' }, h('span', { class: 'label', text: 'Name' }), nameInput),
+          h('button', { class: 'button', onclick: () => commit('profile', nameInput.value.trim() || p.name) }, 'Save profile'))),
+      h('div', { class: 'drawer-actions' },
+        h('button', { class: 'button button-quiet', onclick: () => { eclipse.imports.cancel(p.token); pending = null; update(true); } }, 'Cancel')));
+  }
+
+  const DISCORD_STATUS = {
+    off: 'Off.',
+    'no-client-id': 'Needs a Discord application ID in config.local.json. The README explains how to make one.',
+    connecting: 'Connecting to Discord…',
+    'not-running': 'Discord isn’t open. Eclipse connects when it is.',
+    rejected: 'Discord didn’t accept the application ID in config.local.json. Check it, then turn this off and on again.',
+  };
+
+  function discordCard() {
+    const d = discord;
+    if (!d) return null;
+    const { prefs, status } = d;
+    const set = async (key, value) => {
+      discord = await eclipse.discord.set({ [key]: value });
+      update(true);
+      const box = view.querySelector(`[data-pref="${key}"]`);
+      if (box) box.focus();
+    };
+    const check = (key, label, hint, disabled) => {
+      const box = h('input', { type: 'checkbox', 'data-pref': key, checked: prefs[key], disabled });
+      box.addEventListener('change', () => set(key, box.checked));
+      return h('label', { class: 'share-check' }, box,
+        h('span', {}, h('span', { text: label }), h('span', { class: 'share-hint', text: hint })));
+    };
+    const statusText = status.state === 'connected'
+      ? `Connected${status.user ? ` as ${status.user}` : ''}. Your status shows on your Discord profile.`
+      : DISCORD_STATUS[status.state] || '';
+    return h('section', { class: 'card', 'aria-label': 'Discord status' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Discord status' })),
+      h('p', { class: 'muted', text: 'Show what you’re listening to, or what you’re doing in Eclipse, on your Discord profile. Needs the Discord desktop app.' }),
+      h('div', { class: 'check-list' },
+        check('enabled', 'Show Eclipse on my Discord profile', 'Off until you turn it on. Turning it off clears your status.', !d.ready && !prefs.enabled),
+        check('showListening', 'Show what’s playing', 'The track from Windows media controls, from Spotify, a browser or Media Player. When nothing plays, your status shows the view you have open.', !prefs.enabled),
+        check('showRatings', 'Show my rating', 'Your stars for the album that’s playing, if you’ve rated it.', !prefs.enabled || !prefs.showListening)),
+      h('p', { class: 'muted', role: 'status', text: statusText }));
+  }
+
+  const COVER_NOTES = {
+    caa: 'From MusicBrainz’s archive. Matches the exact album, but some have no art.',
+    itunes: 'Sharp, up to 1200 px, and covers most albums in the Apple Music store.',
+    deezer: 'Up to 1000 px and covers most albums on Deezer.',
+  };
+
+  function coversCard() {
+    if (!coverPrefs) return null;
+    const { provider, providers } = coverPrefs;
+    const entries = Object.entries(providers);
+    const pick = async (key) => {
+      if (key === coverPrefs.provider) return;
+      const res = await eclipse.covers.setProvider(key);
+      if (res && res.ok) coverPrefs = res;
+      update(true);
+      const btn = view.querySelector(`.covers-choice[data-key="${key}"]`);
+      if (btn) btn.focus();
+    };
+    const group = h('div', { class: 'share-choices covers-choices', role: 'radiogroup', 'aria-label': 'Get covers from' },
+      entries.map(([key, label]) => h('button', {
+        class: 'share-choice covers-choice', role: 'radio', 'data-key': key,
+        'aria-checked': key === provider ? 'true' : 'false', tabindex: key === provider ? '0' : '-1',
+        onclick: () => pick(key),
+      }, h('span', { class: 'share-choice-name', text: label }), h('span', { class: 'share-choice-note', text: COVER_NOTES[key] || '' }))));
+    group.addEventListener('keydown', (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const i = entries.findIndex(([key]) => key === coverPrefs.provider);
+      pick(entries[(i + step + entries.length) % entries.length][0]);
+    });
+    return h('section', { class: 'card', 'aria-label': 'Album covers' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Album covers' }),
+        coversLeft > 0 && h('span', { class: 'muted', text: `Updating ${coversLeft.toLocaleString()} cover${coversLeft === 1 ? '' : 's'}…` })),
+      h('p', { class: 'muted', text: 'Where Eclipse gets covers for your albums. When this source has none, the others are tried. Covers you picked yourself never change. To change one album’s cover, open it and click Change cover.' }),
+      group);
+  }
+
+  function sourceCard(title, desc, how, action) {
+    return h('section', { class: 'source' },
+      h('h3', { class: 'source-title', text: title }),
+      h('p', { class: 'muted', text: desc }),
+      how && h('p', { class: 'source-how', text: how }),
+      action);
+  }
+
+  function update(force = false) {
+    // Library changes arrive every few seconds while genres are tagged; don't
+    // rebuild the form under someone typing a username or profile name.
+    const typing = view.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+    if (typing && force !== true) return;
+    const s = App.settings || {};
+    if (!lastfmUser && s.lastfmUser) lastfmUser = s.lastfmUser;
+    const userInput = h('input', { class: 'text-input', placeholder: 'Last.fm username', value: lastfmUser, maxlength: '64', 'aria-label': 'Last.fm username' });
+    userInput.addEventListener('input', () => { lastfmUser = userInput.value; });
+    const goLastfm = () => run('lastfm', () => eclipse.imports.lastfm(userInput.value));
+    userInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') goLastfm(); });
+
+    // The hint tells the parser which source the user picked (AOTY's 0–100 scale).
+    const fileButton = (label, hint = '') => h('button', {
+      class: 'button', disabled: Boolean(busy),
+      onclick: () => run(`file:${hint}:${label}`, () => eclipse.imports.file(hint)),
+    }, busy === `file:${hint}:${label}` ? 'Reading…' : label);
+
+    fill(view, 
+      h('div', { class: 'view-header' }, h('div', {},
+        h('h1', { class: 'view-title', text: 'Import & share' }),
+        h('p', { class: 'view-subtitle', text: 'Bring your ratings and listening history in, or share your taste with a friend.' }))),
+      pending ? previewPanel() : null,
+      h('div', { class: 'sources' },
+        sourceCard('Last.fm', 'Your most-played albums (or a friend’s), with play counts. Good for seeding the map with what you actually listen to.',
+          `${s.lastfmReady ? '' : 'Needs a Last.fm API key in config.local.json. '}Last.fm only allows this for keys owned by a Pro member.`,
+          h('div', { class: 'inline-form' }, userInput,
+            h('button', { class: 'button', disabled: Boolean(busy) || !s.lastfmReady, onclick: goLastfm }, busy === 'lastfm' ? 'Loading…' : 'Import'))),
+        sourceCard('RateYourMusic', 'Every rating and review from your RYM export, on the same half-star scale.',
+          'On RYM: your profile → “Export your data” → download the CSV.', fileButton('Choose CSV…')),
+        sourceCard('Album of the Year', 'Your AOTY ratings and reviews. The 0–100 scores become half stars: 85 is 4½★, 100 is 5★.',
+          'On albumoftheyear.org, sign in, open Settings and export your ratings as a CSV.', fileButton('Choose CSV…', 'aoty')),
+        sourceCard('Spotify', 'Saved albums from “Your Library”, or play counts per album from your streaming history.',
+          'spotify.com → Account → Privacy settings → Download your data. Choose YourLibrary.json or a Streaming_History_Audio file.', fileButton('Choose JSON…')),
+        sourceCard('Spreadsheet', 'Any CSV with artist and album columns. Rating, score, year and play-count columns are picked up too. 5-star, 10-point and 100-point scales all work.',
+          'A scrobble or listening-history CSV (one row per play, with a track column) becomes play counts per album.', fileButton('Choose CSV…')),
+        sourceCard('Eclipse profile', 'A taste profile a friend exported from Eclipse. Import it to compare, or to move your library to another computer.',
+          null, fileButton('Choose profile…'))),
+
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Share your taste' })),
+        h('p', { class: 'muted', text: 'Make an image card to post or send: Story, Square or Wide, in dark or light. Albums have their own Share button in the album panel.' }),
+        h('div', { class: 'share-row' },
+          Share.button('profile', {}, 'Taste profile card'),
+          Share.button('map', {}, 'Taste map card'),
+          App.profiles.length > 0 && Share.button('compare', { profileId: App.profiles[0].id }, 'Taste match card')),
+        h('p', { class: 'muted', text: `Or export your ${App.albums.length.toLocaleString()} albums, ratings and genres as an Eclipse profile file. Send it to a friend so they can compare with you on their map. Reviews stay private and aren’t included.` }),
+        h('div', { class: 'drawer-actions' },
+          h('button', {
+            class: 'button button-primary', disabled: !App.albums.length,
+            onclick: async () => {
+              const res = await eclipse.imports.exportProfile('My taste');
+              if (res.ok) toast('Profile exported');
+              else if (!res.canceled) toast(res.error || 'Export failed');
+            },
+          }, 'Export profile…'))),
+
+      coversCard(),
+
+      discordCard(),
+
+      App.profiles.length > 0 && h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Saved profiles' }), h('span', { class: 'muted', text: 'Compare on the map and taste profile' })),
+        h('ul', { class: 'profile-list' }, App.profiles.map((p) => {
+          const rated = p.albums.filter((a) => a.rating).length;
+          const pendingTags = p.albums.filter((a) => a.enrich === 'pending').length;
+          let armed = false;
+          const remove = h('button', {
+            class: 'button button-quiet',
+            onclick: () => {
+              if (!armed) { armed = true; remove.textContent = 'Click again to remove'; return; }
+              eclipse.imports.removeProfile(p.id);
+            },
+          }, 'Remove');
+          return h('li', { class: 'profile-row' },
+            h('div', { class: 'result-text' },
+              h('span', { class: 'result-title', text: p.name }),
+              h('span', { class: 'result-sub', text: [p.source, `${p.albums.length.toLocaleString()} albums`, rated ? `${rated.toLocaleString()} rated` : '', pendingTags ? `tagging ${pendingTags.toLocaleString()}…` : ''].filter(Boolean).join(' · ') })),
+            remove);
+        }))),
+
+      h('p', { class: 'footnote' }, `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
+      Updates.line());
+  }
+
+  App.register('import', {
+    update: () => update(false),
+    async activate() {
+      let status;
+      [App.settings, discord, coverPrefs, status] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get()]);
+      coversLeft = (status && status.covers) || 0;
+      update(true);
+    },
+  });
+
+  eclipse.enrich.onStatus((s) => {
+    const left = (s && s.covers) || 0;
+    if (left === coversLeft) return;
+    coversLeft = left;
+    if (App.active === 'import') update();
+  });
+
+  eclipse.discord.onStatus((status) => {
+    if (!discord) return;
+    discord = { ...discord, status };
+    if (App.active === 'import') update();
+  });
+})();

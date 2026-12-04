@@ -1,0 +1,14 @@
+{
+  "lastfm": {
+    "apiKey": "",
+    "username": ""
+  },
+  "discord": {
+    "clientId": ""
+  },
+  "shortcuts": {
+    "playPause": "Control+Alt+Shift+Space",
+    "next": "Control+Alt+Shift+Right",
+    "previous": "Control+Alt+Shift+Left"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "name": "eclipse",
+  "productName": "Eclipse",
+  "version": "0.2.0",
+  "description": "Eclipse: rate albums, import your taste, and see it on a map.",
+  "author": "TarkinDev",
+  "main": "shell/boot.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "keygen": "node scripts/keygen.js",
+    "build:win": "node scripts/release.js --build-only",
+    "release": "node scripts/release.js"
+  },
+  "eclipse": {
+    "updates": {
+      "github": "TarkinDev/Eclipse"
+    }
+  },
+  "build": {
+    "appId": "com.tarkindev.eclipse",
+    "productName": "Eclipse",
+    "copyright": "Eclipse",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "package.json",
+      "shell/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/win-media-control-enhanced/**"
+    ],
+    "extraResources": [
+      {
+        "from": "out/code",
+        "to": "code"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/eclipse-icon.png",
+      "executableName": "Eclipse"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Eclipse-Setup-${version}.${ext}",
+      "shortcutName": "Eclipse",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "win-media-control-enhanced": "^0.1.1"
+  }
+}
