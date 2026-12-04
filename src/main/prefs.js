@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULTS = {
-  discord: { enabled: false, showListening: true, showRatings: true },
+  discord: { enabled: false, showListening: true, showRatings: true, clientId: '' },
   covers: { provider: 'caa' },
 };
 

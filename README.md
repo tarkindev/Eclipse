@@ -149,12 +149,16 @@ Eclipse can set your Discord status (Rich Presence) through the Discord desktop 
 
 Switches let you hide what's playing or your ratings. Turning the status off clears it. Discord also clears it when Eclipse closes.
 
-Discord needs an application ID to show a status. To make one:
+Discord shows a status through a Discord *application*, whose name and artwork appear in it. Eclipse comes with its own, so turning the status on is all you need to do.
 
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and click **New Application**. Name it **Eclipse**; Discord shows this name in your status.
+To show a different name or artwork, use your own application:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and click **New Application**. Discord shows its name in your status.
 2. Copy the **Application ID** from General Information.
-3. Put it in `config.local.json` as a quoted string: `"discord": { "clientId": "123456789012345678" }`.
+3. In Eclipse, paste it under **Import & share → Discord status → Discord application** and click **Save**. **Use Eclipse's** switches back.
 4. Optional: under **Rich Presence → Art Assets**, upload a square image named `eclipse`. It's shown when there's no album cover.
+
+An ID saved in the app comes first, then `discord.clientId` in `config.local.json`, then Eclipse's own. The built-in ID is in `src/main/discord.js` (`DEFAULT_CLIENT_ID`). It isn't a secret: Discord shows it to anyone who sees the status.
 
 Eclipse talks to Discord only through Discord's local pipe on your computer. If Discord isn't open, Eclipse keeps trying every 15 seconds. Spotify sets its own Discord status, so with Spotify you may see both.
 

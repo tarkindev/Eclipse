@@ -757,6 +757,7 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
 .choice h3 { font-size: var(--text-md); font-weight: 600; }
 .choice .button { align-self: flex-start; margin-top: auto; }
 .field { display: flex; flex-direction: column; gap: 4px; }
+.discord-app { margin-top: var(--space-3); max-width: 560px; }
 .profile-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-separator); }
 .profile-row:last-child { border-bottom: 0; }
 .view > .card { margin-bottom: var(--space-3); }

@@ -73,11 +73,45 @@
 
   const DISCORD_STATUS = {
     off: 'Off.',
-    'no-client-id': 'Needs a Discord application ID in config.local.json. The README explains how to make one.',
+    'no-client-id': 'Needs a Discord application ID. Paste one below.',
     connecting: 'Connecting to Discord…',
     'not-running': 'Discord isn’t open. Eclipse connects when it is.',
-    rejected: 'Discord didn’t accept the application ID in config.local.json. Check it, then turn this off and on again.',
+    rejected: 'Discord didn’t accept this application ID. Check it below.',
   };
+
+  const DISCORD_APP_NOTES = {
+    builtin: 'Uses Eclipse’s own Discord app. To show a different name or artwork, paste the Application ID of an app you made in the Discord Developer Portal.',
+    app: 'Uses your own Discord app. Its name and artwork show in your status.',
+    config: 'Uses the application ID from config.local.json. One saved here takes its place.',
+    none: 'Paste the Application ID of an app you made in the Discord Developer Portal. The README explains how.',
+  };
+  let discordIdError = '';
+  let discordIdDraft = ''; // what you typed, kept when it can't be saved
+
+  /** Your own Discord application ID, or Eclipse's. */
+  function discordAppField(d) {
+    const app = d.app || { source: 'none', clientId: '' };
+    const input = h('input', {
+      class: 'text-input', id: 'discord-client-id', inputmode: 'numeric', maxlength: '32', spellcheck: 'false',
+      value: discordIdError ? discordIdDraft : app.source === 'app' ? app.clientId : '',
+      placeholder: app.source === 'builtin' ? 'Eclipse’s app' : app.source === 'config' ? app.clientId : 'Application ID',
+      'aria-label': 'Discord application ID', 'aria-describedby': 'discord-app-note',
+    });
+    const save = async (value) => {
+      const res = await eclipse.discord.setClientId(value);
+      if (res && res.ok) { discord = res; discordIdError = ''; } else { discordIdError = (res && res.error) || 'Couldn’t save the application ID.'; discordIdDraft = value; }
+      update(true);
+      const el = $('discord-client-id');
+      if (el) el.focus();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(input.value); });
+    return h('div', { class: 'field discord-app' },
+      h('span', { class: 'label', text: 'Discord application' }),
+      h('div', { class: 'inline-form' }, input,
+        h('button', { class: 'button', onclick: () => save(input.value) }, 'Save'),
+        app.source === 'app' && d.hasDefault && h('button', { class: 'button button-quiet', onclick: () => save('') }, 'Use Eclipse’s')),
+      h('p', { class: 'source-how', id: 'discord-app-note', role: discordIdError ? 'alert' : null, text: discordIdError || DISCORD_APP_NOTES[app.source] || '' }));
+  }
 
   function discordCard() {
     const d = discord;
@@ -105,7 +139,8 @@
         check('enabled', 'Show Eclipse on my Discord profile', 'Off until you turn it on. Turning it off clears your status.', !d.ready && !prefs.enabled),
         check('showListening', 'Show what’s playing', 'The track from Windows media controls, from Spotify, a browser or Media Player. When nothing plays, your status shows the view you have open.', !prefs.enabled),
         check('showRatings', 'Show my rating', 'Your stars for the album that’s playing, if you’ve rated it.', !prefs.enabled || !prefs.showListening)),
-      h('p', { class: 'muted', role: 'status', text: statusText }));
+      h('p', { class: 'muted', role: 'status', text: statusText }),
+      discordAppField(d));
   }
 
   const COVER_NOTES = {

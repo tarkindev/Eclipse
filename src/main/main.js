@@ -12,7 +12,7 @@ const { parseFile } = require('./importers');
 const { openSearch } = require('./spotify');
 const share = require('./share');
 const covers = require('./covers');
-const { DiscordPresence, buildActivity } = require('./discord');
+const { DiscordPresence, buildActivity, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN } = require('./discord');
 const { Prefs } = require('./prefs');
 
 // The exe's shell (shell/boot.js): app version, updates. Absent only if main.js is run directly.
@@ -195,12 +195,28 @@ function registerShortcuts(shortcuts) {
 // Discord status: what's playing (with your rating of its album) or which
 // view is open. Off until turned on under Import & share.
 // ---------------------------------------------------------------------------
-const presence = new DiscordPresence({ clientId: () => loadConfig().config.discord.clientId });
+// Which Discord application to use: one saved in the app, then config.local.json, then Eclipse's own.
+function discordApp() {
+  const own = prefs ? prefs.get('discord').clientId : '';
+  if (own) return { clientId: own, source: 'app' };
+  const fromConfig = loadConfig().config.discord.clientId;
+  if (fromConfig) return { clientId: fromConfig, source: 'config' };
+  return { clientId: DEFAULT_CLIENT_ID, source: DEFAULT_CLIENT_ID ? 'builtin' : 'none' };
+}
+
+const presence = new DiscordPresence({ clientId: () => discordApp().clientId });
 const presenceSince = Date.now();
 let presenceView = { name: 'library', comparing: false };
 
 function discordInfo() {
-  return { prefs: prefs.get('discord'), status: presence.status, ready: Boolean(loadConfig().config.discord.clientId) };
+  const appInfo = discordApp();
+  return {
+    prefs: prefs.get('discord'),
+    status: presence.status,
+    ready: Boolean(appInfo.clientId),
+    app: { source: appInfo.source, clientId: appInfo.source === 'builtin' ? '' : appInfo.clientId },
+    hasDefault: Boolean(DEFAULT_CLIENT_ID),
+  };
 }
 
 function updatePresence() {
@@ -502,10 +518,23 @@ function registerIpc() {
     return discordInfo();
   });
   handle('discord:set', (changes) => {
-    const p = prefs.set('discord', changes && typeof changes === 'object' ? changes : {});
+    const { clientId, ...rest } = changes && typeof changes === 'object' ? changes : {};
+    const p = prefs.set('discord', rest);
     presence.configure({ enabled: p.enabled });
     updatePresence();
     return discordInfo();
+  });
+  // Your own Discord application ID, or '' to go back to Eclipse's.
+  handle('discord:client-id', (value) => {
+    const id = String(value || '').replace(/\s+/g, '');
+    if (id && !CLIENT_ID_PATTERN.test(id)) {
+      return { ok: false, error: 'That isn’t an application ID. It’s the long number under General Information in the Discord Developer Portal.' };
+    }
+    const before = discordApp().clientId;
+    prefs.set('discord', { clientId: id });
+    if (discordApp().clientId !== before) presence.restart();
+    updatePresence();
+    return { ok: true, ...discordInfo() };
   });
   handle('discord:view', (name, comparing) => {
     presenceView = { name: String(name || ''), comparing: Boolean(comparing) };

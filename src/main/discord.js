@@ -2,8 +2,9 @@
 
 // Discord Rich Presence. Eclipse talks to the Discord desktop app through its
 // local IPC pipe (no dependency, nothing sent over the network by Eclipse), and
-// Discord shows the activity on your profile. Needs a Discord application ID
-// in config.local.json (discord.clientId) and is off until you turn it on.
+// Discord shows the activity on your profile. Off until you turn it on.
+// The application ID decides the name and art Discord shows. Eclipse has its
+// own; you can use yours instead under Import & share (or in config.local.json).
 
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -16,6 +17,9 @@ const MIN_GAP_MS = 4_000;   // Discord allows 5 activity updates per 20 s
 const DRIFT_MS = 3_000;     // ignore progress-bar jitter smaller than this
 const INVALID_CLIENT_ID = 4000;
 const FALLBACK_IMAGE = 'eclipse'; // optional art asset uploaded to the Discord app
+// Eclipse's own Discord application. Not a secret: Discord shows it to anyone who sees the status.
+const DEFAULT_CLIENT_ID = '1578298889327616040';
+const CLIENT_ID_PATTERN = /^\d{15,25}$/;
 
 const PIPES = Array.from({ length: 10 }, (_, i) => `\\\\?\\pipe\\discord-ipc-${i}`);
 
@@ -139,6 +143,15 @@ class DiscordPresence extends EventEmitter {
     this.connect();
   }
 
+  /** The application ID changed: reconnect with the new one. */
+  restart() {
+    clearTimeout(this.retryTimer);
+    if (this.connecting) { this.restartPending = true; return; }
+    this.close();
+    this.status = { state: 'off', user: '' };
+    if (this.enabled) this.connect(); else this.emit('status', this.status);
+  }
+
   setActivity(activity) {
     this.activity = activity;
     if (!this.sendTimer) this.sendTimer = setTimeout(() => this.flush(), DEBOUNCE_MS);
@@ -162,6 +175,7 @@ class DiscordPresence extends EventEmitter {
     }
     this.connecting = false;
     if (!this.enabled) { if (socket) socket.destroy(); return; }
+    if (this.restartPending) { this.restartPending = false; if (socket) socket.destroy(); this.connect(); return; }
     if (!socket) { this.setStatus('not-running'); this.retryLater(); return; }
     this.attach(socket);
   }
@@ -277,4 +291,4 @@ class DiscordPresence extends EventEmitter {
   }
 }
 
-module.exports = { DiscordPresence, buildActivity, sameActivity, encode, OP };
+module.exports = { DiscordPresence, buildActivity, sameActivity, encode, OP, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN };

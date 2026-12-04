@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('eclipse', {
   discord: {
     get: () => invoke('discord:get'),
     set: (changes) => invoke('discord:set', changes),
+    setClientId: (id) => invoke('discord:client-id', String(id || '')),
     setView: (name, comparing) => invoke('discord:view', String(name || ''), Boolean(comparing)),
     onStatus: (cb) => subscribe('discord:status', cb),
   },
