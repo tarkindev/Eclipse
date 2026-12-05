@@ -1193,6 +1193,8 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
 }
 
 .wrapped-slot:empty { display: none; }
+.reminder-slot:empty { display: none; }
+.listening-reminder { margin-bottom: var(--space-4); }
 .wrapped-banner {
   position: relative;
   height: 184px;

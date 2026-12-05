@@ -14,6 +14,10 @@
   let coversLeft = 0;
   let listening = null; // { enabled, log, imported } from the main process
   let historyBusy = false;
+  let revealListening = false; // scroll to Listening history once the view has loaded
+  let spotifyBusy = '';  // 'connect', 'sync' or 'id' while waiting on the main process
+  let spotifyIdError = '';
+  let spotifyIdDraft = '';
 
   async function run(label, fn) {
     if (busy) return;
@@ -216,6 +220,80 @@
     },
   ];
 
+  const when = (t) => new Date(t).toLocaleString('en-US', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  /** Spotify sync: recently played tracks from any device, while Eclipse is open. Optional; off until connected. */
+  function spotifySyncPart(l) {
+    const sp = l.spotify || {};
+    const syncedCount = (l.synced && l.synced.count) || 0;
+    const act = async (label, fn) => {
+      if (spotifyBusy) return;
+      spotifyBusy = label;
+      update(true);
+      try {
+        const res = await fn();
+        if (res && res.info) took(res.info);
+        return res;
+      } finally {
+        spotifyBusy = '';
+        update(true);
+      }
+    };
+    const saveId = async (value) => {
+      const res = await act('id', () => eclipse.listening.spotifyClientId(value));
+      if (res && res.ok) { spotifyIdError = ''; spotifyIdDraft = ''; } else { spotifyIdError = (res && res.error) || 'Couldn’t save the Client ID.'; spotifyIdDraft = value; }
+      update(true);
+    };
+    const connect = async () => {
+      const res = await act('connect', () => eclipse.listening.spotifyConnect());
+      if (res && res.ok) toast('Spotify connected');
+      else if (res && res.error && !/canceled/i.test(res.error)) toast(res.error);
+    };
+    const children = [
+      h('h3', { class: 'source-title', text: 'Spotify sync' }),
+      h('p', { class: 'muted', text: 'Adds what you play on Spotify on any device, your phone included, while Eclipse is open: when it starts and every 15 minutes. Spotify only shares your last 50 plays, so open Eclipse at least once a day to catch everything, and use the extended streaming history below for the rest. Each play counts as the whole track.' }),
+    ];
+    if (!sp.connected) {
+      const input = h('input', {
+        class: 'text-input', id: 'spotify-client-id', maxlength: '40', spellcheck: 'false',
+        value: spotifyIdError ? spotifyIdDraft : '', placeholder: sp.hasClientId ? 'Client ID saved' : 'Client ID',
+        'aria-label': 'Spotify Client ID', 'aria-describedby': 'spotify-id-note',
+      });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveId(input.value); });
+      children.push(
+        h('p', { class: 'source-how', text: `Spotify needs an app of your own to sign in to, which is free. In the Spotify Developer Dashboard, click Create app. Add ${sp.redirectUri || 'http://127.0.0.1:43827/callback'} as a Redirect URI and tick Web API. Then copy the Client ID from the app’s settings and paste it here. If someone else made the app, they add you under User Management.` }),
+        h('div', { class: 'inline-form' }, input,
+          h('button', { class: 'button', disabled: Boolean(spotifyBusy), onclick: () => saveId(input.value) }, 'Save'),
+          h('button', { class: 'button button-quiet', onclick: () => eclipse.openExternal('https://developer.spotify.com/dashboard') }, 'Open dashboard')),
+        spotifyIdError && h('p', { class: 'source-how', id: 'spotify-id-note', role: 'alert', text: spotifyIdError }),
+        h('div', { class: 'history-row' },
+          h('button', { class: 'button button-primary', disabled: !sp.hasClientId || (Boolean(spotifyBusy) && spotifyBusy !== 'connect'), onclick: connect },
+            sp.status === 'signing-in' ? 'Open the sign-in again' : 'Connect Spotify…'),
+          sp.status === 'signing-in' && h('p', { class: 'muted', role: 'status', text: 'Finish signing in to Spotify in your browser.' }),
+          syncedCount > 0 && h('p', { class: 'muted', text: `${syncedCount.toLocaleString()} synced plays kept.` }),
+          syncedCount > 0 && armed('Remove synced plays', async () => { await act('remove', () => eclipse.listening.spotifyDisconnect(true)); toast('Synced Spotify plays removed'); })));
+    } else {
+      const parts = [
+        sp.user ? `Connected as ${sp.user}.` : 'Connected.',
+        sp.status === 'syncing' ? 'Syncing…' : sp.lastSync ? `Last synced ${when(sp.lastSync)}.` : '',
+        syncedCount ? `${syncedCount.toLocaleString()} plays synced since ${day(l.synced.from)}.` : '',
+      ].filter(Boolean).join(' ');
+      children.push(
+        h('div', { class: 'history-row' },
+          h('p', { class: 'muted', role: 'status', text: parts }),
+          h('button', { class: 'button', disabled: Boolean(spotifyBusy) || sp.status === 'syncing', onclick: async () => {
+            const res = await act('sync', () => eclipse.listening.spotifySync());
+            if (res && res.ok) toast(res.added ? `${res.added.toLocaleString()} new plays from Spotify` : 'Nothing new from Spotify');
+            else if (res && res.error) toast(res.error);
+          } }, spotifyBusy === 'sync' ? 'Syncing…' : 'Sync now'),
+          armed('Disconnect', async () => { await act('off', () => eclipse.listening.spotifyDisconnect(false)); toast('Spotify disconnected. Synced plays are kept.'); }),
+          armed('Disconnect and remove plays', async () => { await act('off', () => eclipse.listening.spotifyDisconnect(true)); toast('Spotify disconnected and synced plays removed'); })),
+        sp.gapFrom > 0 && h('p', { class: 'source-how', text: `More than 50 plays happened between ${when(sp.gapFrom)} and ${when(sp.gapTo)} while Eclipse was closed, so some may be missing. Importing your extended streaming history fills them in.` }));
+    }
+    if (sp.error) children.push(h('p', { class: 'source-how', role: 'alert', text: sp.error }));
+    return h('div', { class: 'history-import' }, children);
+  }
+
   /** The play log and imported Spotify and Apple Music history: what Wrapped's listening slides and per-track play counts are built from. */
   function listeningCard() {
     const l = listening;
@@ -245,6 +323,13 @@
         update(true);
       }
     };
+    const remindBox = h('input', { type: 'checkbox', 'data-pref': 'listening-remind', checked: l.remind !== false });
+    remindBox.addEventListener('change', async () => {
+      took(await eclipse.listening.setRemind(remindBox.checked));
+      update(true);
+      const again = view.querySelector('[data-pref="listening-remind"]');
+      if (again) again.focus();
+    });
     const sources = (l.imported && l.imported.sources) || {};
     const historyImport = (src) => {
       const imp = sources[src.name] || { count: 0 };
@@ -270,7 +355,12 @@
       h('div', { class: 'history-row' },
         h('p', { class: 'muted', role: 'status', text: logLine }),
         l.log.count > 0 && armed('Clear log', async () => { took(await eclipse.listening.clearLog()); update(true); toast('Play log cleared'); })),
-      HISTORY_SOURCES.map(historyImport));
+      spotifySyncPart(l),
+      HISTORY_SOURCES.map(historyImport),
+      h('div', { class: 'history-import' },
+        h('label', { class: 'share-check' }, remindBox,
+          h('span', {}, h('span', { text: 'Remind me in November' }),
+            h('span', { class: 'share-hint', text: 'A note in the Library to request your Spotify and Apple Music history, which take days to arrive, in time for Wrapped on December 1.' })))));
   }
 
   function sourceCard(title, desc, how, action) {
@@ -377,6 +467,16 @@
       [App.settings, discord, coverPrefs, status, listening] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get()]);
       coversLeft = (status && status.covers) || 0;
       update(true);
+      if (revealListening) {
+        revealListening = false;
+        const card = view.querySelector('[aria-label="Listening history"]');
+        if (card) card.scrollIntoView({ block: 'start' });
+      }
+    },
+    /** Open this view at Listening history (from the November reminder). */
+    showListening() {
+      revealListening = true;
+      App.show('import');
     },
   });
 
@@ -392,7 +492,9 @@
     listening = info;
     // A new play only moves a count; redraw when someone is looking, and not under a half-clicked button.
     if (App.active !== 'import' || historyBusy) return;
-    if (was && was.log.count === info.log.count && was.imported.count === info.imported.count && was.enabled === info.enabled) return;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (was && was.log.count === info.log.count && was.imported.count === info.imported.count && was.enabled === info.enabled
+      && same(was.spotify, info.spotify) && same(was.synced, info.synced)) return;
     if (view.querySelector('.history-row .button-quiet:focus')) return;
     update();
   });

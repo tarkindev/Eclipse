@@ -18,6 +18,7 @@ function configPath() {
 const DEFAULTS = {
   lastfm: { apiKey: '', username: '' },
   discord: { clientId: '' },
+  spotify: { clientId: '' },
   shortcuts: {
     playPause: 'Control+Alt+Shift+Space',
     next: 'Control+Alt+Shift+Right',
@@ -48,6 +49,8 @@ function loadConfig() {
   const lastfm = raw.lastfm || {};
   const shortcuts = raw.shortcuts || {};
   const discord = raw.discord || {};
+  const spotify = raw.spotify || {};
+  const spotifyId = str(spotify.clientId);
   // A Discord application ID is a numeric snowflake. It must be a quoted string:
   // as a JSON number it is too long to survive parsing intact.
   const clientId = str(discord.clientId);
@@ -57,6 +60,7 @@ function loadConfig() {
     config: {
       lastfm: { apiKey: str(lastfm.apiKey), username: str(lastfm.username) },
       discord: { clientId: /^\d{15,25}$/.test(clientId) ? clientId : '' },
+      spotify: { clientId: /^[0-9a-f]{32}$/i.test(spotifyId) ? spotifyId : '' },
       shortcuts: {
         playPause: str(shortcuts.playPause) || DEFAULTS.shortcuts.playPause,
         next: str(shortcuts.next) || DEFAULTS.shortcuts.next,

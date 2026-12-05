@@ -30,7 +30,7 @@ npm install
 npm start
 ```
 
-Rating, the map and every file import work without any keys or accounts. `config.local.json` (copy it from `config.example.json`) is only needed for a Last.fm import, the Discord status or custom media shortcuts. Running from source, it goes in the project folder. In the installed app it goes in `%APPDATA%\eclipse\config.local.json`; the Import & share screen shows the path.
+Rating, the map and every file import work without any keys or accounts. `config.local.json` (copy it from `config.example.json`) is only needed for a Last.fm import, the Discord status, a Spotify sync Client ID or custom media shortcuts. The Discord application and the Spotify Client ID can also be set in the app. Running from source, it goes in the project folder. In the installed app it goes in `%APPDATA%\eclipse\config.local.json`; the Import & share screen shows the path.
 
 ## Updates
 
@@ -75,6 +75,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 - `covers`: covers you added from your computer.
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
 - `history.json`: Spotify and Apple Music history you imported.
+- `spotify-sync.json` and `spotify-token.bin`: plays from Spotify sync, and its encrypted sign-in, when you've connected it.
 - `wrapped.json`: each year's Wrapped once it's out, whether you've opened it, and what Eclipse looked up for albums on its slides that aren't in your library.
  The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
 
@@ -92,13 +93,21 @@ With [listening history](#listening-history), each track shows how many times yo
 
 ## Listening history
 
-Wrapped's listening slides and the play counts beside tracks come from two places. Both stay on your computer.
+Wrapped's listening slides and the play counts beside tracks come from these sources. All of them stay on your computer, and all but the play log are optional.
 
 - **The play log.** While Eclipse is open it notes what plays in Windows media controls: the track, artist, album, app and how long you listened. A play counts once you've listened for 30 seconds, and only when the app reports an album name (many browser tabs don't). The log is on unless you turn it off under **Import & share → Listening history**, where you can also clear it. Turning it off keeps what's already logged.
+- **Spotify sync.** Picks up what you play on Spotify on any device, your phone included. While Eclipse is open it asks Spotify for your recently played tracks when it starts and every 15 minutes (or click **Sync now**). It's off until you connect, under **Import & share → Listening history → Spotify sync**. Spotify needs an app of your own to sign in to, which is free:
+  1. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), click **Create app**. Add `http://127.0.0.1:43827/callback` as a Redirect URI and tick **Web API**.
+  2. Copy the app's **Client ID** into Eclipse and click **Save** (or put it in `spotify.clientId` in `config.local.json`).
+  3. Click **Connect Spotify…** and approve in your browser.
+
+  Your app is in Spotify's development mode, which is fine for your own account. Anyone else using it must be added under the app's **User Management**. Spotify only shares your last 50 plays and not how long you listened, so a play counts as the whole track. If more than 50 plays happen while Eclipse is closed, the oldest are missed, and the card says when. The extended streaming history fills them in. The sign-in is kept encrypted with Windows' data protection, and **Disconnect** forgets it. Synced plays are kept unless you choose **Disconnect and remove plays**.
 - **Spotify's extended streaming history.** On spotify.com, go to Account → Privacy → Download your data and request *Extended streaming history*. Spotify emails it within a few days. Under **Import & share → Listening history**, choose all the `Streaming_History_Audio_*.json` files at once. Every play comes in with its date, back to when your account began. Importing the same files again adds nothing twice. The shorter "Account data" export has no album names, so it can't be used.
 - **Apple Music's play activity.** On privacy.apple.com, sign in, choose *Request a copy of your data* and select *Apple Media Services information*. Apple emails a download link, usually within a week. Unzip it and open the *Apple Music Activity* folder. Under **Import & share → Listening history → Apple Music play activity**, choose `Apple Music Play Activity.csv` and `Apple Music Library Tracks.json` together: the library fills in artists that some activity files leave out. Plays of 30 seconds or more come in with their date and time. If the export has no Play Activity file, `Apple Music - Play History Daily Tracks.csv` works too, with plays placed by day and album names taken from your library. Apple doesn't document these files, so Eclipse matches their columns loosely; if one can't be read, the message lists the columns it found.
 
-Inside the dates an import covers, that service's plays are taken from the import and the log's entries from its app (Spotify, or Apple Music) are left out, so nothing is counted twice. Plays the log heard from other apps are always kept.
+Inside the dates an import covers, that service's plays are taken from the import and the log's entries from its app (Spotify, or Apple Music) are left out, so nothing is counted twice. Spotify's extended history also replaces synced plays in its dates, and synced plays replace the log's Spotify entries in the times the sync covers. Plays the log heard from other apps are always kept.
+
+**November reminder.** Through November, a note at the top of the Library reminds you to request your Spotify and Apple Music history, since both take days to arrive and Wrapped comes out on December 1. It names only the services you seem to use (both, when there's no sign of either) and leaves out one whose import already reaches November. **Not this year** hides it until next November; **Remind me in November** under Listening history turns it off.
 
 ## Wrapped
 
@@ -263,6 +272,7 @@ src/                   the app code; ships as code updates
     media.js           Windows media session state and controls
     smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
     spotify.js         opens searches in the Spotify app or web player
+    spotifysync.js     Spotify sync: sign-in (PKCE) and recently played tracks
     share.js           share cards: artwork fetching and saving PNGs
     discord.js         Discord status over Discord's local IPC pipe
     prefs.js           app preferences (prefs.json next to the library)

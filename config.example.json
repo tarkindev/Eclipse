@@ -6,6 +6,9 @@
   "discord": {
     "clientId": ""
   },
+  "spotify": {
+    "clientId": ""
+  },
   "shortcuts": {
     "playPause": "Control+Alt+Shift+Space",
     "next": "Control+Alt+Shift+Right",

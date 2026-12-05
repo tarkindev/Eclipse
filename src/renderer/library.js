@@ -58,11 +58,33 @@
   const body = h('div', { class: 'library-body' });
   const subtitle = h('p', { class: 'view-subtitle' });
   const bannerSlot = h('div', { class: 'wrapped-slot' }); // the Wrapped banner, in December and January
+  const reminderSlot = h('div', { class: 'reminder-slot' }); // the November reminder to request your history
 
   view.append(
     h('div', { class: 'view-header' }, h('div', {}, h('h1', { class: 'view-title', text: 'Library' }), subtitle)),
-    bannerSlot, searchBox, toolbar, body);
+    bannerSlot, reminderSlot, searchBox, toolbar, body);
   Wrapped.attachBanner(bannerSlot);
+
+  // In November: request your Spotify and Apple Music history in time for
+  // Wrapped. The main process decides whether to show it and for which services.
+  let reminderKey = '';
+  function renderReminder(info) {
+    const r = info && info.reminder;
+    const key = r ? `${r.year}:${r.services.join(',')}` : '';
+    if (key === reminderKey) return;
+    reminderKey = key;
+    if (!r) { reminderSlot.replaceChildren(); return; }
+    const what = r.services.map((s) => (s === 'Spotify' ? 'your Spotify extended streaming history' : 'your Apple Music play activity'));
+    const openHistory = () => App.views.import.showListening();
+    reminderSlot.replaceChildren(h('section', { class: 'card listening-reminder', 'aria-label': 'Wrapped reminder' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Get your phone’s listening into Wrapped' })),
+      h('p', { class: 'muted', text: `Your ${r.year} Wrapped comes out on December 1. To count what you played away from this computer, request ${what.join(' and ')} now. ${r.services.length > 1 ? 'They take' : 'It takes'} a few days to arrive (Apple’s up to a week). ${r.services.length > 1 ? 'Import them when they come: Wrapped picks them up' : 'Import it when it comes: Wrapped picks it up'} through January.` }),
+      h('div', { class: 'history-row' },
+        h('button', { class: 'button', onclick: openHistory }, 'How to request it'),
+        h('button', { class: 'button button-quiet', onclick: async () => renderReminder(await eclipse.listening.hideReminder()) }, 'Not this year'))));
+  }
+  eclipse.listening.get().then(renderReminder, () => {});
+  eclipse.listening.onChange(renderReminder);
 
   function renderToolbar() {
     toolbar.replaceChildren(
