@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, shell } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, safeStorage, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { MediaService } = require('./media');
@@ -15,6 +15,7 @@ const covers = require('./covers');
 const { DiscordPresence, buildActivity, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN } = require('./discord');
 const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
+const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
 const { albumPlays } = require('./listening');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
@@ -35,6 +36,7 @@ const media = new MediaService();
 let store = null;
 let prefs = null;
 let plays = null;
+let spotifySync = null;
 let wrapped = null;
 let win = null;
 let coversDir = '';
@@ -444,14 +446,39 @@ async function fetchTracksNow(album) {
 // Listening history (the play log and imported Spotify and Apple Music history) and Wrapped.
 // ---------------------------------------------------------------------------
 function listeningInfo() {
-  return { ...plays.status(), dir: app.getPath('userData') };
+  return { ...plays.status(), dir: app.getPath('userData'), spotify: spotifySync.info(), remind: prefs.get('listening').remind, reminder: reminderInfo() };
 }
 
 let listeningTimer = null;
-function listeningChanged() {
-  wrapped.touch();
+function sendListening() {
   clearTimeout(listeningTimer);
   listeningTimer = setTimeout(() => send('listening:changed', listeningInfo()), 400);
+}
+function listeningChanged() {
+  wrapped.touch();
+  sendListening();
+}
+
+// Spotify sync: your own Spotify app's Client ID, saved in the app, then config.local.json.
+function spotifyClientId() {
+  return (prefs && prefs.get('spotify').clientId) || loadConfig().config.spotify.clientId;
+}
+
+// The November reminder: Wrapped comes out on December 1, and the Spotify and
+// Apple Music exports take days to arrive, so ask for them in November. Only
+// services you seem to use are named (both when there's no sign of either),
+// and one whose import already reaches November is left out.
+const REMIND_SERVICES = ['Spotify', 'Apple Music'];
+function reminderInfo(now = new Date()) {
+  const p = prefs.get('listening');
+  const year = now.getFullYear();
+  if (now.getMonth() !== 10 || !p.remind || p.reminderHidden === year) return null;
+  const used = new Set([...plays.live, ...plays.imported, ...plays.synced].map((x) => x.app));
+  let services = REMIND_SERVICES.filter((s) => used.has(s));
+  if (!services.length) services = REMIND_SERVICES.slice();
+  const november = new Date(year, 10, 1).getTime();
+  services = services.filter((s) => !(plays.ranges[s] || []).some(([, to]) => to >= november));
+  return services.length ? { year, services } : null;
 }
 
 // A Wrapped slide as a 1080 × 1920 image: the slide is laid out in a hidden
@@ -703,6 +730,34 @@ function registerIpc() {
     return { ok: true, ...plays.importFiles(pick.filePaths), info: listeningInfo() };
   });
   plays.on('change', listeningChanged);
+  handle('listening:remind', (on) => { prefs.set('listening', { remind: Boolean(on) }); sendListening(); return listeningInfo(); });
+  handle('listening:hide-reminder', () => { prefs.set('listening', { reminderHidden: new Date().getFullYear() }); sendListening(); return listeningInfo(); });
+
+  // Spotify sync
+  handle('spotify:client-id', (value) => {
+    const id = String(value || '').replace(/\s+/g, '');
+    if (id && !SPOTIFY_ID_PATTERN.test(id)) {
+      return { ok: false, error: 'That isn’t a Client ID. It’s the 32 letters and numbers under Basic Information in your Spotify app’s settings.' };
+    }
+    const before = spotifyClientId();
+    prefs.set('spotify', { clientId: id });
+    // A different app can't use the old app's sign-in.
+    if (spotifyClientId() !== before && spotifySync.connected()) spotifySync.disconnect();
+    return { ok: true, info: listeningInfo() };
+  });
+  handle('spotify:connect', async () => {
+    await spotifySync.connect();
+    return { ok: true, info: listeningInfo() };
+  });
+  handle('spotify:disconnect', (removePlays) => {
+    spotifySync.disconnect({ removePlays: Boolean(removePlays) });
+    return { ok: true, info: listeningInfo() };
+  });
+  handle('spotify:sync', async () => {
+    const res = await spotifySync.syncNow();
+    return { ok: true, added: res.added, info: listeningInfo() };
+  });
+  spotifySync.on('status', sendListening);
 
   handle('wrapped:status', () => wrapped.status());
   handle('wrapped:get', async (year) => {
@@ -870,6 +925,10 @@ app.whenReady().then(async () => {
   plays = new Plays(app.getPath('userData'));
   plays.load();
   plays.setEnabled(prefs.get('listening').log);
+  spotifySync = new SpotifySync({
+    dir: app.getPath('userData'), prefs, plays, clientId: spotifyClientId, safeStorage,
+    openExternal: (url) => shell.openExternal(url),
+  });
   wrapped = new Wrapped({ dir: app.getPath('userData'), store, plays, mb, covers, provider: coverProvider });
   coversDir = path.join(app.getPath('userData'), 'covers');
   protocol.handle(covers.LOCAL_SCHEME, (request) => {
@@ -885,6 +944,7 @@ app.whenReady().then(async () => {
   runCovers();
   runTracks();
   wrapped.warm();
+  spotifySync.start();
   presence.configure({ enabled: prefs.get('discord').enabled });
   updatePresence();
   try {
@@ -907,6 +967,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   media.stop();
   presence.stop();
+  if (spotifySync) spotifySync.stop();
   if (plays) plays.finish();
   if (store) store.flush();
 });

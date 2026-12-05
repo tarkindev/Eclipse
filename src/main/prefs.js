@@ -1,7 +1,7 @@
 'use strict';
 
 // App preferences the main process needs: the Discord status switches, where
-// automatic album covers come from, and the play log. Stored next to the library as
+// automatic album covers come from, the play log, the November reminder and Spotify sync. Stored next to the library as
 // prefs.json in the userData folder.
 
 const fs = require('node:fs');
@@ -10,7 +10,8 @@ const path = require('node:path');
 const DEFAULTS = {
   discord: { enabled: false, showListening: true, showRatings: true, clientId: '' },
   covers: { provider: 'caa' },
-  listening: { log: true },
+  listening: { log: true, remind: true, reminderHidden: 0 }, // reminderHidden: the year its banner was closed
+  spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0 },
 };
 
 class Prefs {
