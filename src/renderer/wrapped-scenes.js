@@ -151,8 +151,9 @@ const WrappedScenes = (() => {
       }
 
       if (L.apps) {
-        const note = L.sources.imported && L.sources.logged ? 'Spotify comes from your imported history. Other apps were logged while Eclipse was open.'
-          : L.sources.imported ? 'From your imported Spotify history.' : 'Logged while Eclipse was open on this computer.';
+        const from = (L.sources.from && L.sources.from.length ? L.sources.from : ['Spotify']).join(' and ');
+        const note = L.sources.imported && L.sources.logged ? `${from} ${L.sources.from && L.sources.from.length > 1 ? 'come' : 'comes'} from your imported history. Other apps were logged while Eclipse was open.`
+          : L.sources.imported ? `From your imported ${from} history.` : 'Logged while Eclipse was open on this computer.';
         scenes.push({
           id: 'apps', veil: 'mid', label: 'Where you listened',
           html: `

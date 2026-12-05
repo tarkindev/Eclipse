@@ -7,10 +7,13 @@
 //   - Any CSV with artist/album columns  ratings, scores or play counts
 //   - Spotify "Your Library" (.json)     saved albums
 //   - Spotify streaming history (.json)  play counts per album
+//   - Apple Music Library Tracks (.json) albums in your library (see applemusic.js)
+//   - Apple Music Play Activity (.csv)   play counts per album
 // Last.fm top albums are fetched from the API instead (see lastfm.js).
 
 const fs = require('node:fs');
 const path = require('node:path');
+const apple = require('./applemusic');
 
 const MAX_BYTES = 80 * 1024 * 1024;
 const MAX_ALBUMS = 5000;
@@ -243,6 +246,11 @@ function parseFile(filePath, hint = '') {
       if (!albums.length && json.some((s) => s && s.msPlayed != null)) {
         throw new Error('This Spotify history has no album names. Request "Extended streaming history" from Spotify instead.');
       }
+    } else if (apple.isLibrary(json)) {
+      format = 'Apple Music library';
+      name = 'Apple Music library';
+      albums = apple.libraryAlbums(apple.libraryTracks(json));
+      if (!albums.length) throw new Error('No albums in this Apple Music library: an album counts when you have 3 or more of its songs, or loved it.');
     } else {
       throw new Error('Eclipse doesn’t recognize this JSON file.');
     }
@@ -250,7 +258,18 @@ function parseFile(filePath, hint = '') {
     const rows = parseCsv(text);
     if (rows.length < 2) throw new Error('This file has no rows to import.');
     const header = rows[0].map(normalizeHeader);
-    if (header.includes('rym album') || (header.includes('first name') && header.includes('last name') && header.includes('rating'))) {
+    const appleKind = apple.historyKind(rows[0]);
+    if (appleKind === 'activity') {
+      format = 'Apple Music play activity';
+      name = 'Apple Music plays';
+      const { plays, noArtist } = apple.playsFromActivity(rows);
+      albums = apple.albumsFromPlays(plays);
+      if (!albums.length && noArtist) {
+        throw new Error('This Play Activity file has no artist names. Import Apple Music Library Tracks.json for your albums, or add both files under Listening history.');
+      }
+    } else if (appleKind === 'daily') {
+      throw new Error('This Apple Music file has no album names. Choose Apple Music Library Tracks.json or Apple Music Play Activity.csv instead.');
+    } else if (header.includes('rym album') || (header.includes('first name') && header.includes('last name') && header.includes('rating'))) {
       format = 'RateYourMusic';
       albums = fromRym(rows);
     } else if (hint === 'aoty' || looksLikeAoty(base, header)) {

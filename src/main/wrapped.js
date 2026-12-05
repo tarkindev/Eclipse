@@ -2,7 +2,7 @@
 
 // Wrapped: your year in albums, from January 1 to November 30, out on
 // December 1. Every number comes from what Eclipse really holds: ratings and
-// reviews in the library, the play log, and imported Spotify history. A slide
+// reviews in the library, the play log, and imported Spotify and Apple Music history. A slide
 // whose data isn't there is left out; nothing is estimated or filled in.
 // Each slide also gets a song from the music it's about.
 //
@@ -187,6 +187,7 @@ function compute({ year, albums, plays, info, gaveUp }) {
   const monthArtistAlbum = new Map();
   let totalMs = 0; let count = 0; let firstInWindow = null;
   let fromImport = 0;
+  const importedFrom = new Set();
 
   for (const p of plays) {
     if (p.t >= end) break;
@@ -197,7 +198,7 @@ function compute({ year, albums, plays, info, gaveUp }) {
     if (p.t < start) continue;
 
     count++; totalMs += p.ms;
-    if (p.imported) fromImport++;
+    if (p.imported) { fromImport++; importedFrom.add(p.app); }
     if (firstInWindow === null) firstInWindow = p.t;
     const d = new Date(p.t);
     const month = Math.min(10, d.getMonth());
@@ -319,7 +320,7 @@ function compute({ year, albums, plays, info, gaveUp }) {
     L = {
       minutes, days: minutes / 1440, plays: count,
       since: firstInWindow > start + 14 * DAY ? fmtDate(firstInWindow) : null,
-      sources: { imported: fromImport > 0, logged: fromImport < count },
+      sources: { imported: fromImport > 0, logged: fromImport < count, from: [...importedFrom].sort() },
       topAlbums: topEnts.map(albumRow),
       topArtists: artistRows.slice(0, 5).map((a) => ({ artist: a.name, plays: a.plays, minutes: Math.round(a.ms / 60000), album: artistAlbum(a.albums) })),
       artistCount: artists.size,

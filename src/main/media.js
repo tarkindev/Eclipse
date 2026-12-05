@@ -28,6 +28,7 @@ const KNOWN_APPS = {
   zunemusic: 'Media Player',
   'microsoft.zunemusic': 'Media Player',
   applemusic: 'Apple Music',
+  applemusicwin: 'Apple Music',
   itunes: 'iTunes',
   foobar2000: 'foobar2000',
   tidal: 'TIDAL',
@@ -38,11 +39,14 @@ const KNOWN_APPS = {
 function friendlyAppName(appId) {
   if (!appId) return '';
   let name = appId.includes('!') ? appId.split('!').pop() : appId;
+  // Store apps often end in a generic "!App" (AppleInc.AppleMusicWin_nzyj5cx40ttap!App): name the package instead.
+  if (/^app$/i.test(name) && appId.includes('!')) name = appId.split('!')[0].replace(/_[a-z0-9]+$/i, '');
   name = name.replace(/\.exe$/i, '');
   if (/^[0-9A-F]{12,}$/i.test(name)) return ''; // opaque hash (browser tabs, PWAs)
   const known = KNOWN_APPS[name.toLowerCase()];
   if (known) return known;
   if (name.includes('.')) name = name.split('.').pop();
+  if (KNOWN_APPS[name.toLowerCase()]) return KNOWN_APPS[name.toLowerCase()];
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 

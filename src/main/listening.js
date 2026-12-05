@@ -1,6 +1,6 @@
 'use strict';
 
-// Matching plays to albums, tracks and artists. Players and Spotify's history
+// Matching plays to albums, tracks and artists. Players and imported histories
 // spell things differently from MusicBrainz ("Runaway (feat. Pusha T)",
 // "Future, Metro Boomin"), so names are compared in a normalized form.
 
@@ -102,7 +102,7 @@ class Resolver {
       this.artists.know(a.artist);
     }
     for (const p of plays) {
-      if (p.imported) this.artists.know(p.artist, true);
+      if (p.exact) this.artists.know(p.artist, true);
       else { this.artists.know(p.artist); if (p.aa) this.artists.know(p.aa); }
     }
     this.cache = new Map();
@@ -118,7 +118,7 @@ class Resolver {
 
   /** { key, lib (library album or null), title, artist } for a play. */
   resolve(p) {
-    const ck = `${p.album}\u0001${p.aa || ''}\u0001${p.artist}\u0001${p.imported ? 1 : 0}`;
+    const ck = `${p.album}\u0001${p.aa || ''}\u0001${p.artist}\u0001${p.exact ? 1 : 0}`;
     let hit = this.cache.get(ck);
     if (hit && hit.lib) return hit;
     if (!hit) hit = this.byAlbum(p, ck);
@@ -134,8 +134,8 @@ class Resolver {
     const match = (this.byTitle.get(title) || []).find((c) => credits.some((x) => compatible(c.artist, x)));
     if (match) {
       const a = match.album;
-      // Spotify's history names the album's artist exactly; a player names the track's.
-      hit = { key: `lib:${a.id}`, lib: a, title: a.title, artist: this.artists.main(p.imported ? p.artist : a.artist) };
+      // Spotify's history names the album's artist exactly; a player or Apple's history names the track's.
+      hit = { key: `lib:${a.id}`, lib: a, title: a.title, artist: this.artists.main(p.exact ? p.artist : a.artist) };
     } else {
       const artist = this.artists.main(p.aa || p.artist);
       hit = { key: `x:${nameKey(artist)}|${title}`, lib: null, title: p.album, artist };

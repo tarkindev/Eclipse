@@ -200,7 +200,23 @@
     return btn;
   }
 
-  /** The play log and imported Spotify history: what Wrapped's listening slides and per-track play counts are built from. */
+  // Imported histories, by the source name the main process files them under.
+  const HISTORY_SOURCES = [
+    {
+      id: 'spotify', name: 'Spotify', title: 'Spotify extended streaming history',
+      desc: 'Every play with its date, back to when your account began. It fills in the months before the log started.',
+      how: 'On spotify.com: Account → Privacy → Download your data → “Extended streaming history”. Spotify emails it within a few days. Choose all the Streaming_History_Audio files at once.',
+      none: 'No plays in those files. Choose the Streaming_History_Audio files from Spotify’s extended streaming history.',
+    },
+    {
+      id: 'apple', name: 'Apple Music', title: 'Apple Music play activity',
+      desc: 'Every play with its date and time, from Apple’s copy of your data. It fills in the months before the log started.',
+      how: 'On privacy.apple.com, sign in → Request a copy of your data → “Apple Media Services information”. Apple emails a link within about a week. In the Apple Music Activity folder, choose Apple Music Play Activity.csv together with Apple Music Library Tracks.json, which fills in artists the activity file leaves out.',
+      none: 'No plays in those files. Choose Apple Music Play Activity.csv and Apple Music Library Tracks.json from the Apple Music Activity folder.',
+    },
+  ];
+
+  /** The play log and imported Spotify and Apple Music history: what Wrapped's listening slides and per-track play counts are built from. */
   function listeningCard() {
     const l = listening;
     if (!l) return null;
@@ -211,30 +227,42 @@
       const again = view.querySelector('[data-pref="listening-log"]');
       if (again) again.focus();
     });
-    const importHistory = async () => {
+    const importHistory = async (src) => {
       if (historyBusy) return;
-      historyBusy = true;
+      historyBusy = src.id;
       update(true);
       try {
-        const res = await eclipse.listening.importHistory();
+        const res = await eclipse.listening.importHistory(src.id);
         if (res && res.ok) {
           took(res.info);
-          toast(!res.found ? 'No plays in those files. Choose the Streaming_History_Audio files from Spotify’s extended streaming history.'
+          const said = !res.found ? src.none
             : res.added ? `${res.added.toLocaleString()} plays imported`
-              : 'Those plays were already imported.');
+              : 'Those plays were already imported.';
+          toast([said, ...(res.notes || [])].join(' · '));
         } else if (res && !res.canceled) toast(res.error || 'That history couldn’t be read');
       } finally {
         historyBusy = false;
         update(true);
       }
     };
+    const sources = (l.imported && l.imported.sources) || {};
+    const historyImport = (src) => {
+      const imp = sources[src.name] || { count: 0 };
+      return h('div', { class: 'history-import' },
+        h('h3', { class: 'source-title', text: src.title }),
+        h('p', { class: 'muted', text: src.desc }),
+        h('p', { class: 'source-how', text: `${src.how} Inside the dates an import covers, ${src.name} plays come from the import; plays logged from other apps are kept.` }),
+        h('div', { class: 'history-row' },
+          h('button', { class: 'button', disabled: Boolean(historyBusy), onclick: () => importHistory(src) }, historyBusy === src.id ? 'Reading…' : imp.count ? 'Add more files…' : 'Choose files…'),
+          imp.count > 0 && h('p', { class: 'muted', text: `${imp.count.toLocaleString()} plays, ${day(imp.from)} to ${day(imp.to)}.` }),
+          imp.count > 0 && armed('Remove', async () => { took(await eclipse.listening.clearImport(src.name)); update(true); toast(`Imported ${src.name} history removed`); })));
+    };
     const logLine = l.log.count
       ? `${l.log.count.toLocaleString()} play${l.log.count === 1 ? '' : 's'} logged since ${day(l.log.from)}.`
       : l.enabled ? 'Nothing logged yet.' : 'Nothing logged.';
-    const imp = l.imported;
     return h('section', { class: 'card', 'aria-label': 'Listening history' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Listening history' }), h('span', { class: 'muted', text: 'Stays on this computer' })),
-      h('p', { class: 'muted', text: 'What you play is what your Wrapped’s listening slides, and the play counts beside each album’s tracks, are made from. Eclipse can keep its own log and can read your Spotify history.' }),
+      h('p', { class: 'muted', text: 'What you play is what your Wrapped’s listening slides, and the play counts beside each album’s tracks, are made from. Eclipse can keep its own log and can read your Spotify and Apple Music history.' }),
       h('div', { class: 'check-list' },
         h('label', { class: 'share-check' }, box,
           h('span', {}, h('span', { text: 'Keep a log of what I play' }),
@@ -242,14 +270,7 @@
       h('div', { class: 'history-row' },
         h('p', { class: 'muted', role: 'status', text: logLine }),
         l.log.count > 0 && armed('Clear log', async () => { took(await eclipse.listening.clearLog()); update(true); toast('Play log cleared'); })),
-      h('div', { class: 'history-import' },
-        h('h3', { class: 'source-title', text: 'Spotify extended streaming history' }),
-        h('p', { class: 'muted', text: 'Every play with its date, back to when your account began. It fills in the months before the log started.' }),
-        h('p', { class: 'source-how', text: 'On spotify.com: Account → Privacy → Download your data → “Extended streaming history”. Spotify emails it within a few days. Choose all the Streaming_History_Audio files at once. Inside the dates an import covers, Spotify plays come from the import; plays logged from other apps are kept.' }),
-        h('div', { class: 'history-row' },
-          h('button', { class: 'button', disabled: historyBusy, onclick: importHistory }, historyBusy ? 'Reading…' : imp.count ? 'Add more files…' : 'Choose files…'),
-          imp.count > 0 && h('p', { class: 'muted', text: `${imp.count.toLocaleString()} plays, ${day(imp.from)} to ${day(imp.to)}.` }),
-          imp.count > 0 && armed('Remove', async () => { took(await eclipse.listening.clearImport()); update(true); toast('Imported history removed'); }))));
+      HISTORY_SOURCES.map(historyImport));
   }
 
   function sourceCard(title, desc, how, action) {
@@ -294,6 +315,8 @@
           'On albumoftheyear.org, sign in, open Settings and export your ratings as a CSV.', fileButton('Choose CSV…', 'aoty')),
         sourceCard('Spotify', 'Saved albums from “Your Library”, or play counts per album from your streaming history.',
           'spotify.com → Account → Privacy settings → Download your data. Choose YourLibrary.json or a Streaming_History_Audio file.', fileButton('Choose JSON…')),
+        sourceCard('Apple Music', 'The albums in your Apple Music library, with your play counts, or play counts per album from your play activity.',
+          'privacy.apple.com → Request a copy of your data → “Apple Media Services information”. In the Apple Music Activity folder, choose Apple Music Library Tracks.json or Apple Music Play Activity.csv.', fileButton('Choose file…', 'apple')),
         sourceCard('Spreadsheet', 'Any CSV with artist and album columns. Rating, score, year and play-count columns are picked up too. 5-star, 10-point and 100-point scales all work.',
           'A scrobble or listening-history CSV (one row per play, with a track column) becomes play counts per album.', fileButton('Choose CSV…')),
         sourceCard('Eclipse profile', 'A taste profile a friend exported from Eclipse. Import it to compare, or to move your library to another computer.',
