@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('eclipse', {
     retag: (id) => invoke('albums:retag', id),
     remove: (id) => invoke('albums:remove', id),
     fromPlaying: (track) => invoke('albums:from-playing', track),
+    listening: (id) => invoke('albums:listening', id),
   },
   covers: {
     search: (provider, album, query) => invoke('covers:search', String(provider || ''), album, String(query || '')),
@@ -46,6 +47,25 @@ contextBridge.exposeInMainWorld('eclipse', {
     onStatus: (cb) => subscribe('enrich:status', cb),
   },
   settings: { get: () => invoke('settings:get') },
+  listening: {
+    get: () => invoke('listening:get'),
+    setLog: (on) => invoke('listening:log', Boolean(on)),
+    clearLog: () => invoke('listening:clear-log'),
+    importHistory: () => invoke('listening:import'),
+    clearImport: () => invoke('listening:clear-import'),
+    onChange: (cb) => subscribe('listening:changed', cb),
+  },
+  wrapped: {
+    status: () => invoke('wrapped:status'),
+    get: (year) => invoke('wrapped:get', Number(year)),
+    seen: (year) => invoke('wrapped:seen', Number(year)),
+    hide: (year, hidden) => invoke('wrapped:hide', Number(year), Boolean(hidden)),
+    rate: (album, stars) => invoke('wrapped:rate', album, Number(stars)),
+    capture: (year, scene) => invoke('wrapped:capture', Number(year), String(scene || '')),
+    cardReady: (ok) => invoke('wrapped:card-ready', Boolean(ok)),
+    chrome: (open) => invoke('wrapped:chrome', Boolean(open)),
+    onChange: (cb) => subscribe('wrapped:changed', cb),
+  },
   media: {
     get: () => invoke('media:get'),
     command: (action) => invoke('media:command', action),

@@ -14,6 +14,9 @@ const share = require('./share');
 const covers = require('./covers');
 const { DiscordPresence, buildActivity, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN } = require('./discord');
 const { Prefs } = require('./prefs');
+const { Plays } = require('./plays');
+const { albumPlays } = require('./listening');
+const { Wrapped } = require('./wrapped');
 
 // The exe's shell (shell/boot.js): app version, updates. Absent only if main.js is run directly.
 const eclipseShell = global.eclipseShell || null;
@@ -27,6 +30,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: covers.LOCAL_SCHEME, privileges:
 const media = new MediaService();
 let store = null;
 let prefs = null;
+let plays = null;
+let wrapped = null;
 let win = null;
 let coversDir = '';
 
@@ -86,7 +91,8 @@ function createWindow() {
 }
 
 // Development check: ECLIPSE_CAPTURE=<folder> saves a screenshot of each view,
-// then quits. Used to verify the UI; never active in normal use.
+// then quits. With ECLIPSE_CAPTURE_WRAPPED set it photographs Wrapped instead.
+// Used to verify the UI; never active in normal use.
 function maybeCapture() {
   const dir = process.env.ECLIPSE_CAPTURE;
   if (!dir) return;
@@ -98,8 +104,63 @@ function maybeCapture() {
     fs.writeFileSync(path.join(dir, `${name}.png`), img.toPNG());
     console.log(`[eclipse] captured ${name}.png`);
   };
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const savePng = (name, url) => {
+    fs.writeFileSync(path.join(dir, `${name}.png`), Buffer.from(String(url).split(',')[1], 'base64'));
+    console.log(`[eclipse] captured ${name}.png`);
+  };
+  // Wrapped: the banner, every slide of the newest year, a few share cards,
+  // then the tags and track lists it leaves in the library.
+  const wrappedShots = async () => {
+    let year = 0;
+    for (let n = 0; n < 150 && !year; n++) { // a first build can have albums to look up
+      year = await js(`(() => { const y = Wrapped.status.years.find((x) => x.state === 'ready'); return y ? y.year : 0; })()`);
+      if (!year) await wait(1000);
+    }
+    if (!year) { console.log('[eclipse] no Wrapped to capture:', JSON.stringify(await js('Wrapped.status'))); return; }
+    await js(`document.querySelector('[data-view="library"]').click()`);
+    await wait(1500);
+    await shot('wrapped-banner');
+    await js(`Wrapped.open(${year})`);
+    await wait(4500);
+    const ids = await js(`[...document.querySelector('.wrapped-host').shadowRoot.querySelectorAll('.scene')].map((x) => x.dataset.scene)`);
+    console.log(`[eclipse] Wrapped ${year} slides: ${ids.join(', ')}`);
+    for (let i = 0; i < (process.env.ECLIPSE_CAPTURE_WRAPPED === 'brief' ? 1 : ids.length); i++) {
+      await shot(`wrapped-${String(i + 1).padStart(2, '0')}-${ids[i]}`);
+      if (i < ids.length - 1) { await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`); await wait(3200); }
+    }
+    await js(`document.querySelector('.wrapped-chrome .wrapped-button').click()`);
+    await wait(6000);
+    await shot('wrapped-share');
+    await js(`document.querySelector('.share-sheet').close()`);
+    const want = (process.env.ECLIPSE_CAPTURE_CARDS || 'intro,rated,persona,summary,topalbum,totality,reveal,minutes').split(',');
+    for (const id of ids.filter((x) => want.includes(x))) {
+      const res = await captureCard(year, id).catch((err) => ({ ok: false, error: err.message }));
+      if (res.ok) savePng(`wrapped-card-${id}`, res.dataUrl); else console.log(`[eclipse] card ${id} failed: ${res.error}`);
+    }
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await js(`{ const s = document.querySelector('#view-library .select'); s.value = 'rating'; s.dispatchEvent(new Event('change')); document.querySelector('#view-library').scrollTop = 260; }`);
+    await wait(1500);
+    await shot('wrapped-library-tags');
+    await js(`{ const tagged = App.albums.filter((x) => Wrapped.tagsFor(x.id).length).sort((x, y) => Wrapped.tagsFor(x.id)[0].rank - Wrapped.tagsFor(y.id)[0].rank);
+       const a = tagged.find((x) => x.tracks.length) || tagged[0] || App.albums.find((x) => x.tracks.length); if (a) Drawer.open(a.id); }`);
+    await wait(2500);
+    await shot('wrapped-drawer');
+    await js(`{ const d = document.querySelector('#drawer'); d.scrollTop = 520; }`);
+    await wait(400);
+    await shot('wrapped-drawer-tracks');
+    await js(`Drawer.close(); document.querySelector('[data-view="taste"]').click()`);
+    await wait(1200);
+    await shot('wrapped-taste');
+    await js(`document.querySelector('[data-view="import"]').click()`);
+    await wait(1500);
+    await js(`{ const c = document.querySelector('[aria-label="Listening history"]'); if (c) c.scrollIntoView({ block: 'center' }); }`);
+    await wait(400);
+    await shot('wrapped-import');
+  };
   win.webContents.once('did-finish-load', async () => {
     await wait(Number(process.env.ECLIPSE_CAPTURE_DELAY) || 3000);
+    if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
     for (const view of ['library', 'map', 'taste', 'import']) {
       await win.webContents.executeJavaScript(`document.querySelector('[data-view="${view}"]').click()`);
       await wait(1500);
@@ -237,7 +298,7 @@ let enrichRunning = false;
 let enrichRetry = null;
 
 function enrichStatus() {
-  return { pending: store.pendingCount(), running: enrichRunning, covers: store.coverPendingCount(coverProvider()) };
+  return { pending: store.pendingCount(), running: enrichRunning, covers: store.coverPendingCount(coverProvider()), tracks: store.tracksPendingCount() };
 }
 
 function sendEnrich() {
@@ -313,6 +374,112 @@ async function runCovers() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Track lists: each matched album's original edition is fetched from
+// MusicBrainz in the background, after its genres.
+// ---------------------------------------------------------------------------
+let tracksRunning = false;
+let tracksRetry = null;
+const tracksAsked = new Set(); // albums whose list is being fetched ahead of the queue
+
+async function runTracks() {
+  if (tracksRunning) return;
+  tracksRunning = true;
+  clearTimeout(tracksRetry);
+  tracksRetry = null;
+  try {
+    for (;;) {
+      const album = store.nextTracksPending();
+      if (!album) break;
+      sendEnrich();
+      let list;
+      try {
+        list = await mb.trackList(album.mbid);
+      } catch (err) {
+        console.error(`[eclipse] track lists paused: ${err.message}`);
+        tracksRetry = setTimeout(runTracks, 60_000);
+        break;
+      }
+      store.setTracks(album.id, list ? list.tracks : null);
+    }
+  } finally {
+    tracksRunning = false;
+    sendEnrich();
+  }
+}
+
+/** Fetch one album's track list now (its panel is open), ahead of the background queue. */
+async function fetchTracksNow(album) {
+  if (!album.mbid || album.trackState !== 'pending' || album.enrich === 'pending' || tracksAsked.has(album.id)) return;
+  tracksAsked.add(album.id);
+  try {
+    const list = await mb.trackList(album.mbid, true);
+    if (store.data.albums[album.id] && album.trackState === 'pending') store.setTracks(album.id, list ? list.tracks : null);
+  } catch (err) {
+    console.error(`[eclipse] couldn’t fetch the track list of ${album.title}: ${err.message}`);
+  } finally {
+    tracksAsked.delete(album.id);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Listening history (the play log and imported Spotify history) and Wrapped.
+// ---------------------------------------------------------------------------
+function listeningInfo() {
+  return { ...plays.status(), dir: app.getPath('userData') };
+}
+
+let listeningTimer = null;
+function listeningChanged() {
+  wrapped.touch();
+  clearTimeout(listeningTimer);
+  listeningTimer = setTimeout(() => send('listening:changed', listeningInfo()), 400);
+}
+
+// A Wrapped slide as a 1080 × 1920 image: the slide is laid out in a hidden
+// window at three times the story's size and photographed.
+const CARD = { width: 1080, height: 1920 };
+const cardWaiters = new Map();
+let cardQueue = Promise.resolve();
+
+function captureCard(year, scene) {
+  const job = cardQueue.then(() => shootCard(year, scene));
+  cardQueue = job.catch(() => {});
+  return job;
+}
+
+async function shootCard(year, scene) {
+  const card = new BrowserWindow({
+    show: false, frame: false, useContentSize: true, enableLargerThanScreen: true, ...CARD,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false,
+      offscreen: true, backgroundThrottling: false,
+    },
+  });
+  const id = card.webContents.id;
+  try {
+    card.setContentSize(CARD.width, CARD.height);
+    card.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    card.webContents.on('will-navigate', (e) => e.preventDefault());
+    const ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The slide took too long to draw.')), 30_000);
+      cardWaiters.set(id, (ok) => { clearTimeout(timer); if (ok) resolve(); else reject(new Error('That slide isn’t in this Wrapped.')); });
+    });
+    await card.loadFile(path.join(__dirname, '..', 'renderer', 'wrapped-card.html'), { query: { year: String(year), scene: String(scene) } });
+    await ready;
+    await new Promise((r) => setTimeout(r, 250)); // a few frames, so the haze and the last images are painted
+    let img = await card.webContents.capturePage();
+    const size = img.getSize();
+    if (size.width >= CARD.width && size.height >= CARD.height && size.width <= CARD.width + 2) img = img.crop({ x: 0, y: 0, ...CARD });
+    else img = img.resize({ ...CARD, quality: 'best' });
+    return { ok: true, dataUrl: `data:image/png;base64,${img.toPNG().toString('base64')}` };
+  } finally {
+    cardWaiters.delete(id);
+    if (!card.isDestroyed()) card.destroy();
+  }
+}
+
 // Saved cover files no album uses any more are deleted a moment after a change.
 let sweepTimer = null;
 function sweepCovers() {
@@ -356,6 +523,8 @@ function registerIpc() {
     updatePresence();
     if (!enrichRunning && store.pendingCount()) runEnrichment();
     if (!coverRunning && !coverRetry && store.coverPendingCount(coverProvider())) runCovers();
+    if (!tracksRunning && !tracksRetry && store.tracksPendingCount()) runTracks();
+    wrapped.touch();
   });
 
   handle('albums:search', async (query) => {
@@ -378,6 +547,7 @@ function registerIpc() {
     const a = store.data.albums[String(id)];
     if (!a) return { ok: false };
     a.enrich = 'pending';
+    a.trackState = 'pending'; // fetch the track list again too
     a.genresEdited = false;
     a.autoFor = ''; // look the automatic cover up again once matched
     store.changed();
@@ -391,6 +561,14 @@ function registerIpc() {
     if (existing) return { ok: true, id: existing.id };
     const found = await mb.findAlbum(artist, title, true);
     return { ok: true, id: store.add(found ? { ...found, enriched: true } : { artist, title }, 'now-playing') };
+  });
+
+  // An album's plays per track, for its panel. Also hurries its track list along.
+  handle('albums:listening', (id) => {
+    const a = store.data.albums[String(id)];
+    if (!a) return { ok: false };
+    fetchTracksNow(a);
+    return { ok: true, ...albumPlays(a, plays.all()) };
   });
 
   handle('covers:search', async (provider, album, query) => {
@@ -482,6 +660,75 @@ function registerIpc() {
   });
   handle('enrich:get', () => enrichStatus());
 
+  handle('listening:get', () => listeningInfo());
+  handle('listening:log', (on) => {
+    const p = prefs.set('listening', { log: Boolean(on) });
+    if (!p.log) plays.finish(); // keep the play in progress up to now
+    plays.setEnabled(p.log);
+    return listeningInfo();
+  });
+  handle('listening:clear-log', () => { plays.clearLive(); return listeningInfo(); });
+  handle('listening:clear-import', () => { plays.clearImported(); return listeningInfo(); });
+  handle('listening:import', async () => {
+    const pick = await dialog.showOpenDialog(win, {
+      title: 'Import Spotify extended streaming history',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Spotify streaming history', extensions: ['json'] }],
+    });
+    if (pick.canceled || !pick.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, ...plays.importFiles(pick.filePaths), info: listeningInfo() };
+  });
+  plays.on('change', listeningChanged);
+
+  handle('wrapped:status', () => wrapped.status());
+  handle('wrapped:get', async (year) => {
+    const data = await wrapped.get(Number(year));
+    return data ? { ok: true, data } : { ok: false, error: 'That Wrapped isn’t out yet.' };
+  });
+  handle('wrapped:seen', (year) => { wrapped.setSeen(Number(year)); return wrapped.status(); });
+  handle('wrapped:hide', (year, hidden) => { wrapped.setHidden(Number(year), hidden); return wrapped.status(); });
+  // Rate an album from a slide. One that isn't in the library yet is added first.
+  handle('wrapped:rate', async (album, stars) => {
+    const a = album && typeof album === 'object' ? album : {};
+    const rating = Math.min(5, Math.max(1, Math.round(Number(stars) || 0))) * 2;
+    let id = store.data.albums[String(a.id)] ? String(a.id) : null;
+    if (!id) {
+      const artist = String(a.artist || '').trim();
+      const title = String(a.title || '').trim();
+      if (!artist || !title) return { ok: false, error: 'That album can’t be added.' };
+      const existing = store.find({ artist, title });
+      if (existing) id = existing.id;
+      else {
+        let found = null;
+        try { found = await mb.findAlbum(artist, title, true); } catch { /* offline: add it as it is */ }
+        id = store.add(found ? { ...found, enriched: true } : { artist, title }, 'wrapped');
+      }
+    }
+    return { ok: Boolean(id) && store.rate(id, rating), id };
+  });
+  handle('wrapped:capture', (year, scene) => captureCard(Number(year), String(scene || '')));
+  // The slide window says it has drawn (or that it has no such slide).
+  ipcMain.handle('wrapped:card-ready', (e, ok) => {
+    const done = cardWaiters.get(e.sender.id);
+    if (done) done(Boolean(ok));
+    return true;
+  });
+  // The story fills the window, so the native window buttons sit on the haze:
+  // while it is open they take the haze's night color instead of the app's black.
+  handle('wrapped:chrome', (open) => {
+    if (!win || win.isDestroyed()) return false;
+    try {
+      win.setTitleBarOverlay(open
+        ? { color: '#07060d', symbolColor: '#f5f2ff', height: 40 }
+        : { color: '#000000', symbolColor: '#a1a1a6', height: 40 });
+    } catch (err) {
+      console.error('[eclipse] title bar overlay:', err.message);
+    }
+    return true;
+  });
+  wrapped.on('change', () => send('wrapped:changed', wrapped.status()));
+  wrapped.on('progress', () => send('wrapped:changed', wrapped.status()));
+
   handle('media:get', () => ({ state: media.hasPolled ? media.state : null, artwork: media.artwork }));
   handle('media:command', (action) => media.command(action));
   handle('spotify:open-search', (query) => openSearch(query));
@@ -542,7 +789,13 @@ function registerIpc() {
     return { ok: true };
   });
   presence.on('status', (s) => send('discord:status', s));
-  media.on('state', (s) => { send('media:state', s); updatePresence(); });
+  media.on('state', (s) => { send('media:state', s); updatePresence(); plays.observe(s); });
+  // Between changes, look again every few seconds so listening time adds up.
+  // If the player couldn't be read lately, the time isn't counted.
+  setInterval(() => {
+    const fresh = Boolean(media.polledAt) && Date.now() - media.polledAt < 15_000;
+    plays.observe(media.state, Date.now(), !fresh);
+  }, 5000);
   media.on('artwork', (a) => send('media:artwork', a));
 }
 
@@ -552,6 +805,10 @@ app.whenReady().then(async () => {
   store = new Store(app.getPath('userData'));
   store.load();
   prefs = new Prefs(app.getPath('userData'));
+  plays = new Plays(app.getPath('userData'));
+  plays.load();
+  plays.setEnabled(prefs.get('listening').log);
+  wrapped = new Wrapped({ dir: app.getPath('userData'), store, plays, mb, covers, provider: coverProvider });
   coversDir = path.join(app.getPath('userData'), 'covers');
   protocol.handle(covers.LOCAL_SCHEME, (request) => {
     const file = covers.readLocal(coversDir, request.url);
@@ -564,6 +821,8 @@ app.whenReady().then(async () => {
   createWindow();
   runEnrichment();
   runCovers();
+  runTracks();
+  wrapped.warm();
   presence.configure({ enabled: prefs.get('discord').enabled });
   updatePresence();
   try {
@@ -578,5 +837,6 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   media.stop();
   presence.stop();
+  if (plays) plays.finish();
   if (store) store.flush();
 });

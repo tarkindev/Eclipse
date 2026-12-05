@@ -8,7 +8,8 @@
 // a canvas in Eclipse's palette (black, white and grays; only artwork carries
 // color) in Story, Square and Wide sizes, dark or light, then copied to the
 // clipboard or saved as a PNG. Artwork is fetched by the main process (see
-// src/main/share.js) so the canvas can always be exported.
+// src/main/share.js) so the canvas can always be exported. A Wrapped slide is
+// the exception: it is shared as it looks in the story, colors and all.
 const Share = (() => {
   // ---------------------------------------------------------------------------
   // Formats, themes, type
@@ -621,6 +622,27 @@ const Share = (() => {
         };
       },
     },
+
+    // A slide of your Wrapped, exactly as it appears in the story. The main
+    // process lays it out in a hidden window and photographs it, so it comes in
+    // one size (a 9:16 story) and keeps its own colors.
+    wrapped: {
+      title: 'Share this slide',
+      fixed: true,
+      unavailable(opts) { return opts.year && opts.scene ? '' : 'Open a Wrapped slide to share it.'; },
+      head(opts) { return { title: `Wrapped ${opts.year}`, sub: opts.label || 'Your year in albums' }; },
+      async render(opts) {
+        const res = await eclipse.wrapped.capture(opts.year, opts.scene);
+        if (!res || !res.ok) throw new Error((res && res.error) || 'The slide couldn’t be drawn.');
+        const img = new Image();
+        img.src = res.dataUrl;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        return { canvas, fileName: `Eclipse Wrapped ${opts.year} - ${opts.label || opts.scene}`, label: 'Wrapped slide' };
+      },
+    },
   };
 
   // ---------------------------------------------------------------------------
@@ -629,6 +651,7 @@ const Share = (() => {
   /** Draw a card. Returns { canvas, fileName } or null when the subject has nothing to show. */
   async function render(kind, opts, formatKey, themeKey) {
     const subject = SUBJECTS[kind];
+    if (subject && subject.render) return subject.render(opts || {});
     const fmt = FORMATS[formatKey] || FORMATS.story;
     const theme = THEMES[themeKey] || THEMES.dark;
     const t = TEMPLATES[formatKey] || TEMPLATES.story;
@@ -729,16 +752,15 @@ const Share = (() => {
       state.card = card;
       card.canvas.classList.add('share-canvas');
       card.canvas.setAttribute('role', 'img');
-      card.canvas.setAttribute('aria-label', `${FORMATS[prefs.format].label} card preview, ${THEMES[prefs.theme].label.toLowerCase()} theme`);
+      card.canvas.setAttribute('aria-label', card.label ? `${card.label} preview` : `${FORMATS[prefs.format].label} card preview, ${THEMES[prefs.theme].label.toLowerCase()} theme`);
       els.stage.querySelector('.share-canvas')?.remove();
       els.stage.prepend(card.canvas);
       fit();
-      const f = FORMATS[prefs.format];
-      setStatus(`${f.w} × ${f.h} PNG`);
+      setStatus(`${card.canvas.width} × ${card.canvas.height} PNG`);
       els.actions.forEach((b) => { b.disabled = false; });
     } catch (err) {
       console.error('[share] card failed', err);
-      if (mine === seq) setStatus('Couldn’t draw this card.');
+      if (mine === seq) setStatus(SUBJECTS[state.kind].fixed && err.message ? err.message : 'Couldn’t draw this card.');
     } finally {
       if (mine === seq && els) els.stage.classList.remove('is-busy');
     }
@@ -809,7 +831,7 @@ const Share = (() => {
     setTimeout(() => { if (button.isConnected) button.textContent = original; }, 1600);
   }
 
-  /** Open the share sheet. kind: 'album' ({ id }), 'profile', 'compare' ({ profileId }) or 'map'. */
+  /** Open the share sheet. kind: 'album' ({ id }), 'profile', 'compare' ({ profileId }), 'map' or 'wrapped' ({ year, scene, label }). */
   function open(kind, opts = {}) {
     const subject = SUBJECTS[kind];
     if (!subject) return false;
@@ -866,8 +888,9 @@ const Share = (() => {
             h('svg', { viewBox: '0 0 24 24', width: '18', height: '18', 'aria-hidden': 'true' },
               h('path', { d: 'M6 6l12 12M18 6L6 18', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' })))),
         head,
-        formats,
-        themes,
+        !subject.fixed && formats,
+        !subject.fixed && themes,
+        subject.fixed && h('p', { class: 'share-hint', text: 'A 9:16 story image of this slide, as it looks in your Wrapped.' }),
         subjectOptions(kind),
         h('div', { class: 'share-actions' }, copyBtn, saveBtn, status)));
     renderHead();

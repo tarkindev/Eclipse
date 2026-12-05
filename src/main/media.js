@@ -178,6 +178,7 @@ class MediaService extends EventEmitter {
     const next = this.normalize(snap);
     const prev = this.state;
     this.hasPolled = true;
+    this.polledAt = Date.now();
     if (JSON.stringify(next) !== JSON.stringify(prev)) {
       this.state = next;
       this.emit('state', next);
@@ -232,6 +233,7 @@ class MediaService extends EventEmitter {
       appName: friendlyAppName(appId),
       title,
       artist,
+      albumArtist: (media.albumArtist || '').trim(),
       album,
       playing,
       positionMs,

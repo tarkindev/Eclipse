@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers */
+/* global eclipse, Taste, Share, Covers, Wrapped */
 /* exported App, h, $, fill, toast, starRow, cover, RATING_WORDS, formatRating, debounce, STAR_PATH */
 
 // ---------------------------------------------------------------------------
@@ -189,11 +189,12 @@ function renderSidebarStats() {
   );
 }
 
-function renderEnrich({ pending, covers }) {
+function renderEnrich({ pending, covers, tracks }) {
   const el = $('enrich-status');
   el.textContent = pending ? `Tagging genres… ${pending.toLocaleString()} left`
-    : covers ? `Finding covers… ${covers.toLocaleString()} left` : '';
-  el.classList.toggle('is-active', Boolean(pending || covers));
+    : covers ? `Finding covers… ${covers.toLocaleString()} left`
+      : tracks ? `Fetching track lists… ${tracks.toLocaleString()} left` : '';
+  el.classList.toggle('is-active', Boolean(pending || covers || tracks));
 }
 
 for (const btn of document.querySelectorAll('[data-view]')) {
@@ -201,7 +202,7 @@ for (const btn of document.querySelectorAll('[data-view]')) {
 }
 
 // ---------------------------------------------------------------------------
-// Album drawer: rate, review, edit genres
+// Album drawer: rate, review, edit genres, and see its tracks
 // ---------------------------------------------------------------------------
 const Drawer = (() => {
   const el = $('drawer');
@@ -211,7 +212,13 @@ const Drawer = (() => {
   let saveReview = null;
   let renderedSig = '';
 
-  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.mbid]) : '');
+  // What you've played of the open album, from the play log and imported history.
+  let listen = { key: '', id: null, data: null };
+  let listenRev = 0;
+  let tracksAll = false; // long track lists start folded
+  const FOLD = 12;
+
+  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.mbid, a.enrich, a.trackState, a.tracks.length, Wrapped.tagsFor(a.id)]) : '');
 
   function close() {
     if (saveReview) saveReview.flush();
@@ -225,7 +232,7 @@ const Drawer = (() => {
   function open(id) {
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
-    openId = id; external = null; renderedSig = '';
+    openId = id; external = null; renderedSig = ''; tracksAll = false;
     render();
     el.classList.add('is-open');
     el.removeAttribute('aria-hidden');
@@ -301,6 +308,78 @@ const Drawer = (() => {
     return wrap;
   }
 
+  const clock = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const playsText = (n) => `${n.toLocaleString()} play${n === 1 ? '' : 's'}`;
+  const listened = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
+
+  /**
+   * The album's tracks (its original edition, from MusicBrainz). With listening
+   * history, each track shows how often you've played it.
+   */
+  function tracksSection(a) {
+    const d = listen.id === a.id ? listen.data : null;
+    const heardAny = Boolean(d && d.plays > 0);
+    const other = heardAny ? d.other : []; // played, but not on this edition (or no list to check against)
+    const waiting = a.trackState === 'pending' && Boolean(a.mbid || a.enrich === 'pending');
+    if (!a.tracks.length && !waiting && !other.length) return h('div', { class: 'drawer-tracks', hidden: true });
+
+    const rows = a.tracks.map((t, i) => {
+      const n = heardAny ? d.tracks[i] || 0 : 0;
+      return h('li', { class: heardAny && !n ? 'track is-unheard' : 'track' },
+        h('span', { class: 'track-n', text: String(t.n) }),
+        h('span', { class: 'track-title', text: t.title, title: t.title }),
+        n > 0 && h('span', { class: 'track-plays', text: playsText(n) }),
+        h('span', { class: 'track-len', text: t.ms ? clock(t.ms) : '' }));
+    });
+    const folded = !tracksAll && rows.length > FOLD + 2;
+    const note = a.tracks.length
+      ? (heardAny ? `Heard ${d.heard} of ${a.tracks.length}` : 'Original edition')
+      : waiting ? 'Looking up…' : 'No track list on MusicBrainz';
+    return h('div', { class: 'drawer-section drawer-tracks' },
+      h('h3', { class: 'label' }, a.tracks.length || waiting ? 'Tracks' : 'Tracks you’ve played', h('span', { class: 'label-note', text: note })),
+      rows.length > 0 && h('ol', { class: 'tracks' }, folded ? rows.slice(0, FOLD) : rows),
+      folded && h('button', { class: 'button button-quiet tracks-more', onclick: () => { tracksAll = true; redrawTracks(a.id); } }, `Show all ${rows.length} tracks`),
+      other.length > 0 && a.tracks.length > 0 && h('h3', { class: 'label tracks-also' }, 'Also played', h('span', { class: 'label-note', text: 'Not on the original edition' })),
+      other.length > 0 && h('ul', { class: 'tracks' }, other.slice(0, 20).map((t) => h('li', { class: 'track' },
+        h('span', { class: 'track-title', text: t.title, title: t.title }),
+        h('span', { class: 'track-plays', text: playsText(t.plays) })))),
+      heardAny && h('p', { class: 'tracks-total', text: `${playsText(d.plays)} · ${listened(d.minutes)} listened` }));
+  }
+
+  function redrawTracks(id) {
+    const a = App.byId.get(id);
+    const old = el.querySelector('.drawer-tracks');
+    if (a && old && openId === id) old.replaceWith(tracksSection(a));
+  }
+
+  /** Fetch the open album's plays. Asking also moves its track list to the front of the queue. */
+  async function loadListening(a) {
+    const key = `${a.id}|${a.trackState}|${a.tracks.length}|${listenRev}`;
+    if (listen.key === key) return;
+    listen = { key, id: a.id, data: listen.id === a.id ? listen.data : null };
+    const res = await eclipse.albums.listening(a.id);
+    if (listen.key !== key) return;
+    listen.data = res && res.ok ? res : null;
+    redrawTracks(a.id);
+  }
+
+  /** What a Wrapped you've opened said about this album. */
+  function wrappedSection(a) {
+    const tags = Wrapped.tagsFor(a.id);
+    if (!tags.length) return null;
+    const years = [...new Set(tags.map((t) => t.year))];
+    return years.map((year) => {
+      const mine = tags.filter((t) => t.year === year);
+      // An album that led several months says so once.
+      const months = mine.filter((t) => t.kind === 'month').map((t) => t.short.replace(/^Your | d{4}$/g, ''));
+      const labels = mine.filter((t) => t.kind !== 'month' || months.length === 1).map((t) => t.label);
+      if (months.length > 1) labels.splice(mine.findIndex((t) => t.kind === 'month'), 0, `Most played album of ${months.slice(0, -1).join(', ')} and ${months[months.length - 1]} ${year}`);
+      return h('div', { class: 'drawer-section' },
+        h('h3', { class: 'label', text: `Wrapped ${year}` }),
+        h('div', { class: 'chips' }, labels.map((text) => h('span', { class: 'chip wrapped-chip', text }))));
+    });
+  }
+
   function render() {
     if (external) {
       const { album: a, profileName } = external;
@@ -325,6 +404,7 @@ const Drawer = (() => {
     const a = App.byId.get(openId);
     if (!a) { close(); return; }
     renderedSig = sig(a);
+    loadListening(a);
 
     const word = h('span', { class: 'rating-word', text: a.rating ? RATING_WORDS[a.rating] : 'Tap a star' });
     const stars = starInput(a.rating, (v) => eclipse.albums.rate(a.id, v));
@@ -358,6 +438,8 @@ const Drawer = (() => {
           a.enrich === 'pending' && h('span', { class: 'label-note', text: 'Looking up…' }),
           a.enrich === 'none' && !a.genres.length && h('span', { class: 'label-note', text: 'Not found on MusicBrainz' })),
         genreChips(a, true)),
+      wrappedSection(a),
+      tracksSection(a),
       h('div', { class: 'drawer-actions' },
         a.rating && Share.button('album', { id: a.id }),
         h('button', { class: 'button', onclick: () => eclipse.openInSpotify(`${a.artist} ${a.title}`) }, 'Find on Spotify'),
@@ -381,6 +463,13 @@ const Drawer = (() => {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && el.classList.contains('is-open') && !document.querySelector('dialog[open]')) close();
+  });
+
+  // New plays (or an import) change the counts beside the tracks.
+  eclipse.listening.onChange(() => {
+    listenRev++;
+    const a = App.byId.get(openId);
+    if (a && el.classList.contains('is-open')) loadListening(a);
   });
 
   return { open, openExternal, close, refresh, get openId() { return openId; } };
