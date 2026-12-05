@@ -85,13 +85,24 @@ function toAlbum(rg) {
 
 const quote = (s) => `"${String(s).replace(/["\\]/g, ' ').trim()}"`;
 
-/** Search albums and EPs. Re-ranked so the canonical release beats bootlegs and namesakes. */
-async function searchAlbums(query) {
+// What each search kind looks for. Albums includes EPs, as it always has.
+const KINDS = {
+  album: '(primarytype:album OR primarytype:ep)',
+  single: 'primarytype:single',
+  all: '(primarytype:album OR primarytype:ep OR primarytype:single)',
+};
+
+/**
+ * Search albums and EPs, singles, or all three (`kind`). Re-ranked so the
+ * canonical release beats bootlegs and namesakes. In "all", a single ranks a
+ * little below an album that matches as well, so album searches stay on top.
+ */
+async function searchAlbums(query, kind = 'album') {
   const q = String(query || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
   if (!q) return [];
   const escaped = q.replace(/([+\-!(){}[\]^"~*?:\\/]|&&|\|\|)/g, '\\$1');
   const body = await get('release-group/', {
-    query: `(${escaped}) AND (primarytype:album OR primarytype:ep)`,
+    query: `(${escaped}) AND ${KINDS[kind] || KINDS.album}`,
     limit: '30',
   }, true);
   const groups = (body && body['release-groups']) || [];
@@ -100,7 +111,10 @@ async function searchAlbums(query) {
       const releases = rg.releases || [];
       return !(releases.length && releases.every((r) => r.status === 'Bootleg'));
     })
-    .map((rg) => ({ rg, rank: (rg.score || 0) + 14 * Math.log10(1 + (rg.count || 0)) }))
+    .map((rg) => ({
+      rg,
+      rank: (rg.score || 0) + 14 * Math.log10(1 + (rg.count || 0)) - (kind === 'all' && rg['primary-type'] === 'Single' ? 6 : 0),
+    }))
     .sort((a, b) => b.rank - a.rank)
     .slice(0, 12)
     .map(({ rg }) => toAlbum(rg));
@@ -125,10 +139,17 @@ function normalize(s) {
     .replace(/&/g, 'and').replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, '');
 }
 
-/** Find an album by artist and title. Returns null when nothing matches confidently. */
-async function findAlbum(artist, title, priority = false) {
+// Store names often end in " - Single" or " - EP"; MusicBrainz titles don't.
+const stripKind = (s) => String(s || '').replace(/\s+-\s+(single|ep)$/i, '');
+
+/**
+ * Find an album (or single, or EP) by artist and title. `kind` ('album',
+ * 'single' or 'ep') says which to prefer when titles tie, such as a single
+ * named after its album. Returns null when nothing matches confidently.
+ */
+async function findAlbum(artist, title, priority = false, kind = 'album') {
   if (!artist || !title) return null;
-  const cleanTitle = String(title).replace(/\s*[([].*?(deluxe|remaster|edition|expanded|anniversary|bonus).*?[)\]]/gi, '');
+  const cleanTitle = stripKind(title).replace(/\s*[([].*?(deluxe|remaster|edition|expanded|anniversary|bonus).*?[)\]]/gi, '');
   const body = await get('release-group/', {
     query: `releasegroup:${quote(cleanTitle)} AND artist:${quote(artist)}`,
     limit: '8',
@@ -136,11 +157,12 @@ async function findAlbum(artist, title, priority = false) {
   const groups = (body && body['release-groups']) || [];
   const wantTitle = normalize(cleanTitle);
   const wantArtist = normalize(artist);
+  const wantType = { single: 'Single', ep: 'EP' }[kind] || 'Album';
   const scored = groups.map((rg) => {
     let s = rg.score || 0;
     if (normalize(rg.title) === wantTitle) s += 30;
     if (normalize(artistName(rg['artist-credit'])) === wantArtist) s += 20;
-    if (rg['primary-type'] === 'Album') s += 8;
+    if (rg['primary-type'] === wantType) s += 8;
     if ((rg['secondary-types'] || []).length) s -= 10;
     s += 6 * Math.log10(1 + (rg.count || 0));
     return { rg, s };
@@ -148,6 +170,105 @@ async function findAlbum(artist, title, priority = false) {
   const best = scored[0];
   if (!best || best.s < 110) return null;
   return lookupAlbum(best.rg.id, priority);
+}
+
+const dateOf = (r) => (r.date || '9999').padEnd(10, '~');
+
+/**
+ * The album a song is on, as a release group id, from MusicBrainz recordings
+ * (each with its releases and their release groups), or ''. Only the
+ * artist's own official studio albums and EPs count. The album most editions
+ * of the song are on wins (the canonical one has many), then the earliest.
+ */
+function albumOf(recordings, song, artist) {
+  const want = normalize(song);
+  const wantArtist = normalize(artist);
+  const groups = new Map(); // release group id -> { date, n }
+  for (const rec of recordings) {
+    if (normalize(rec.title) !== want) continue;
+    for (const rel of rec.releases || []) {
+      const rg = rel['release-group'];
+      if (!rg || !rg.id || (rel.status && rel.status !== 'Official') || (rg['secondary-types'] || []).length) continue;
+      if (rg['primary-type'] !== 'Album' && rg['primary-type'] !== 'EP') continue;
+      if (normalize(artistName(rel['artist-credit'] || rec['artist-credit'])) !== wantArtist) continue;
+      const g = groups.get(rg.id) || { id: rg.id, date: dateOf(rel), n: 0 };
+      g.n += 1;
+      if (dateOf(rel) < g.date) g.date = dateOf(rel);
+      groups.set(rg.id, g);
+    }
+  }
+  const best = [...groups.values()].sort((a, b) => b.n - a.n || a.date.localeCompare(b.date))[0];
+  return best ? best.id : '';
+}
+
+/** A song's single: the artist's official Single named like it, the most released then the earliest. */
+async function findSingle(artist, song, priority = true) {
+  const body = await get('release-group/', {
+    query: `releasegroup:${quote(song)} AND artist:${quote(artist)} AND primarytype:single`,
+    limit: '25',
+  }, priority);
+  const want = normalize(song);
+  const wantArtist = normalize(artist);
+  const best = ((body && body['release-groups']) || [])
+    .filter((rg) => rg['primary-type'] === 'Single' && !(rg['secondary-types'] || []).length
+      && normalize(rg.title) === want && normalize(artistName(rg['artist-credit'])) === wantArtist
+      && !(rg.releases || []).every((r) => r.status && r.status !== 'Official'))
+    .sort((a, b) => (b.count || 0) - (a.count || 0) || dateOf({ date: a['first-release-date'] }).localeCompare(dateOf({ date: b['first-release-date'] })))[0];
+  return best ? toAlbum(best) : null;
+}
+
+/**
+ * A song's single and the album it's on, by artist and song title, or null
+ * for either. `albumHint`, the album a streaming service says the song is
+ * from, is matched by name; without it, the album most of the song's
+ * editions are on.
+ */
+async function findSong(artist, song, albumHint = '', priority = true) {
+  if (!artist || !song) return { single: null, album: null };
+  const findTheAlbum = async () => {
+    if (albumHint) {
+      const byName = await findAlbum(artist, albumHint, priority);
+      if (byName) return byName;
+    }
+    const body = await get('recording/', {
+      // status:official leaves out the many live bootlegs of a popular song. (Excluding
+      // live or compilation releases here would drop the studio recording too: a
+      // recording matches with all its releases.)
+      query: `recording:${quote(song)} AND artist:${quote(artist)} AND (primarytype:album OR primarytype:ep) AND status:official`,
+      limit: '50',
+    }, priority);
+    const id = albumOf((body && body.recordings) || [], song, artist);
+    return id ? lookupAlbum(id, priority) : null;
+  };
+  const [single, album] = await Promise.all([findSingle(artist, song, priority), findTheAlbum()]);
+  // A single named after its album, found twice.
+  return { single, album: album && single && album.mbid === single.mbid ? null : album };
+}
+
+/** A song's single and album from a MusicBrainz recording id: { song, artist, single, album }. */
+async function recordingSong(mbid, priority = true) {
+  const rec = await get(`recording/${encodeURIComponent(mbid)}`, { inc: 'artist-credits' }, priority);
+  if (!rec) return null;
+  // The same song is usually a separate recording on its single and its album, so search by name.
+  const artist = artistName(rec['artist-credit']);
+  return { song: rec.title, artist, ...(await findSong(artist, rec.title, '', priority)) };
+}
+
+/**
+ * What MusicBrainz links to a web page, such as a release's Bandcamp page:
+ * { releaseGroup, release, recording } ids, each '' when none.
+ */
+async function urlLinks(url, priority = true) {
+  const body = await get('url', { resource: url, inc: 'release-group-rels release-rels recording-rels' }, priority);
+  const rels = (body && body.relations) || [];
+  const first = (kind) => ((rels.find((r) => r[kind] && r[kind].id) || {})[kind] || {}).id || '';
+  return { releaseGroup: first('release_group'), release: first('release'), recording: first('recording') };
+}
+
+/** The release group of a MusicBrainz release id. */
+async function releaseGroupOf(mbid, priority = true) {
+  const rel = await get(`release/${encodeURIComponent(mbid)}`, { inc: 'release-groups' }, priority);
+  return (rel && rel['release-group'] && rel['release-group'].id) || null;
 }
 
 /**
@@ -213,4 +334,4 @@ async function trackList(mbid, priority = false) {
   return sameDay.find((e) => e.tracks.length === length);
 }
 
-module.exports = { searchAlbums, lookupAlbum, findAlbum, releaseCovers, trackList, normalize, coverUrl, toGenres };
+module.exports = { searchAlbums, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };

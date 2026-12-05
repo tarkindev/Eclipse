@@ -224,7 +224,7 @@ const Drawer = (() => {
   let refocus = null;
 
   const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}`).join('\u0001');
-  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
+  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
 
   function close() {
     if (saveReview) saveReview.flush();
@@ -289,7 +289,8 @@ const Drawer = (() => {
       bigCover(a, editable),
       h('h2', { class: 'drawer-title', text: a.title }),
       h('p', { class: 'drawer-artist', text: a.artist }),
-      h('p', { class: 'drawer-meta', text: [a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(' · ') }),
+      // The release type, when it isn't a plain album: "Single", "EP", "Album · Live"…
+      h('p', { class: 'drawer-meta', text: [a.type && a.type !== 'Album' ? a.type : '', a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(' · ') }),
     ];
   }
 

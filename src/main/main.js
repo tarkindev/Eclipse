@@ -17,6 +17,7 @@ const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
 const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
 const { albumPlays } = require('./listening');
+const links = require('./links');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
 
@@ -572,13 +573,14 @@ function registerIpc() {
     wrapped.touch();
   });
 
-  handle('albums:search', async (query) => {
+  handle('albums:search', async (query, kind) => {
     try {
-      return { ok: true, results: await mb.searchAlbums(query) };
+      return { ok: true, results: await mb.searchAlbums(query, ['album', 'single', 'all'].includes(kind) ? kind : 'album') };
     } catch (err) {
       return { ok: false, error: err.name === 'TimeoutError' ? 'MusicBrainz didn’t respond in time.' : `Couldn’t search MusicBrainz (${err.message}).` };
     }
   });
+  handle('albums:from-link', (text) => links.resolve(String(text || '').slice(0, 2000), { spotify: spotifySync }));
   handle('albums:add', (album) => ({ ok: true, id: store.add(album || {}, 'search') }));
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
