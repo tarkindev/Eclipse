@@ -441,7 +441,7 @@ async function fetchTracksNow(album) {
 }
 
 // ---------------------------------------------------------------------------
-// Listening history (the play log and imported Spotify history) and Wrapped.
+// Listening history (the play log and imported Spotify and Apple Music history) and Wrapped.
 // ---------------------------------------------------------------------------
 function listeningInfo() {
   return { ...plays.status(), dir: app.getPath('userData') };
@@ -636,7 +636,7 @@ function registerIpc() {
 
   handle('import:file', async (hint) => {
     const pick = await dialog.showOpenDialog(win, {
-      title: 'Import taste profile',
+      title: hint === 'apple' ? 'Import Apple Music library or play activity' : 'Import taste profile',
       properties: ['openFile'],
       filters: [
         { name: 'Taste data', extensions: ['json', 'csv', 'txt'] },
@@ -689,12 +689,15 @@ function registerIpc() {
     return listeningInfo();
   });
   handle('listening:clear-log', () => { plays.clearLive(); return listeningInfo(); });
-  handle('listening:clear-import', () => { plays.clearImported(); return listeningInfo(); });
-  handle('listening:import', async () => {
+  handle('listening:clear-import', (source) => { plays.clearImported(String(source || '')); return listeningInfo(); });
+  handle('listening:import', async (source) => {
+    const isApple = source === 'apple';
     const pick = await dialog.showOpenDialog(win, {
-      title: 'Import Spotify extended streaming history',
+      title: isApple ? 'Import Apple Music play activity' : 'Import Spotify extended streaming history',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Spotify streaming history', extensions: ['json'] }],
+      filters: isApple
+        ? [{ name: 'Apple Music history and library', extensions: ['csv', 'json'] }]
+        : [{ name: 'Spotify streaming history', extensions: ['json'] }],
     });
     if (pick.canceled || !pick.filePaths.length) return { ok: false, canceled: true };
     return { ok: true, ...plays.importFiles(pick.filePaths), info: listeningInfo() };

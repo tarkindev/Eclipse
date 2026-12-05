@@ -54,8 +54,8 @@ contextBridge.exposeInMainWorld('eclipse', {
     get: () => invoke('listening:get'),
     setLog: (on) => invoke('listening:log', Boolean(on)),
     clearLog: () => invoke('listening:clear-log'),
-    importHistory: () => invoke('listening:import'),
-    clearImport: () => invoke('listening:clear-import'),
+    importHistory: (source) => invoke('listening:import', String(source || '')),
+    clearImport: (source) => invoke('listening:clear-import', String(source || '')),
     onChange: (cb) => subscribe('listening:changed', cb),
   },
   wrapped: {

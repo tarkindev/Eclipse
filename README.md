@@ -5,7 +5,7 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, see its track list with how often you've played each track, or find it on Spotify.
 - **Taste map.** Every album you rate is a star on a map. Genres pull albums together, genre families sit around the rim, and crossover albums drift to the middle. Higher ratings are bigger and brighter, a glow shows where your best-rated albums cluster, and an eclipse marks your taste's center. Overlay a friend's profile to see where your tastes meet.
 - **Taste profile.** Your rating habits, favorite genres and decades, top artists, and a side-by-side comparison with any imported profile: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
-- **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify data exports or Last.fm. Export your own taste as a file a friend can import to compare.
+- **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify or Apple Music data exports, or Last.fm. Apple Music's export (from privacy.apple.com) brings in your library's albums, and its play activity feeds play counts and Wrapped, the same as Spotify's streaming history. Export your own taste as a file a friend can import to compare.
 - **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
@@ -74,7 +74,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 - `prefs.json`: preferences such as the Discord status switches, the cover source and whether the play log is on.
 - `covers`: covers you added from your computer.
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
-- `history.json`: Spotify history you imported.
+- `history.json`: Spotify and Apple Music history you imported.
 - `wrapped.json`: each year's Wrapped once it's out, whether you've opened it, and what Eclipse looked up for albums on its slides that aren't in your library.
  The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
 
@@ -96,8 +96,9 @@ Wrapped's listening slides and the play counts beside tracks come from two place
 
 - **The play log.** While Eclipse is open it notes what plays in Windows media controls: the track, artist, album, app and how long you listened. A play counts once you've listened for 30 seconds, and only when the app reports an album name (many browser tabs don't). The log is on unless you turn it off under **Import & share → Listening history**, where you can also clear it. Turning it off keeps what's already logged.
 - **Spotify's extended streaming history.** On spotify.com, go to Account → Privacy → Download your data and request *Extended streaming history*. Spotify emails it within a few days. Under **Import & share → Listening history**, choose all the `Streaming_History_Audio_*.json` files at once. Every play comes in with its date, back to when your account began. Importing the same files again adds nothing twice. The shorter "Account data" export has no album names, so it can't be used.
+- **Apple Music's play activity.** On privacy.apple.com, sign in, choose *Request a copy of your data* and select *Apple Media Services information*. Apple emails a download link, usually within a week. Unzip it and open the *Apple Music Activity* folder. Under **Import & share → Listening history → Apple Music play activity**, choose `Apple Music Play Activity.csv` and `Apple Music Library Tracks.json` together: the library fills in artists that some activity files leave out. Plays of 30 seconds or more come in with their date and time. If the export has no Play Activity file, `Apple Music - Play History Daily Tracks.csv` works too, with plays placed by day and album names taken from your library. Apple doesn't document these files, so Eclipse matches their columns loosely; if one can't be read, the message lists the columns it found.
 
-Inside the dates an import covers, Spotify plays are taken from the import and the log's Spotify entries are left out, so nothing is counted twice. Plays the log heard from other apps are always kept.
+Inside the dates an import covers, that service's plays are taken from the import and the log's entries from its app (Spotify, or Apple Music) are left out, so nothing is counted twice. Plays the log heard from other apps are always kept.
 
 ## Wrapped
 
@@ -161,6 +162,8 @@ Every import shows a preview first. Then choose:
 | Spreadsheet (CSV) | Any CSV with **artist** and **album** columns | Optional rating/score (5-star, 10- or 100-point, detected automatically), year, plays, review. A CSV with one row per play and a **track** column becomes play counts per album. |
 | Spotify library | Account → Privacy → *Download your data* → `YourLibrary.json` | Saved albums, plus albums with 3+ saved songs |
 | Spotify history | *Extended streaming history* → `Streaming_History_Audio_*.json` | Plays per album (streams over 30 s; albums with 5+ plays) |
+| Apple Music library | privacy.apple.com → *Apple Media Services information* → `Apple Music Library Tracks.json` | Albums with 3+ songs in your library, or that you loved (or loved 2 songs of), with your play counts. Disliked albums are skipped. Loves don't become star ratings. |
+| Apple Music history | The same export → `Apple Music Play Activity.csv` | Plays per album (over 30 s; albums with 5+ plays). Needs an artist column; otherwise import it under Listening history with the library file. |
 | Eclipse profile | A friend's *Export profile…* file | Ratings and genres, so no lookups needed |
 | Last.fm | A username | Top 300 albums by play count |
 
@@ -249,12 +252,13 @@ src/                   the app code; ships as code updates
     main.js            window, IPC, background genre tagging, imports
     store.js           the library file: albums, ratings, profiles
     musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
-    plays.js           listening history: the play log and imported Spotify history
+    plays.js           listening history: the play log and imported Spotify and Apple Music history
     listening.js       matches plays to albums and tracks
     wrapped.js         a year's Wrapped: the numbers, when it's out, the tags it leaves
     covers.js          cover providers, automatic covers and covers you add
     previews.js        song previews for Wrapped, from Apple Music and Deezer
-    importers.js       RateYourMusic, Album of the Year, CSV, Spotify and Eclipse profile parsers
+    importers.js       RateYourMusic, Album of the Year, CSV, Spotify, Apple Music and Eclipse profile parsers
+    applemusic.js      Apple Music data export: library tracks, play activity, daily tracks
     lastfm.js          Last.fm top-albums import
     media.js           Windows media session state and controls
     smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
@@ -301,7 +305,7 @@ $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:T
 - **An album has no genres.** MusicBrainz couldn't match its title and artist. Add genres in the album panel, or check the spelling and click **Re-tag**.
 - **"Tagging genres…" is paused.** If MusicBrainz is unreachable, Eclipse retries every minute.
 - **"Nothing playing" while music plays.** The app must publish Windows media controls. If the media flyout (volume keys) doesn't show your music, Eclipse can't see it either.
-- **Wrapped has no listening slides.** It needs 30 plays and an hour of listening between January and November. Import your Spotify extended streaming history, or leave the play log on and they'll be there next year.
+- **Wrapped has no listening slides.** It needs 30 plays and an hour of listening between January and November. Import your Spotify extended streaming history or Apple Music play activity, or leave the play log on and they'll be there next year.
 - **A Wrapped slide is silent.** Check the speaker button at the top right of the story, and that you're online. A slide stays quiet when neither Apple Music nor Deezer has a preview of its song. Apple Music allows about 20 searches a minute, so if you skip ahead quickly a song can take a few seconds to start.
 - **An album you played all year isn't a top album.** It needs 70% of its original edition's tracks heard. Open the album to see which tracks count.
 - **library.json was unreadable.** Eclipse moves the damaged file aside as `library.json.broken-<time>` and starts fresh rather than overwriting it.
