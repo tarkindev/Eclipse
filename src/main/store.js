@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { normalize } = require('./musicbrainz');
 const covers = require('./covers');
+const { trackKey, trackScores } = require('./listening');
 
 const MAX_REVIEW = 5000;
 const MAX_GENRES = 10;
@@ -59,12 +60,21 @@ function upgrade(a) {
   if (typeof a.customImage !== 'string') a.customImage = '';
   if (!Array.isArray(a.tracks)) a.tracks = [];
   if (typeof a.trackState !== 'string') a.trackState = 'pending';
+  if (typeof a.tracksEdited !== 'boolean') a.tracksEdited = false;
+  if (!a.trackRatings || typeof a.trackRatings !== 'object') a.trackRatings = {};
   syncImage(a);
 }
 
-// The track list of the album's original edition, from MusicBrainz:
-// `tracks` is [{ n, title, ms }], `trackState` is 'pending', 'done' or 'none'.
-const noTracks = () => ({ tracks: [], trackState: 'pending' });
+// The track list of the album's original edition, from MusicBrainz, or your
+// own when `tracksEdited` (MusicBrainz then never replaces it): `tracks` is
+// [{ n, title, ms, own }], `trackState` is 'pending', 'done' or 'none'. `own`
+// marks a track you added or renamed: its plays count from any album by the
+// artist (a single, a deluxe edition), not only from this one.
+const noTracks = () => ({ tracks: [], trackState: 'pending', tracksEdited: false });
+const MAX_TRACKS = 400;
+// Your ratings of an album's songs, 1–10, by trackKey (so they outlive a new
+// track list): `trackRatings` is { [key]: { r, title, at } }.
+const cleanTrack = (t) => ({ title: cleanText(t && t.title), ms: Math.min(6 * 3600_000, Math.max(0, Math.round(Number(t && t.ms) || 0))) });
 
 const MAX_RATING_LOG = 40;
 const SETTLE_MS = 10 * 60 * 1000;
@@ -127,8 +137,11 @@ class Store extends EventEmitter {
     }
   }
 
+  /** The library for the window. Each album also carries `trackScores`: its tracks' ratings, yours or a single's. */
   snapshot() {
-    return { albums: Object.values(this.data.albums), profiles: Object.values(this.data.profiles) };
+    const albums = Object.values(this.data.albums);
+    const scores = trackScores(albums);
+    return { albums: albums.map((a) => ({ ...a, trackScores: scores.get(a.id) || [] })), profiles: Object.values(this.data.profiles) };
   }
 
   changed() {
@@ -174,7 +187,7 @@ class Store extends EventEmitter {
     }
     const id = newId();
     this.data.albums[id] = {
-      id, ...a, ...coverFields(a.image), ...noTracks(), source, addedAt: Date.now(),
+      id, ...a, ...coverFields(a.image), ...noTracks(), trackRatings: {}, source, addedAt: Date.now(),
       enrich: a.mbid && a.genres.length && raw.enriched ? 'done' : 'pending',
     };
     this.changed();
@@ -224,12 +237,54 @@ class Store extends EventEmitter {
     return Object.values(this.data.albums).filter((a) => a.mbid && a.trackState === 'pending' && a.enrich !== 'pending').length;
   }
 
-  /** Record a track list ([{ n, title, ms }]), or that MusicBrainz has none (null). */
+  /** Record MusicBrainz's track list ([{ n, title, ms }]), or that it has none (null). Your own list is kept. */
   setTracks(id, tracks) {
     const a = this.data.albums[id];
-    if (!a) return false;
-    a.tracks = Array.isArray(tracks) ? tracks.slice(0, 400).map((t) => ({ title: cleanText(t.title), ms: Math.max(0, Math.round(Number(t.ms) || 0)) })).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t })) : [];
+    if (!a || a.tracksEdited) return false;
+    a.tracks = Array.isArray(tracks) ? tracks.slice(0, MAX_TRACKS).map(cleanTrack).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t })) : [];
     a.trackState = a.tracks.length ? 'done' : 'none';
+    this.changed();
+    return true;
+  }
+
+  /** Rate one of an album's songs 1–10, or clear its rating (null). */
+  rateTrack(id, title, rating) {
+    const a = this.data.albums[id];
+    const name = cleanText(title);
+    if (!a || !name) return false;
+    const k = trackKey(name);
+    const r = clampRating(rating);
+    if (r) a.trackRatings[k] = { r, title: name, at: Date.now() };
+    else delete a.trackRatings[k];
+    this.changed();
+    return true;
+  }
+
+  /** Use your own track list ([{ title, ms, own, from }]), in order. `from` is a renamed track's old title: its rating moves with it. */
+  editTracks(id, tracks) {
+    const a = this.data.albums[id];
+    if (!a || !Array.isArray(tracks)) return false;
+    for (const t of tracks) {
+      const from = t && t.from ? trackKey(cleanText(t.from)) : '';
+      const to = trackKey(cleanText(t && t.title));
+      if (from && from !== to && a.trackRatings[from] && !a.trackRatings[to]) {
+        a.trackRatings[to] = { ...a.trackRatings[from], title: cleanText(t.title) };
+        delete a.trackRatings[from];
+      }
+    }
+    a.tracks = tracks.slice(0, MAX_TRACKS).map((t) => ({ ...cleanTrack(t), own: Boolean(t && t.own) }))
+      .filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t }));
+    a.tracksEdited = true;
+    a.trackState = a.tracks.length ? 'done' : 'none';
+    this.changed();
+    return true;
+  }
+
+  /** Drop your track list and fetch MusicBrainz's again. */
+  resetTracks(id) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    Object.assign(a, noTracks());
     this.changed();
     return true;
   }
@@ -317,7 +372,7 @@ class Store extends EventEmitter {
       if (!existing) {
         const id = newId();
         this.data.albums[id] = {
-          id, ...a, ...coverFields(a.image), ...noTracks(), ratedAt: a.rating ? a.ratedAt || Date.now() : null,
+          id, ...a, ...coverFields(a.image), ...noTracks(), trackRatings: {}, ratedAt: a.rating ? a.ratedAt || Date.now() : null,
           source, addedAt: Date.now(), enrich: a.genres.length && a.mbid ? 'done' : 'pending',
         };
         added++;
@@ -391,7 +446,7 @@ class Store extends EventEmitter {
     if (found) {
       if (!a.mbid) {
         a.mbid = found.mbid;
-        if (target.kind === 'album') a.trackState = 'pending'; // a match means its track list can be looked up
+        if (target.kind === 'album' && !a.tracksEdited) a.trackState = 'pending'; // a match means its track list can be looked up
       }
       if (!a.year && found.year) a.year = found.year;
       const image = /^https:/.test(found.image || '') ? found.image : '';
@@ -409,6 +464,8 @@ class Store extends EventEmitter {
         if (!dup.review && a.review) dup.review = a.review;
         dup.plays = Math.max(dup.plays || 0, a.plays || 0);
         if (!dup.customImage && a.customImage) { dup.customImage = a.customImage; syncImage(dup); }
+        dup.trackRatings = { ...(a.trackRatings || {}), ...(dup.trackRatings || {}) };
+        if (!dup.tracksEdited && a.tracksEdited) Object.assign(dup, { tracks: a.tracks, trackState: a.trackState, tracksEdited: true });
         delete this.data.albums[a.id];
       }
     }

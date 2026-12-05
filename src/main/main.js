@@ -556,6 +556,9 @@ function registerIpc() {
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
   handle('albums:genres', (id, names) => ({ ok: store.setGenres(String(id), Array.isArray(names) ? names : []) }));
+  handle('albums:tracks', (id, tracks) => ({ ok: store.editTracks(String(id), tracks) }));
+  handle('albums:rate-track', (id, title, rating) => ({ ok: store.rateTrack(String(id), String(title || ''), rating) }));
+  handle('albums:reset-tracks', (id) => ({ ok: store.resetTracks(String(id)) }));
   handle('albums:remove', (id) => {
     const ok = store.remove(String(id));
     sweepCovers();
@@ -565,7 +568,7 @@ function registerIpc() {
     const a = store.data.albums[String(id)];
     if (!a) return { ok: false };
     a.enrich = 'pending';
-    a.trackState = 'pending'; // fetch the track list again too
+    if (!a.tracksEdited) a.trackState = 'pending'; // fetch the track list again too, unless it's your own
     a.genresEdited = false;
     a.autoFor = ''; // look the automatic cover up again once matched
     store.changed();

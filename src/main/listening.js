@@ -66,10 +66,30 @@ class Artists {
   }
 }
 
+/** A play by the album's artist (in either credit). */
+const byArtist = (artist, p) => compatible(artist, nameKey(p.artist)) || Boolean(p.aa && compatible(artist, nameKey(p.aa)));
+
+/** trackKey -> [{ album, artist }] for the tracks you added to library albums, whose plays count from any album. */
+function ownTracks(albums) {
+  const out = new Map();
+  for (const a of albums) {
+    if (!a.tracksEdited) continue;
+    const artist = nameKey(a.artist);
+    for (const t of a.tracks || []) {
+      if (!t.own) continue;
+      const k = trackKey(t.title);
+      if (!out.has(k)) out.set(k, []);
+      if (!out.get(k).some((x) => x.album === a)) out.get(k).push({ album: a, artist });
+    }
+  }
+  return out;
+}
+
 /**
  * Sorts plays into albums. An album in the library is matched by title and a
- * compatible artist; anything else becomes an album of its own, keyed by
- * artist and title.
+ * compatible artist; then a track you added to a library album claims its
+ * plays from albums outside the library (a single, a deluxe edition);
+ * anything else becomes an album of its own, keyed by artist and title.
  */
 class Resolver {
   constructor(albums, plays) {
@@ -86,13 +106,29 @@ class Resolver {
       else { this.artists.know(p.artist); if (p.aa) this.artists.know(p.aa); }
     }
     this.cache = new Map();
+    this.own = ownTracks(albums);
+    this.libHits = new Map(); // album id -> its resolve() result, for plays claimed by a track you added
+  }
+
+  libHit(a) {
+    let hit = this.libHits.get(a.id);
+    if (!hit) { hit = { key: `lib:${a.id}`, lib: a, title: a.title, artist: this.artists.main(a.artist) }; this.libHits.set(a.id, hit); }
+    return hit;
   }
 
   /** { key, lib (library album or null), title, artist } for a play. */
   resolve(p) {
     const ck = `${p.album}\u0001${p.aa || ''}\u0001${p.artist}\u0001${p.imported ? 1 : 0}`;
     let hit = this.cache.get(ck);
-    if (hit) return hit;
+    if (hit && hit.lib) return hit;
+    if (!hit) hit = this.byAlbum(p, ck);
+    if (hit.lib || !this.own.size) return hit;
+    const claim = (this.own.get(trackKey(p.track)) || []).find((c) => byArtist(c.artist, p));
+    return claim ? this.libHit(claim.album) : hit;
+  }
+
+  byAlbum(p, ck) {
+    let hit;
     const title = nameKey(p.album);
     const credits = [p.aa, p.artist].filter(Boolean).map(nameKey);
     const match = (this.byTitle.get(title) || []).find((c) => credits.some((x) => compatible(c.artist, x)));
@@ -109,15 +145,19 @@ class Resolver {
   }
 }
 
-/** One library album's plays per track, for the album panel. */
+/**
+ * One library album's plays per track, for the album panel. A track you added
+ * also counts its plays from other albums by the artist.
+ */
 function albumPlays(album, plays) {
   const title = nameKey(album.title);
   const artist = nameKey(album.artist);
+  const own = new Set((album.tracksEdited ? album.tracks || [] : []).filter((t) => t.own).map((t) => trackKey(t.title)));
   const counts = new Map(); // track key -> { title, plays }
   let total = 0; let ms = 0; let first = null; let last = null;
   for (const p of plays) {
-    if (nameKey(p.album) !== title) continue;
-    if (!compatible(artist, nameKey(p.artist)) && !(p.aa && compatible(artist, nameKey(p.aa)))) continue;
+    if (!byArtist(artist, p)) continue;
+    if (nameKey(p.album) !== title && !(own.size && own.has(trackKey(p.track)))) continue;
     total++; ms += p.ms;
     if (first === null) first = p.t;
     last = p.t;
@@ -131,8 +171,42 @@ function albumPlays(album, plays) {
     if (e) e.listed = true;
     return e ? e.plays : 0;
   });
-  const other = [...counts.values()].filter((e) => !e.listed).sort((a, b) => b.plays - a.plays);
+  const rated = album.trackRatings || {};
+  const other = [...counts.entries()].filter(([, e]) => !e.listed).map(([k, e]) => ({ title: e.title, plays: e.plays, r: rated[k] ? rated[k].r : 0 }))
+    .sort((a, b) => b.plays - a.plays);
   return { plays: total, minutes: Math.round(ms / 60000), first, last, tracks, heard: tracks.filter(Boolean).length, other };
 }
 
-module.exports = { nameKey, trackKey, compatible, Artists, Resolver, albumPlays };
+// A single is a library entry of at most this many tracks (a song, maybe an instrumental or B-side).
+const SINGLE_MAX_TRACKS = 3;
+
+/**
+ * Each library album's track ratings, aligned with its tracks: null, or
+ * { r, single } where `single` ({ id, title }) is set when the rating is a
+ * rated single's of the same song, shown until you rate the track yourself.
+ */
+function trackScores(albums) {
+  const singles = new Map(); // trackKey of the single's title -> [{ album, artist }]
+  for (const b of albums) {
+    if (!b.rating || (b.tracks || []).length > SINGLE_MAX_TRACKS) continue;
+    const k = trackKey(b.title);
+    if (!singles.has(k)) singles.set(k, []);
+    singles.get(k).push({ album: b, artist: nameKey(b.artist) });
+  }
+  const out = new Map();
+  for (const a of albums) {
+    const artist = nameKey(a.artist);
+    const rated = a.trackRatings || {};
+    out.set(a.id, (a.tracks || []).map((t) => {
+      const k = trackKey(t.title);
+      if (rated[k]) return { r: rated[k].r, single: null };
+      // The newest-rated single, when the same song came out more than once.
+      const s = (singles.get(k) || []).filter((x) => x.album.id !== a.id && compatible(artist, x.artist))
+        .sort((x, y) => (y.album.ratedAt || 0) - (x.album.ratedAt || 0))[0];
+      return s ? { r: s.album.rating, single: { id: s.album.id, title: s.album.title } } : null;
+    }));
+  }
+  return out;
+}
+
+module.exports = { nameKey, trackKey, compatible, Artists, Resolver, albumPlays, trackScores };
