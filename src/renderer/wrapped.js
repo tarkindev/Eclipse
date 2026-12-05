@@ -7,7 +7,8 @@
 // in season (December and January), the full-window story, the card on the
 // Taste profile that reopens past years, and the tags a year leaves on albums
 // once you've opened it. The numbers come from the main process
-// (src/main/wrapped.js); the slides are drawn by wrapped-story.js.
+// (src/main/wrapped.js); the slides are drawn by wrapped-story.js. Each slide
+// plays a 30-second preview of the music it's about.
 const Wrapped = (() => {
   let status = { years: [], tags: {}, next: 2026, progress: null };
   let shape = '';          // the parts of the status the views are drawn from
@@ -146,10 +147,155 @@ const Wrapped = (() => {
     if (sub && p && p.year === overlay.year) sub.textContent = `Looking up the albums you played… ${Math.min(p.done + 1, p.total)} of ${p.total}`;
   }
 
+  // ---------------------------------------------------------------------------
+  // Sound: each slide plays 30 seconds of the music it's about
+  // ---------------------------------------------------------------------------
+  // The main process finds and downloads the clips; here they play through Web
+  // Audio. That keeps Eclipse out of Windows' media controls, so the player bar
+  // and the play log go on following your real player.
+  const SOUND_KEY = 'eclipse.wrapped.sound';
+  const VOLUME = 0.85;
+  const SOURCES = { itunes: 'Apple Music', deezer: 'Deezer' };
+  let soundOn = localStorage.getItem(SOUND_KEY) !== 'off';
+  let audio = null;      // { ctx, master }, made the first time a song plays
+  let voice = null;      // the clip playing now: { source, gain }
+  let songTicket = 0;    // only the newest slide's song gets to start
+  let nowPlaying = null; // { scene, title, artist, source }
+  let settled = true;    // false while a slide's song is being fetched
+
+  function audioGraph() {
+    if (!audio) {
+      const ctx = new AudioContext();
+      const master = ctx.createGain();
+      master.connect(ctx.destination);
+      audio = { ctx, master };
+    }
+    if (audio.ctx.state === 'suspended' && !document.hidden) audio.ctx.resume().catch(() => {});
+    return audio;
+  }
+
+  /** Fade out whatever is playing. */
+  function hush(seconds = 0.7) {
+    const v = voice;
+    voice = null;
+    if (!v) return;
+    const t = audio.ctx.currentTime;
+    v.gain.gain.cancelAndHoldAtTime(t);
+    v.gain.gain.linearRampToValueAtTime(0, t + seconds);
+    v.source.onended = () => { v.source.disconnect(); v.gain.disconnect(); };
+    v.source.stop(t + seconds + 0.05);
+  }
+
+  function speaker(on) {
+    return h('svg', { viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' },
+      h('path', { d: 'M4 9.5h3.2L12 5.5v13l-4.8-4H4z', fill: 'currentColor' }),
+      h('path', { d: on ? 'M15.5 9a4.2 4.2 0 010 6M17.8 6.5a7.6 7.6 0 010 11' : 'M15.5 9.5l5 5M20.5 9.5l-5 5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round' }));
+  }
+
+  function drawSoundButton() {
+    if (!overlay) return;
+    const b = overlay.soundBtn;
+    fill(b, speaker(soundOn));
+    b.setAttribute('aria-label', soundOn ? 'Turn the music off' : 'Turn the music on');
+    b.setAttribute('aria-pressed', String(soundOn));
+    b.title = soundOn ? 'Music on (M)' : 'Music off (M)';
+  }
+
+  /** The line that names the song, top left. */
+  function showSong(info) {
+    nowPlaying = info;
+    if (!overlay) return;
+    const el = overlay.songEl;
+    el.classList.toggle('is-on', Boolean(info));
+    if (!info) return; // the last name stays while it fades
+    fill(el,
+      h('svg', { viewBox: '0 0 24 24', width: '14', height: '14', 'aria-hidden': 'true' },
+        h('path', { d: 'M9 17.5V6l10-2v11.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+        h('circle', { cx: '6.5', cy: '17.5', r: '2.5', fill: 'currentColor' }), h('circle', { cx: '16.5', cy: '15.5', r: '2.5', fill: 'currentColor' })),
+      h('span', { class: 'ws-text' }, h('span', { class: 'ws-title', text: info.title }), h('span', { class: 'ws-artist', text: info.artist })),
+      h('span', { class: 'ws-from', text: `Preview · ${SOURCES[info.source] || ''}` }));
+  }
+
+  /** Start the song for a slide, and get the next two ready. */
+  async function playFor(scene) {
+    const o = overlay;
+    const ticket = ++songTicket;
+    if (!o || !soundOn || !scene) { hush(); showSong(null); settled = true; return; }
+    settled = false;
+    // The last slide's song plays on for a moment while this one arrives, then gives way.
+    const giveWay = setTimeout(() => { if (ticket === songTicket) { hush(1.2); showSong(null); } }, 1500);
+    let res = null; let buffer = null;
+    try {
+      res = await eclipse.wrapped.song(o.year, scene);
+      if (res && res.ok && res.data && ticket === songTicket) {
+        const b = res.data;
+        buffer = await audioGraph().ctx.decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+      }
+    } catch (err) {
+      console.error('Wrapped: that song preview could not be played.', err);
+    }
+    clearTimeout(giveWay);
+    if (ticket !== songTicket) return; // another slide came up meanwhile
+    hush();
+    settled = true;
+    if (!buffer || overlay !== o || !soundOn) { showSong(null); return; }
+    const { ctx, master } = audioGraph();
+    master.gain.value = res.quiet ? 0.0004 : 1;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(VOLUME, ctx.currentTime + 1.2);
+    source.connect(gain).connect(master);
+    source.start();
+    voice = { source, gain };
+    showSong({ scene, title: res.title, artist: res.artist, source: res.source });
+
+    const ids = o.story.ids;
+    for (const next of ids.slice(ids.indexOf(scene) + 1).slice(0, 2)) {
+      if (overlay !== o || ticket !== songTicket) return;
+      await eclipse.wrapped.song(o.year, next, 'fetch').catch(() => {});
+    }
+  }
+
+  /** Look every slide's song up in the background, in story order, so none keeps a slide waiting. */
+  async function findSongs(o) {
+    if (o.finding) return;
+    o.finding = true;
+    for (const id of o.story.ids) {
+      if (overlay !== o || !soundOn) break;
+      await eclipse.wrapped.song(o.year, id, 'find').catch(() => {});
+    }
+    o.finding = false;
+  }
+
+  /** Sound on: your own player waits, and this slide's song starts. Off: the reverse. */
+  function setSound(on) {
+    soundOn = Boolean(on);
+    localStorage.setItem(SOUND_KEY, soundOn ? 'on' : 'off');
+    drawSoundButton();
+    if (!overlay || !overlay.slide) return;
+    eclipse.wrapped.player(soundOn);
+    playFor(overlay.slide.id);
+    if (soundOn) findSongs(overlay);
+  }
+
+  // Minimized or hidden: the music waits with the story.
+  document.addEventListener('visibilitychange', () => {
+    if (!audio) return;
+    if (document.hidden) audio.ctx.suspend().catch(() => {}); else if (overlay) audio.ctx.resume().catch(() => {});
+  });
+
   function closeStory() {
     if (!overlay) return;
     const o = overlay;
     overlay = null;
+    songTicket++;
+    hush(0.4);
+    nowPlaying = null;
+    settled = true;
+    eclipse.wrapped.player(false); // start again whatever opening the story paused
     o.story.destroy();
     o.el.remove();
     document.removeEventListener('keydown', onKey, true);
@@ -167,6 +313,7 @@ const Wrapped = (() => {
     else if (e.key === 'ArrowLeft') story.prev();
     else if (e.key === 'Home' || e.key === 'r' || e.key === 'R') story.show(0);
     else if (e.key === 'End') story.show(story.total - 1);
+    else if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey && !e.metaKey) setSound(!soundOn);
     else return;
     e.preventDefault();
     e.stopPropagation(); // the album panel behind also listens for Escape
@@ -176,13 +323,15 @@ const Wrapped = (() => {
     if (overlay) return;
     Drawer.close();
     const host = h('div', { class: 'wrapped-host' });
-    const shareBtn = h('button', { class: 'wrapped-button', disabled: true, onclick: () => shareSlide() }, Share.icon(15), 'Share slide');
+    const shareBtn = h('button', { class: 'wrapped-button wrapped-share', disabled: true, onclick: () => shareSlide() }, Share.icon(15), 'Share slide');
+    const soundBtn = h('button', { class: 'wrapped-button wrapped-sound', onclick: () => setSound(!soundOn) });
+    const songEl = h('p', { class: 'wrapped-song' });
     const closeBtn = h('button', { class: 'wrapped-button wrapped-close', 'aria-label': 'Close Wrapped', onclick: closeStory },
       h('svg', { viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' },
         h('path', { d: 'M6 6l12 12M18 6L6 18', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' })));
     const hint = h('p', { class: 'wrapped-hint', text: 'Click or press → to continue, ← to go back, Esc to close' });
     const el = h('div', { class: 'wrapped-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Wrapped ${year}`, tabindex: '-1' },
-      host, h('div', { class: 'wrapped-drag' }), hint, h('div', { class: 'wrapped-chrome' }, shareBtn, closeBtn));
+      host, h('div', { class: 'wrapped-drag' }), songEl, hint, h('div', { class: 'wrapped-chrome' }, shareBtn, soundBtn, closeBtn));
     const inerted = [...document.querySelectorAll('.titlebar, .shell, .player')].filter((x) => !x.inert);
     const lastFocus = document.activeElement;
     for (const x of inerted) x.inert = true;
@@ -193,7 +342,8 @@ const Wrapped = (() => {
 
     const token = {};
     const waitingStory = WrappedStory.mount(host, null, { note: { say: 'Gathering your year…', sub: 'One moment.' } });
-    overlay = { year, el, host, story: waitingStory, token, inerted, lastFocus, waiting: true, shareBtn, slide: null };
+    overlay = { year, el, host, story: waitingStory, token, inerted, lastFocus, waiting: true, shareBtn, soundBtn, songEl, slide: null, finding: false };
+    drawSoundButton();
 
     const res = await eclipse.wrapped.get(year);
     if (!overlay || overlay.token !== token) return;
@@ -205,20 +355,27 @@ const Wrapped = (() => {
       overlay.story = WrappedStory.mount(host, null, { note: { say, sub } });
       return;
     }
-    overlay.story = WrappedStory.mount(host, res.data, {
+    if (soundOn) eclipse.wrapped.player(true); // whatever is playing waits while the story has the sound
+    let started = false;
+    const mounted = WrappedStory.mount(host, res.data, {
       onScene(info) {
         if (!overlay || overlay.token !== token) return;
         overlay.slide = info;
         if (info.index > 0) hint.classList.add('is-gone');
+        if (started) playFor(info.id);
       },
       async rate(album, stars) {
         const done = await eclipse.wrapped.rate({ id: album.id, artist: album.artist, title: album.title }, stars);
         return Boolean(done && done.ok);
       },
     });
+    overlay.story = mounted;
     const shown = await overlay.story.ready;
     if (!overlay || overlay.token !== token) return;
     shareBtn.disabled = !shown;
+    // The first slide is up before the story is known here, so its song starts now.
+    started = true;
+    if (shown && overlay.slide) { playFor(overlay.slide.id); if (soundOn) findSongs(overlay); }
     // Opening it is what lets its tags show in the library.
     setStatus(await eclipse.wrapped.seen(year));
   }
@@ -260,5 +417,7 @@ const Wrapped = (() => {
   eclipse.wrapped.onChange(setStatus);
   eclipse.wrapped.status().then(setStatus);
 
-  return { open: openStory, close: closeStory, attachBanner, tagsFor, pill, cardPill, tasteCard, get status() { return status; }, get isOpen() { return Boolean(overlay); } };
+  return { open: openStory, close: closeStory, attachBanner, tagsFor, pill, cardPill, tasteCard, get status() { return status; }, get isOpen() { return Boolean(overlay); },
+    /** Where the music stands: whether it's on, whether the current slide's song has settled, and what's playing. */
+    get sound() { return { on: soundOn, settled, playing: nowPlaying }; } };
 })();

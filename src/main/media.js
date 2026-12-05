@@ -262,6 +262,24 @@ class MediaService extends EventEmitter {
     }, ART_RETRY_MS);
   }
 
+  /**
+   * Pause or resume one app's playback, by its app ID. Unlike play/pause on
+   * the current session, this can't start something that was already paused
+   * or reach a different app.
+   */
+  async setPlaying(appId, playing) {
+    if (!this.wmc || !appId) return false;
+    try {
+      const result = await this.wmc[playing ? 'play' : 'pause'](String(appId));
+      this.refreshSoon(150);
+      setTimeout(() => this.refreshSoon(0), 900);
+      return Array.isArray(result && result.success) && result.success.length > 0;
+    } catch (err) {
+      console.error('[eclipse] media control:', err.message);
+      return false;
+    }
+  }
+
   async command(action) {
     if (!this.wmc) return { ok: false, error: 'Media service not ready' };
     const fn = { playPause: 'togglePlayPause', next: 'next', previous: 'previous' }[action];

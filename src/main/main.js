@@ -17,6 +17,10 @@ const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
 const { albumPlays } = require('./listening');
 const { Wrapped } = require('./wrapped');
+const previews = require('./previews');
+
+let pausedApp = ''; // the app whose playback the Wrapped story paused, to start again afterwards
+const { nameKey, trackKey } = require('./listening');
 
 // The exe's shell (shell/boot.js): app version, updates. Absent only if main.js is run directly.
 const eclipseShell = global.eclipseShell || null;
@@ -126,10 +130,24 @@ function maybeCapture() {
     const ids = await js(`[...document.querySelector('.wrapped-host').shadowRoot.querySelectorAll('.scene')].map((x) => x.dataset.scene)`);
     console.log(`[eclipse] Wrapped ${year} slides: ${ids.join(', ')}`);
     for (let i = 0; i < (process.env.ECLIPSE_CAPTURE_WRAPPED === 'brief' ? 1 : ids.length); i++) {
+      // Each slide's song: wait for it to start (or to be given up on), then name it.
+      let sound = null;
+      for (let n = 0; n < 40; n++) { sound = await js('Wrapped.sound'); if (sound.settled) break; await wait(500); }
+      console.log(`[eclipse] ${ids[i]}: ${sound.playing ? `${sound.playing.title} · ${sound.playing.artist} (${sound.playing.source})` : sound.on ? 'no song' : 'sound off'}`);
+      // Eclipse's own sound must stay out of Windows' media sessions.
+      if (i === 1 && media.wmc) console.log('[eclipse] media sessions while a song plays:', JSON.stringify((await media.wmc.listSessions()).map((s) => `${s.appId} (${s.playbackStatus})`)));
       await shot(`wrapped-${String(i + 1).padStart(2, '0')}-${ids[i]}`);
       if (i < ids.length - 1) { await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`); await wait(3200); }
     }
-    await js(`document.querySelector('.wrapped-chrome .wrapped-button').click()`);
+    // The speaker button: off stops the song, on starts the slide's song again.
+    await js(`document.querySelector('.wrapped-sound').click()`);
+    await wait(400);
+    const off = await js('Wrapped.sound');
+    await js(`document.querySelector('.wrapped-sound').click()`);
+    let on = null;
+    for (let n = 0; n < 40; n++) { await wait(500); on = await js('Wrapped.sound'); if (on.settled) break; }
+    console.log(`[eclipse] music off: ${!off.on && !off.playing ? 'quiet' : 'STILL PLAYING'}; back on: ${on.playing ? on.playing.title : 'no song'}`);
+    await js(`document.querySelector('.wrapped-share').click()`);
     await wait(6000);
     await shot('wrapped-share');
     await js(`document.querySelector('.share-sheet').close()`);
@@ -706,6 +724,44 @@ function registerIpc() {
     }
     return { ok: Boolean(id) && store.rate(id, rating), id };
   });
+  // The song a slide plays, as a 30-second preview. `ahead` gets one ready
+  // before its slide: 'find' looks it up, 'fetch' downloads it too. A track
+  // that neither service has falls back to another track of the same album,
+  // one no other slide plays.
+  handle('wrapped:song', async (year, scene, ahead) => {
+    const all = wrapped.songs(Number(year));
+    const want = all[String(scene || '')];
+    if (!want) return { ok: false };
+    const how = { warm: Boolean(ahead), findOnly: ahead === 'find' };
+    let hit = await previews.get(want, how);
+    if (!hit && want.track && !want.exact) {
+      const taken = new Set(Object.values(all).filter((s) => s.track && nameKey(s.artist) === nameKey(want.artist)).map((s) => trackKey(s.track)));
+      hit = await previews.get({ artist: want.artist, album: want.album }, { ...how, avoid: taken });
+    }
+    if (!hit) return { ok: false };
+    return {
+      ok: true, title: hit.title, artist: hit.artist, album: hit.album, source: hit.source,
+      data: ahead ? null : hit.data,
+      quiet: Boolean(process.env.ECLIPSE_CAPTURE), // the development check plays too softly to hear
+    };
+  });
+  // While the story plays its songs, whatever was playing waits. Only an app
+  // that Eclipse paused is started again, and only if it is still paused.
+  handle('wrapped:player', async (pause) => {
+    if (process.env.ECLIPSE_CAPTURE) return false; // the development check leaves the player alone
+    if (pause) {
+      const s = media.state;
+      if (pausedApp || s.status !== 'active' || !s.playing || !s.appId) return Boolean(pausedApp);
+      if (await media.setPlaying(s.appId, false)) pausedApp = s.appId;
+      return Boolean(pausedApp);
+    }
+    const app = pausedApp;
+    pausedApp = '';
+    if (!app) return false;
+    const s = media.state;
+    if (s.status === 'active' && s.playing) return false; // something is playing again already
+    return media.setPlaying(app, true);
+  });
   handle('wrapped:capture', (year, scene) => captureCard(Number(year), String(scene || '')));
   // The slide window says it has drawn (or that it has no such slide).
   ipcMain.handle('wrapped:card-ready', (e, ok) => {
@@ -833,6 +889,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
+// Quitting with the Wrapped story open: start the player it paused before going.
+app.on('before-quit', (e) => {
+  if (!pausedApp) return;
+  const app_ = pausedApp;
+  pausedApp = '';
+  e.preventDefault();
+  Promise.race([media.setPlaying(app_, true), new Promise((done) => setTimeout(done, 4000))]).finally(() => app.quit());
+});
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   media.stop();

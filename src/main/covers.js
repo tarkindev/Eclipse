@@ -279,6 +279,6 @@ function sweep(dir, inUse) {
 
 module.exports = {
   PROVIDERS, PROVIDER_IDS, LOCAL_SCHEME, LOCAL_TYPES,
-  providerOf, search, autoCover, largerVersions,
+  providerOf, search, autoCover, largerVersions, getJSON,
   isLocal, localPath, saveLocal, readLocal, sweep,
 };

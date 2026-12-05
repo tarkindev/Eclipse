@@ -115,6 +115,15 @@ While a year is in season its numbers follow your library: import your Spotify h
 
 **Share slide** in the story makes a 1080×1920 image of the slide you're on, to copy or save.
 
+### Music
+
+Each slide plays a 30-second preview of the music it's about, named at the top left. A slide about an album or a song plays that music: the track of it you played most, or its opening track when you have no plays of it. Slides about the year as a whole take your favorites in turn: your most played songs, then tracks from your highest-rated albums. No song plays twice in one story.
+
+- The previews come from Apple Music, or from Deezer when Apple Music doesn't have the song. This needs an internet connection; nothing is stored on disk. Eclipse sends those services the artist and title it's looking for, nothing else.
+- A preview only plays when it is that song by that artist. When neither service has it, the slide plays another track from the same album, and failing that it stays quiet. The Top songs slide plays your top song or nothing.
+- Opening the story pauses whatever you have playing, and closing it starts that again. Eclipse only restarts a player it paused itself.
+- The speaker button (or **M**) turns the music off and on, and Eclipse remembers your choice. With the music off, your own player is left alone and no previews are fetched.
+
 Once you've opened a year's Wrapped, it tags the albums it singled out: your five most played, the most played album of each month, your five-star albums, and standouts such as your longest review or the oldest record you rated. A tag shows on the album's cover in the Library and in its panel. Tags stay hidden until you've opened that year's Wrapped, so they never spoil it.
 
 ## Album covers
@@ -216,7 +225,7 @@ Global media shortcuts work from any app:
 
 Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
 
-In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over and **Esc** closes it. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
+In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
 
 ## How media control works
 
@@ -244,6 +253,7 @@ src/                   the app code; ships as code updates
     listening.js       matches plays to albums and tracks
     wrapped.js         a year's Wrapped: the numbers, when it's out, the tags it leaves
     covers.js          cover providers, automatic covers and covers you add
+    previews.js        song previews for Wrapped, from Apple Music and Deezer
     importers.js       RateYourMusic, Album of the Year, CSV, Spotify and Eclipse profile parsers
     lastfm.js          Last.fm top-albums import
     media.js           Windows media session state and controls
@@ -280,7 +290,7 @@ Two environment variables help check the UI without clicking through it:
 
 - `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
 - `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
-- `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide.
+- `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
 
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start
@@ -292,5 +302,6 @@ $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:T
 - **"Tagging genres…" is paused.** If MusicBrainz is unreachable, Eclipse retries every minute.
 - **"Nothing playing" while music plays.** The app must publish Windows media controls. If the media flyout (volume keys) doesn't show your music, Eclipse can't see it either.
 - **Wrapped has no listening slides.** It needs 30 plays and an hour of listening between January and November. Import your Spotify extended streaming history, or leave the play log on and they'll be there next year.
+- **A Wrapped slide is silent.** Check the speaker button at the top right of the story, and that you're online. A slide stays quiet when neither Apple Music nor Deezer has a preview of its song. Apple Music allows about 20 searches a minute, so if you skip ahead quickly a song can take a few seconds to start.
 - **An album you played all year isn't a top album.** It needs 70% of its original edition's tracks heard. Open the album to see which tracks count.
 - **library.json was unreadable.** Eclipse moves the damaged file aside as `library.json.broken-<time>` and starts fresh rather than overwriting it.

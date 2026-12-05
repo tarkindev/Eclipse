@@ -1306,7 +1306,39 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
 .wrapped-button:active:not(:disabled) { transform: scale(0.96); }
 .wrapped-button:disabled { opacity: 0; pointer-events: none; }
 .wrapped-button:focus-visible { outline-color: var(--wrapped-moon); }
-.wrapped-close { padding: 0; }
+.wrapped-close, .wrapped-sound { padding: 0; }
+.wrapped-sound[aria-pressed="false"] { color: rgba(245, 242, 255, 0.6); }
+/* The song a slide is playing, named top left. */
+.wrapped-song {
+  position: absolute;
+  top: calc(var(--titlebar-height) + var(--space-2));
+  left: var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  max-width: min(420px, 32vw);
+  margin: 0;
+  padding: 0 14px 0 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(7, 6, 13, 0.42);
+  box-shadow: inset 0 0 0 1px rgba(245, 242, 255, 0.16);
+  backdrop-filter: blur(18px) saturate(1.3);
+  color: var(--wrapped-moon);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 500ms var(--ease-standard), transform 500ms var(--ease-standard);
+}
+.wrapped-song.is-on { opacity: 1; transform: none; }
+.wrapped-song svg { flex: none; }
+.ws-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-title { font-weight: 600; }
+.ws-artist { color: rgba(245, 242, 255, 0.72); }
+.ws-artist::before { content: ' · '; }
+.ws-from { flex: none; padding-left: 8px; border-left: 1px solid rgba(245, 242, 255, 0.22); color: rgba(245, 242, 255, 0.56); }
 .wrapped-hint {
   position: absolute;
   left: var(--space-5);
@@ -1317,7 +1349,7 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
   transition: opacity 600ms var(--ease-standard);
 }
 .wrapped-hint.is-gone { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .wrapped-overlay { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .wrapped-overlay { animation: none; } .wrapped-song { transition: none; transform: none; } }
 
 /* ==========================================================================
    Narrow windows
@@ -1333,4 +1365,5 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
   .nav-item { justify-content: center; padding: 10px; }
   .import-choices, .tiles-3 { grid-template-columns: minmax(0, 1fr); }
   .wrapped-hint { display: none; }
+  .ws-from { display: none; }
 }

@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld('eclipse', {
     capture: (year, scene) => invoke('wrapped:capture', Number(year), String(scene || '')),
     cardReady: (ok) => invoke('wrapped:card-ready', Boolean(ok)),
     chrome: (open) => invoke('wrapped:chrome', Boolean(open)),
+    song: (year, scene, ahead) => invoke('wrapped:song', Number(year), String(scene || ''), String(ahead || '')),
+    player: (pause) => invoke('wrapped:player', Boolean(pause)),
     onChange: (cb) => subscribe('wrapped:changed', cb),
   },
   media: {

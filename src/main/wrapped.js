@@ -4,6 +4,7 @@
 // December 1. Every number comes from what Eclipse really holds: ratings and
 // reviews in the library, the play log, and imported Spotify history. A slide
 // whose data isn't there is left out; nothing is estimated or filled in.
+// Each slide also gets a song from the music it's about.
 //
 // compute() is the arithmetic. The Wrapped class keeps one result per year
 // (wrapped.json), looks up albums that aren't in the library so the top-album
@@ -407,10 +408,114 @@ function compute({ year, albums, plays, info, gaveUp }) {
   if (R && R.traveler) tag(R.traveler.album, 'standout', `The oldest record you rated in ${year}`, 'Oldest record', 35);
   if (R) R.tens.forEach((a) => tag(a, 'five', `One of your 5★ albums of ${year}`, `5★ of ${year}`, 50));
 
+  // ------------------------------------------------------------------ a song for each slide
+  // A slide about an album or a song plays that music: the track of it you
+  // played most, or its opening track when you have no plays of it. Slides
+  // about the year as a whole take your favorites in turn. No song plays twice
+  // in one story, and an album is used once before any is used again.
+  const slideSongs = {};
+  {
+    const libById = new Map(albums.map((a) => [a.id, a]));
+    const albumKey = (c) => `${nameKey(c.artist)}|${nameKey(c.title)}`;
+    const fromEnt = (e) => ({ id: e.lib ? e.lib.id : '', key: e.key, title: e.title, artist: e.artist });
+    /** An album's tracks: the ones you played most first, then the rest in album order (or the other way round). */
+    const tracksOf = (c, openingFirst) => {
+      const e = ents.get(c.id ? `lib:${c.id}` : c.key);
+      const lib = c.id ? libById.get(c.id) : null;
+      const listed = (lib ? lib.tracks : c.key && (info(c.key) || {}).tracks) || [];
+      const played = e ? [...e.tracks].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([tk]) => songs.get(`${e.key}\u0001${tk}`)).filter(Boolean).map((s) => s.track) : [];
+      const out = new Map();
+      for (const title of openingFirst ? [...listed.map((t) => t.title), ...played] : [...played, ...listed.map((t) => t.title)]) {
+        if (!out.has(trackKey(title))) out.set(trackKey(title), title);
+      }
+      return [...out.values()];
+    };
+    const used = new Set();
+    const usedAlbums = new Set();
+    const left = []; // slides whose own music was already taken by another slide
+    const set = (id, artist, album, track, exact) => {
+      used.add(`${nameKey(artist)}|${trackKey(track)}`);
+      usedAlbums.add(`${nameKey(artist)}|${nameKey(album)}`);
+      slideSongs[id] = { artist, album, track, ...(exact ? { exact: true } : {}) };
+      return true;
+    };
+    /** Give a slide a track of this album that no other slide plays. */
+    const give = (id, c, openingFirst = false) => {
+      if (!c || !c.title || !c.artist || slideSongs[id]) return false;
+      const list = tracksOf(c, openingFirst);
+      // With no track list and no plays, the album's first track is looked up by name, once.
+      if (!list.length) return usedAlbums.has(albumKey(c)) ? false : set(id, c.artist, c.title, '');
+      const free = list.find((t) => !used.has(`${nameKey(c.artist)}|${trackKey(t)}`));
+      return free ? set(id, c.artist, c.title, free) : false;
+    };
+    const own = (id, c, openingFirst) => { if (c && !give(id, c, openingFirst)) left.push(id); };
+    const last = (list) => (list || []).filter(Boolean).pop() || null;
+
+    if (L) {
+      // The Top songs slide plays your top song, whatever else wants it.
+      if (L.topSongs) set('songs', L.topSongs[0].album.artist, L.topSongs[0].album.title, L.topSongs[0].track, true);
+      if (L.top) { own('reveal', L.top.album); own('totality', L.top.album, true); }
+      own('brightest', L.brightest.album);
+      if (L.onRepeat) own('onrepeat', L.onRepeat.album);
+      if (L.topArtists[0]) own('orbit', L.topArtists[0].album);
+      if (L.monthArtist) own('moons', (last(L.monthArtist) || {}).album);
+      if (L.newArtists) {
+        const ar = artists.get(nameKey(L.newArtists.names[0]));
+        const top = ar && maxBy([...ar.albums], (x) => x[1]);
+        if (top) own('newmoons', fromEnt(ents.get(top[0])));
+      }
+      if (L.topAlbums[1]) own('close', L.topAlbums[1].album);
+      if (L.monthAlbum) own('calendar', (last(L.monthAlbum) || {}).album);
+    }
+    if (unrated) own('stilldark', unrated.album);
+    if (cross && cross.agree) own('agree', cross.agree.best);
+    if (cross && cross.headheart) own('headheart', cross.headheart.heart.album);
+    if (R) {
+      if (R.tens.length) own('tens', maxBy(R.tens, (a) => libPlays(a.id)));
+      if (R.lowest) own('lightsout', R.lowest);
+      if (R.firstslow) own('firstslow', R.firstslow.slow.album);
+      if (R.bestMonth) {
+        const best = maxBy(rated.filter((r) => Math.min(10, new Date(r.at).getMonth()) === R.bestMonth.month), (r) => r.rating * 1e13 + r.at);
+        if (best) own('bestmonth', card(best.a));
+      }
+      if (R.binge) own('binge', maxBy(R.binge.albums, (a) => a.rating));
+      if (R.traveler) own('traveler', R.traveler.album);
+    }
+    if (V && V.longest) own('mosttosay', V.longest.album);
+    if (V && V.shortest) own('verdict', V.shortest.album);
+
+    // Favorites for the rest: your most played songs, then your highest-rated albums.
+    const open = ['intro', 'summary', ...(persona ? ['persona'] : []),
+      ...(L ? ['minutes', 'afterdark', ...(L.streak ? ['streak'] : []), ...(L.apps ? ['apps'] : [])] : []),
+      ...(R ? ['sky', 'critic'] : []), ...(V ? ['words', ...(V.top ? ['yourwords'] : []), ...(V.rantrave ? ['rantrave'] : [])] : []),
+      ...left];
+    const favorites = [];
+    if (L) {
+      for (const s of [...songs.values()].sort((a, b) => b.plays - a.plays || a.track.localeCompare(b.track)).slice(0, 200)) {
+        favorites.push({ album: `${nameKey(s.ent.artist)}|${nameKey(s.ent.title)}`, once: true, take: (id) => !used.has(`${nameKey(s.ent.artist)}|${trackKey(s.track)}`) && set(id, s.ent.artist, s.ent.title, s.track) });
+      }
+    }
+    for (const r of [...rated].sort((x, y) => y.rating - x.rating || y.at - x.at)) {
+      favorites.push({ album: albumKey(r.a), once: false, take: (id) => give(id, card(r.a)) });
+    }
+    for (const freshAlbumsOnly of [true, false]) {
+      for (const id of open) {
+        if (slideSongs[id]) continue;
+        for (let i = 0; i < favorites.length; i++) {
+          const f = favorites[i];
+          if (freshAlbumsOnly && usedAlbums.has(f.album)) continue;
+          if (!f.take(id)) continue;
+          if (f.once) favorites.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
   const S = {
     year, start, days, months: MONTHS,
     thin: !(L || R),
-    L, R, V, cross, unrated, persona, also, tags,
+    L, R, V, cross, unrated, persona, also, tags, songs: slideSongs,
     counts: { rated: rated.length, plays: count, reviews: V ? V.count : 0 },
   };
   return { S, needs: [...needs.values()], shown: [...shown.values()] };
@@ -559,6 +664,12 @@ class Wrapped extends EventEmitter {
     if (!found) { this.data.albums[e.key] = { ...kept, looked: true, at: Date.now() }; return; }
     const list = await this.mb.trackList(found.mbid, true);
     this.data.albums[e.key] = { ...kept, looked: true, mbid: found.mbid, year: found.year || 0, type: found.type || '', tracks: list ? list.tracks : [], at: Date.now() };
+  }
+
+  /** The song each slide of a year plays, by slide: { artist, album, track } (track '' means any track of the album). */
+  songs(year) {
+    const rec = this.data.years[String(year)];
+    return (rec && rec.snapshot && rec.snapshot.songs) || {};
   }
 
   setSeen(year) {
