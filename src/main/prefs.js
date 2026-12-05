@@ -1,7 +1,7 @@
 'use strict';
 
-// App preferences the main process needs: the Discord status switches and
-// where automatic album covers come from. Stored next to the library as
+// App preferences the main process needs: the Discord status switches, where
+// automatic album covers come from, and the play log. Stored next to the library as
 // prefs.json in the userData folder.
 
 const fs = require('node:fs');
@@ -10,6 +10,7 @@ const path = require('node:path');
 const DEFAULTS = {
   discord: { enabled: false, showListening: true, showRatings: true, clientId: '' },
   covers: { provider: 'caa' },
+  listening: { log: true },
 };
 
 class Prefs {

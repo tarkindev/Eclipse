@@ -169,4 +169,48 @@ async function releaseCovers(mbid, priority = true) {
     .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
 }
 
-module.exports = { searchAlbums, lookupAlbum, findAlbum, releaseCovers, normalize, coverUrl, toGenres };
+const VIDEO_MEDIUM = /dvd|blu-?ray|vhs|video|laserdisc/i;
+
+/**
+ * The track list of an album's original edition: the earliest official
+ * release of the release group. When several came out that day, the most
+ * common track count wins (the standard edition, not the deluxe one).
+ * Returns { release, date, tracks: [{ n, title, ms }] }, or null when
+ * MusicBrainz lists no tracks.
+ */
+async function trackList(mbid, priority = false) {
+  const fetchAll = async (status) => {
+    const out = [];
+    for (let offset = 0; offset < 100; offset += 25) {
+      const params = { 'release-group': mbid, inc: 'recordings media', limit: '25', offset: String(offset) };
+      if (status) params.status = status;
+      const body = await get('release', params, priority);
+      out.push(...((body && body.releases) || []));
+      if (!body || offset + 25 >= (Number(body['release-count']) || 0)) break;
+    }
+    return out;
+  };
+  let releases = await fetchAll('official');
+  if (!releases.length) releases = await fetchAll('');
+  const editions = releases.map((r) => {
+    const media = (r.media || []).filter((m) => (m.tracks || []).length);
+    const audio = media.filter((m) => !VIDEO_MEDIUM.test(m.format || ''));
+    const tracks = (audio.length ? audio : media).flatMap((m) => m.tracks).map((t, i) => ({
+      n: i + 1,
+      title: String(t.title || (t.recording && t.recording.title) || '').trim().slice(0, 300),
+      ms: Number(t.length) || Number(t.recording && t.recording.length) || 0,
+    })).filter((t) => t.title);
+    return { release: r.id, date: r.date || '', tracks };
+  }).filter((e) => e.tracks.length);
+  if (!editions.length) return null;
+  // "2018" sorts after "2018-08-03": a full date is the better evidence of what came first.
+  const stamp = (e) => (e.date || '9999').padEnd(10, '~');
+  const first = editions.reduce((a, b) => (stamp(b) < stamp(a) ? b : a));
+  const sameDay = editions.filter((e) => stamp(e) === stamp(first));
+  const counts = new Map();
+  for (const e of sameDay) counts.set(e.tracks.length, (counts.get(e.tracks.length) || 0) + 1);
+  const [length] = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  return sameDay.find((e) => e.tracks.length === length);
+}
+
+module.exports = { searchAlbums, lookupAlbum, findAlbum, releaseCovers, trackList, normalize, coverUrl, toGenres };

@@ -12,6 +12,8 @@
   let discord = null;   // { prefs, status, ready } from the main process
   let coverPrefs = null; // { provider, providers } from the main process
   let coversLeft = 0;
+  let listening = null; // { enabled, log, imported } from the main process
+  let historyBusy = false;
 
   async function run(label, fn) {
     if (busy) return;
@@ -181,6 +183,75 @@
       group);
   }
 
+  const day = (t) => new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+
+  const took = (info) => { if (info && info.log) listening = info; };
+
+  /** A button that asks for a second click before it does something that can't be undone. */
+  function armed(label, onConfirm) {
+    let ready = false;
+    const btn = h('button', {
+      class: 'button button-quiet',
+      onclick: () => {
+        if (!ready) { ready = true; btn.textContent = 'Click again to confirm'; return; }
+        onConfirm();
+      },
+    }, label);
+    return btn;
+  }
+
+  /** The play log and imported Spotify history: what Wrapped's listening slides and per-track play counts are built from. */
+  function listeningCard() {
+    const l = listening;
+    if (!l) return null;
+    const box = h('input', { type: 'checkbox', 'data-pref': 'listening-log', checked: l.enabled });
+    box.addEventListener('change', async () => {
+      took(await eclipse.listening.setLog(box.checked));
+      update(true);
+      const again = view.querySelector('[data-pref="listening-log"]');
+      if (again) again.focus();
+    });
+    const importHistory = async () => {
+      if (historyBusy) return;
+      historyBusy = true;
+      update(true);
+      try {
+        const res = await eclipse.listening.importHistory();
+        if (res && res.ok) {
+          took(res.info);
+          toast(!res.found ? 'No plays in those files. Choose the Streaming_History_Audio files from Spotify’s extended streaming history.'
+            : res.added ? `${res.added.toLocaleString()} plays imported`
+              : 'Those plays were already imported.');
+        } else if (res && !res.canceled) toast(res.error || 'That history couldn’t be read');
+      } finally {
+        historyBusy = false;
+        update(true);
+      }
+    };
+    const logLine = l.log.count
+      ? `${l.log.count.toLocaleString()} play${l.log.count === 1 ? '' : 's'} logged since ${day(l.log.from)}.`
+      : l.enabled ? 'Nothing logged yet.' : 'Nothing logged.';
+    const imp = l.imported;
+    return h('section', { class: 'card', 'aria-label': 'Listening history' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Listening history' }), h('span', { class: 'muted', text: 'Stays on this computer' })),
+      h('p', { class: 'muted', text: 'What you play is what your Wrapped’s listening slides, and the play counts beside each album’s tracks, are made from. Eclipse can keep its own log and can read your Spotify history.' }),
+      h('div', { class: 'check-list' },
+        h('label', { class: 'share-check' }, box,
+          h('span', {}, h('span', { text: 'Keep a log of what I play' }),
+            h('span', { class: 'share-hint', text: 'Saves the track, artist, album, app and how long you listened, for anything that shows in Windows media controls. A play counts after 30 seconds. Turning this off stops new entries and keeps the ones you have.' })))),
+      h('div', { class: 'history-row' },
+        h('p', { class: 'muted', role: 'status', text: logLine }),
+        l.log.count > 0 && armed('Clear log', async () => { took(await eclipse.listening.clearLog()); update(true); toast('Play log cleared'); })),
+      h('div', { class: 'history-import' },
+        h('h3', { class: 'source-title', text: 'Spotify extended streaming history' }),
+        h('p', { class: 'muted', text: 'Every play with its date, back to when your account began. It fills in the months before the log started.' }),
+        h('p', { class: 'source-how', text: 'On spotify.com: Account → Privacy → Download your data → “Extended streaming history”. Spotify emails it within a few days. Choose all the Streaming_History_Audio files at once. Inside the dates an import covers, Spotify plays come from the import; plays logged from other apps are kept.' }),
+        h('div', { class: 'history-row' },
+          h('button', { class: 'button', disabled: historyBusy, onclick: importHistory }, historyBusy ? 'Reading…' : imp.count ? 'Add more files…' : 'Choose files…'),
+          imp.count > 0 && h('p', { class: 'muted', text: `${imp.count.toLocaleString()} plays, ${day(imp.from)} to ${day(imp.to)}.` }),
+          imp.count > 0 && armed('Remove', async () => { took(await eclipse.listening.clearImport()); update(true); toast('Imported history removed'); }))));
+  }
+
   function sourceCard(title, desc, how, action) {
     return h('section', { class: 'source' },
       h('h3', { class: 'source-title', text: title }),
@@ -246,6 +317,8 @@
             },
           }, 'Export profile…'))),
 
+      listeningCard(),
+
       coversCard(),
 
       discordCard(),
@@ -270,7 +343,7 @@
             remove);
         }))),
 
-      h('p', { class: 'footnote' }, `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
+      h('p', { class: 'footnote' }, `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}, with your play log and Wrapped beside it. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
       Updates.line());
   }
 
@@ -278,7 +351,7 @@
     update: () => update(false),
     async activate() {
       let status;
-      [App.settings, discord, coverPrefs, status] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get()]);
+      [App.settings, discord, coverPrefs, status, listening] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get()]);
       coversLeft = (status && status.covers) || 0;
       update(true);
     },
@@ -289,6 +362,16 @@
     if (left === coversLeft) return;
     coversLeft = left;
     if (App.active === 'import') update();
+  });
+
+  eclipse.listening.onChange((info) => {
+    const was = listening;
+    listening = info;
+    // A new play only moves a count; redraw when someone is looking, and not under a half-clicked button.
+    if (App.active !== 'import' || historyBusy) return;
+    if (was && was.log.count === info.log.count && was.imported.count === info.imported.count && was.enabled === info.enabled) return;
+    if (view.querySelector('.history-row .button-quiet:focus')) return;
+    update();
   });
 
   eclipse.discord.onStatus((status) => {

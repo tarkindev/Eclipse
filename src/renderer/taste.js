@@ -1,6 +1,6 @@
 'use strict';
 
-/* global App, Drawer, Taste, Share, h, $, fill, starRow, cover, formatRating, RATING_WORDS */
+/* global App, Drawer, Taste, Share, Wrapped, h, $, fill, starRow, cover, formatRating, RATING_WORDS */
 
 // Taste profile: what your ratings say about you, and how you compare.
 (() => {
@@ -118,6 +118,7 @@
 
     if (rated.length < 3) {
       fill(view, header,
+        Wrapped.tasteCard(),
         h('div', { class: 'empty-state' },
           h('div', { class: 'empty-orbit', 'aria-hidden': 'true' }),
           h('h2', { text: 'Rate a few more albums' }),
@@ -142,6 +143,7 @@
     const decadeMax = Math.max(1, ...decades.map((d) => d.count));
 
     fill(view, header,
+      Wrapped.tasteCard(),
       h('div', { class: 'tiles' },
         tile('Average rating', h('span', { class: 'tile-stars' }, starRow(Math.round(avg(rated)), 'stars-md'), (avg(rated) / 2).toFixed(2)), p.label),
         tile('Most loved genre', loved ? loved.name : '–', loved ? `${stars(loved.avg)} across ${loved.count} albums` : 'Needs 3 rated albums in one genre'),

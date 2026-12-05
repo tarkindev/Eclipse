@@ -57,8 +57,17 @@ function coverFields(image) {
 function upgrade(a) {
   if (typeof a.autoImage !== 'string') Object.assign(a, coverFields(a.image));
   if (typeof a.customImage !== 'string') a.customImage = '';
+  if (!Array.isArray(a.tracks)) a.tracks = [];
+  if (typeof a.trackState !== 'string') a.trackState = 'pending';
   syncImage(a);
 }
+
+// The track list of the album's original edition, from MusicBrainz:
+// `tracks` is [{ n, title, ms }], `trackState` is 'pending', 'done' or 'none'.
+const noTracks = () => ({ tracks: [], trackState: 'pending' });
+
+const MAX_RATING_LOG = 40;
+const SETTLE_MS = 10 * 60 * 1000;
 
 /** A sanitized album entry from any source (search result, importer, profile file). */
 function cleanAlbum(a) {
@@ -165,18 +174,30 @@ class Store extends EventEmitter {
     }
     const id = newId();
     this.data.albums[id] = {
-      id, ...a, ...coverFields(a.image), source, addedAt: Date.now(),
+      id, ...a, ...coverFields(a.image), ...noTracks(), source, addedAt: Date.now(),
       enrich: a.mbid && a.genres.length && raw.enriched ? 'done' : 'pending',
     };
     this.changed();
     return id;
   }
 
+  /**
+   * Rate an album. `ratingLog` keeps each rating with its time ([time, rating],
+   * 0 for cleared), so Wrapped can tell what you thought during a given year
+   * even after you change your mind. Changes within ten minutes count as one.
+   */
   rate(id, rating) {
     const a = this.data.albums[id];
     if (!a) return false;
-    a.rating = clampRating(rating);
-    a.ratedAt = a.rating ? Date.now() : null;
+    const next = clampRating(rating);
+    const now = Date.now();
+    if (!Array.isArray(a.ratingLog)) a.ratingLog = a.rating && a.ratedAt ? [[a.ratedAt, a.rating]] : [];
+    const last = a.ratingLog[a.ratingLog.length - 1];
+    if (last && now - last[0] < SETTLE_MS) last[1] = next || 0;
+    else a.ratingLog.push([now, next || 0]);
+    if (a.ratingLog.length > MAX_RATING_LOG) a.ratingLog.splice(1, a.ratingLog.length - MAX_RATING_LOG);
+    a.rating = next;
+    a.ratedAt = next ? now : null;
     this.changed();
     return true;
   }
@@ -184,7 +205,31 @@ class Store extends EventEmitter {
   review(id, text) {
     const a = this.data.albums[id];
     if (!a) return false;
-    a.review = String(text || '').slice(0, MAX_REVIEW);
+    const next = String(text || '').slice(0, MAX_REVIEW);
+    // When the review was first written. Later edits keep the date; reviews
+    // from before this was recorded have none.
+    if (!String(a.review || '').trim() && next.trim()) a.reviewedAt = Date.now();
+    else if (!next.trim()) a.reviewedAt = null;
+    a.review = next;
+    this.changed();
+    return true;
+  }
+
+  /** Next album with a MusicBrainz match whose track list hasn't been looked up. */
+  nextTracksPending() {
+    return Object.values(this.data.albums).find((a) => a.mbid && a.trackState === 'pending' && a.enrich !== 'pending') || null;
+  }
+
+  tracksPendingCount() {
+    return Object.values(this.data.albums).filter((a) => a.mbid && a.trackState === 'pending' && a.enrich !== 'pending').length;
+  }
+
+  /** Record a track list ([{ n, title, ms }]), or that MusicBrainz has none (null). */
+  setTracks(id, tracks) {
+    const a = this.data.albums[id];
+    if (!a) return false;
+    a.tracks = Array.isArray(tracks) ? tracks.slice(0, 400).map((t) => ({ title: cleanText(t.title), ms: Math.max(0, Math.round(Number(t.ms) || 0)) })).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t })) : [];
+    a.trackState = a.tracks.length ? 'done' : 'none';
     this.changed();
     return true;
   }
@@ -272,7 +317,7 @@ class Store extends EventEmitter {
       if (!existing) {
         const id = newId();
         this.data.albums[id] = {
-          id, ...a, ...coverFields(a.image), ratedAt: a.rating ? a.ratedAt || Date.now() : null,
+          id, ...a, ...coverFields(a.image), ...noTracks(), ratedAt: a.rating ? a.ratedAt || Date.now() : null,
           source, addedAt: Date.now(), enrich: a.genres.length && a.mbid ? 'done' : 'pending',
         };
         added++;
@@ -344,7 +389,10 @@ class Store extends EventEmitter {
   applyEnrichment(target, found) {
     const a = target.album;
     if (found) {
-      if (!a.mbid) a.mbid = found.mbid;
+      if (!a.mbid) {
+        a.mbid = found.mbid;
+        if (target.kind === 'album') a.trackState = 'pending'; // a match means its track list can be looked up
+      }
       if (!a.year && found.year) a.year = found.year;
       const image = /^https:/.test(found.image || '') ? found.image : '';
       if (target.kind === 'album') {

@@ -2,11 +2,12 @@
 
 A Windows desktop app for rating albums and seeing your music taste.
 
-- **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, or find it on Spotify.
+- **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, see its track list with how often you've played each track, or find it on Spotify.
 - **Taste map.** Every album you rate is a star on a map. Genres pull albums together, genre families sit around the rim, and crossover albums drift to the middle. Higher ratings are bigger and brighter, a glow shows where your best-rated albums cluster, and an eclipse marks your taste's center. Overlay a friend's profile to see where your tastes meet.
 - **Taste profile.** Your rating habits, favorite genres and decades, top artists, and a side-by-side comparison with any imported profile: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
 - **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify data exports or Last.fm. Export your own taste as a file a friend can import to compare.
 - **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
+- **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
 
@@ -37,7 +38,7 @@ Eclipse checks for updates when it starts and every 4 hours, and downloads them 
 
 There are two kinds of update:
 
-- **Code updates**: changes to the app itself (anything in `src/`). A small bundle (about 130 KB) is downloaded to `%APPDATA%\eclipse\code\<version>` and used from the next launch. The exe isn't rebuilt or reinstalled.
+- **Code updates**: changes to the app itself (anything in `src/`). A small bundle (under 500 KB, most of it Wrapped's typeface) is downloaded to `%APPDATA%\eclipse\code\<version>` and used from the next launch. The exe isn't rebuilt or reinstalled.
 - **Installer updates**: changes to what's inside the exe: the Electron version, npm dependencies, `shell/`, the build settings in `package.json` or the icon. The new installer is downloaded and runs silently when you restart or quit, and keeps your library and shortcuts.
 
 Every release has an `update.json` that lists both. It is signed with an Ed25519 key whose public half is built into the exe, and each download must match the SHA-256 in it. If anything doesn't check out, nothing is installed. If a downloaded code version fails to start twice, or throws while loading, Eclipse goes back to the previous version and won't offer that one again.
@@ -68,13 +69,62 @@ Changing `eclipse.updates.github` changes what's built into the exe, so copies t
 
 ## Where your data lives
 
-Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as you go and never leaves your computer. Preferences such as the Discord status switches and the cover source are in `prefs.json` in the same folder, and covers you added from your computer are in `covers`. The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
+Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as you go and never leaves your computer. In the same folder:
+
+- `prefs.json`: preferences such as the Discord status switches, the cover source and whether the play log is on.
+- `covers`: covers you added from your computer.
+- `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
+- `history.json`: Spotify history you imported.
+- `wrapped.json`: each year's Wrapped once it's out, whether you've opened it, and what Eclipse looked up for albums on its slides that aren't in your library.
+ The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
 
 ## Ratings and genres
 
 Ratings are stored on a 1–10 scale and shown as half stars. In the album panel, click a star (click the left half for a half star), or use the arrow keys. Press 0–5 for whole stars and Delete to clear.
 
 Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The sidebar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
+
+## Track lists
+
+Each album's panel lists its tracks: number, title and length. The list is the album's original edition on MusicBrainz, which means the earliest official release, without the bonus tracks of later ones. Lists are fetched in the background after genres, one album every second or two, and the sidebar shows how many are left. Opening an album moves it to the front. An album MusicBrainz can't match has no track list.
+
+With [listening history](#listening-history), each track shows how many times you've played it, and the heading says how many of the album's tracks you've heard. Plays of tracks that aren't on the original edition (a deluxe bonus track, say) are listed under **Also played**.
+
+## Listening history
+
+Wrapped's listening slides and the play counts beside tracks come from two places. Both stay on your computer.
+
+- **The play log.** While Eclipse is open it notes what plays in Windows media controls: the track, artist, album, app and how long you listened. A play counts once you've listened for 30 seconds, and only when the app reports an album name (many browser tabs don't). The log is on unless you turn it off under **Import & share → Listening history**, where you can also clear it. Turning it off keeps what's already logged.
+- **Spotify's extended streaming history.** On spotify.com, go to Account → Privacy → Download your data and request *Extended streaming history*. Spotify emails it within a few days. Under **Import & share → Listening history**, choose all the `Streaming_History_Audio_*.json` files at once. Every play comes in with its date, back to when your account began. Importing the same files again adds nothing twice. The shorter "Account data" export has no album names, so it can't be used.
+
+Inside the dates an import covers, Spotify plays are taken from the import and the log's Spotify entries are left out, so nothing is counted twice. Plays the log heard from other apps are always kept.
+
+## Wrapped
+
+Your Wrapped for a year comes out on December 1 and covers January 1 to November 30, in your local time. Through December and January a banner at the top of the Library opens it; the × on the banner hides it. After that, and for every past year, it's on the **Wrapped** card at the top of the Taste profile. In the story, click or press → to go on and ← to go back; **Esc** closes it.
+
+Every slide is made from your own data, and a slide is left out when there isn't enough behind it:
+
+- **Ratings** need 3 albums rated in the window. A rating counts for the date you gave it. If you re-rate an album, the year uses the rating it had on November 30.
+- **Reviews** count for the date you first wrote them. Reviews written before Eclipse recorded that date count for the year you rated the album.
+- **Listening** needs 30 plays and an hour of listening in the window. Without it you get the ratings and reviews slides only.
+- **Top albums** are ranked by plays, but an album only qualifies if you heard at least 70% of the tracks on its original edition, so one song on repeat can't make an album your album of the year. For albums that aren't in your library, Eclipse looks the track list up on MusicBrainz (up to 40 albums per build). When no track list can be found, the album qualifies with 3 different tracks played. Singles you played that aren't in your library don't count as albums.
+- **New artists** only appears when your history starts at least 180 days before the year does, since otherwise everyone would look new.
+
+While a year is in season its numbers follow your library: import your Spotify history in December and the listening slides appear. On February 1 the year is fixed and kept as it was.
+
+**Share slide** in the story makes a 1080×1920 image of the slide you're on, to copy or save.
+
+### Music
+
+Each slide plays a 30-second preview of the music it's about, named at the top left. A slide about an album or a song plays that music: the track of it you played most, or its opening track when you have no plays of it. Slides about the year as a whole take your favorites in turn: your most played songs, then tracks from your highest-rated albums. No song plays twice in one story.
+
+- The previews come from Apple Music, or from Deezer when Apple Music doesn't have the song. This needs an internet connection; nothing is stored on disk. Eclipse sends those services the artist and title it's looking for, nothing else.
+- A preview only plays when it is that song by that artist. When neither service has it, the slide plays another track from the same album, and failing that it stays quiet. The Top songs slide plays your top song or nothing.
+- Opening the story pauses whatever you have playing, and closing it starts that again. Eclipse only restarts a player it paused itself.
+- The speaker button (or **M**) turns the music off and on, and Eclipse remembers your choice. With the music off, your own player is left alone and no previews are fetched.
+
+Once you've opened a year's Wrapped, it tags the albums it singled out: your five most played, the most played album of each month, your five-star albums, and standouts such as your longest review or the oldest record you rated. A tag shows on the album's cover in the Library and in its panel. Tags stay hidden until you've opened that year's Wrapped, so they never spoil it.
 
 ## Album covers
 
@@ -137,8 +187,9 @@ Every **Share** button opens a share sheet with a live preview. Pick a format (S
 | Taste profile | Taste profile header, Import & share | Your four favorite covers, rating personality, albums rated, average, home family and top genres. |
 | Taste match | “You and …” card on Taste profile, Import & share | Genre match as an eclipse (the closer your tastes, the more the two discs overlap), albums in common, rating agreement and albums you both love. |
 | Taste map | Taste map controls, Import & share | Your whole map, plus your taste center's families. Includes the friend you're comparing with on the map, if any. |
+| Wrapped slide | **Share slide** in the Wrapped story | The slide you're on, exactly as it looks in the story. Story size only, in Wrapped's own colors. |
 
-Cards use the app's palette: black, white and grays, with color only in the artwork. Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
+Cards use the app's palette: black, white and grays, with color only in the artwork (Wrapped slides keep Wrapped's colors). Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
 
 ## Discord status
 
@@ -174,7 +225,7 @@ Global media shortcuts work from any app:
 
 Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
 
-In the app, **Esc** closes the album panel. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
+In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
 
 ## How media control works
 
@@ -197,8 +248,12 @@ src/                   the app code; ships as code updates
   main/
     main.js            window, IPC, background genre tagging, imports
     store.js           the library file: albums, ratings, profiles
-    musicbrainz.js     album search, lookup and genres (rate-limited queue)
+    musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
+    plays.js           listening history: the play log and imported Spotify history
+    listening.js       matches plays to albums and tracks
+    wrapped.js         a year's Wrapped: the numbers, when it's out, the tags it leaves
     covers.js          cover providers, automatic covers and covers you add
+    previews.js        song previews for Wrapped, from Apple Music and Deezer
     importers.js       RateYourMusic, Album of the Year, CSV, Spotify and Eclipse profile parsers
     lastfm.js          Last.fm top-albums import
     media.js           Windows media session state and controls
@@ -216,9 +271,18 @@ src/                   the app code; ships as code updates
     share.js           share cards (canvas renderer) and the share sheet
     covers.js          the cover picker
     library.js, map.js, taste.js, import.js, player.js   one file per view
+    wrapped.js         Wrapped in the app: the banner, the story window, tags
+    wrapped-story.js   the story engine (slides, counts, moon phases), in a shadow root
+    wrapped-scenes.js  what each slide says and shows, from a year's numbers
+    wrapped-haze.js    the WebGL haze behind the slides and the banner
+    wrapped.css, wrapped-base.css   the story's styles; its font and CSS properties
+    wrapped-card.*     the hidden page a slide is photographed on for a share card
+    fonts/             Fraunces (SIL Open Font License), Wrapped's display face
 ```
 
 Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. All motion stays under 400 ms and is turned off when Windows' "Animation effects" setting is off.
+
+Wrapped is the one exception, on purpose: its banner, story and tags use a night palette (indigo, ember, magenta, violet, moonlight) and slow, continuous motion, set in Fraunces. It keeps to itself. The story's styles live in a shadow root so they can't leak into the app, and the tokens for the banner and tags are in their own block of `styles.css`. With "Animation effects" off, the haze holds still and slides appear without counting up.
 
 ## Development check
 
@@ -226,6 +290,7 @@ Two environment variables help check the UI without clicking through it:
 
 - `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
 - `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
+- `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
 
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start
@@ -236,4 +301,7 @@ $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:T
 - **An album has no genres.** MusicBrainz couldn't match its title and artist. Add genres in the album panel, or check the spelling and click **Re-tag**.
 - **"Tagging genres…" is paused.** If MusicBrainz is unreachable, Eclipse retries every minute.
 - **"Nothing playing" while music plays.** The app must publish Windows media controls. If the media flyout (volume keys) doesn't show your music, Eclipse can't see it either.
+- **Wrapped has no listening slides.** It needs 30 plays and an hour of listening between January and November. Import your Spotify extended streaming history, or leave the play log on and they'll be there next year.
+- **A Wrapped slide is silent.** Check the speaker button at the top right of the story, and that you're online. A slide stays quiet when neither Apple Music nor Deezer has a preview of its song. Apple Music allows about 20 searches a minute, so if you skip ahead quickly a song can take a few seconds to start.
+- **An album you played all year isn't a top album.** It needs 70% of its original edition's tracks heard. Open the album to see which tracks count.
 - **library.json was unreadable.** Eclipse moves the damaged file aside as `library.json.broken-<time>` and starts fresh rather than overwriting it.

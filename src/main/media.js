@@ -178,6 +178,7 @@ class MediaService extends EventEmitter {
     const next = this.normalize(snap);
     const prev = this.state;
     this.hasPolled = true;
+    this.polledAt = Date.now();
     if (JSON.stringify(next) !== JSON.stringify(prev)) {
       this.state = next;
       this.emit('state', next);
@@ -232,6 +233,7 @@ class MediaService extends EventEmitter {
       appName: friendlyAppName(appId),
       title,
       artist,
+      albumArtist: (media.albumArtist || '').trim(),
       album,
       playing,
       positionMs,
@@ -258,6 +260,24 @@ class MediaService extends EventEmitter {
       if (this.stopped || this.artwork.trackKey !== trackKey) return;
       apply(await this.art.read(appId));
     }, ART_RETRY_MS);
+  }
+
+  /**
+   * Pause or resume one app's playback, by its app ID. Unlike play/pause on
+   * the current session, this can't start something that was already paused
+   * or reach a different app.
+   */
+  async setPlaying(appId, playing) {
+    if (!this.wmc || !appId) return false;
+    try {
+      const result = await this.wmc[playing ? 'play' : 'pause'](String(appId));
+      this.refreshSoon(150);
+      setTimeout(() => this.refreshSoon(0), 900);
+      return Array.isArray(result && result.success) && result.success.length > 0;
+    } catch (err) {
+      console.error('[eclipse] media control:', err.message);
+      return false;
+    }
   }
 
   async command(action) {

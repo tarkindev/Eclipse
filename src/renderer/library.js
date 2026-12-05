@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, h, $, toast, starRow, cover, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, h, $, toast, starRow, cover, debounce, formatRating */
 
 // Library: your albums, plus album search (MusicBrainz) to add new ones.
 (() => {
@@ -57,10 +57,12 @@
   const toolbar = h('div', { class: 'toolbar' });
   const body = h('div', { class: 'library-body' });
   const subtitle = h('p', { class: 'view-subtitle' });
+  const bannerSlot = h('div', { class: 'wrapped-slot' }); // the Wrapped banner, in December and January
 
   view.append(
     h('div', { class: 'view-header' }, h('div', {}, h('h1', { class: 'view-title', text: 'Library' }), subtitle)),
-    searchBox, toolbar, body);
+    bannerSlot, searchBox, toolbar, body);
+  Wrapped.attachBanner(bannerSlot);
 
   function renderToolbar() {
     toolbar.replaceChildren(
@@ -88,7 +90,8 @@
   // background genre tagger updates the library.
   const cardCache = new Map();
   function card(a) {
-    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}`;
+    const tag = Wrapped.tagsFor(a.id)[0];
+    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}|${tag ? `${tag.year}${tag.short}` : ''}`;
     const hit = cardCache.get(a.id);
     if (hit && hit.key === key) return hit.node;
     const node = buildCard(a);
@@ -97,8 +100,11 @@
   }
 
   function buildCard(a) {
+    const art = cover(a);
+    const pill = Wrapped.cardPill(a.id); // what a Wrapped you've opened said about this album
+    if (pill) art.append(pill);
     return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title} — ${a.artist}`, onclick: () => Drawer.open(a.id) },
-      cover(a),
+      art,
       h('span', { class: 'card-title', text: a.title }),
       h('span', { class: 'card-artist', text: a.artist }),
       a.rating ? h('span', { class: 'card-rating' }, starRow(a.rating, 'stars-sm'), h('span', { class: 'card-score', text: formatRating(a.rating) }))
