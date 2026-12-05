@@ -1,7 +1,7 @@
 {
   "name": "eclipse",
   "productName": "Eclipse",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Eclipse: rate albums, import your taste, and see it on a map.",
   "author": "TarkinDev",
   "main": "shell/boot.js",
