@@ -217,12 +217,18 @@ const Drawer = (() => {
   let listenRev = 0;
   let tracksAll = false; // long track lists start folded
   const FOLD = 12;
+  // The track list being edited: rows of { title, len ('m:ss'), own, orig (the title it had) }.
+  let edit = null;
+  // The song whose 1–10 picker is open ({ id, title }), and a score button to put focus back on after a redraw.
+  let picking = null;
+  let refocus = null;
 
-  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.mbid, a.enrich, a.trackState, a.tracks.length, Wrapped.tagsFor(a.id)]) : '');
+  const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}`).join('\u0001');
+  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
 
   function close() {
     if (saveReview) saveReview.flush();
-    openId = null; external = null; renderedSig = '';
+    openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null;
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     el.inert = true;
@@ -232,6 +238,7 @@ const Drawer = (() => {
   function open(id) {
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
+    if (openId !== id) { edit = null; picking = null; refocus = null; }
     openId = id; external = null; renderedSig = ''; tracksAll = false;
     render();
     el.classList.add('is-open');
@@ -245,7 +252,7 @@ const Drawer = (() => {
     const mine = App.findByKey(album.artist, album.title);
     if (mine) { open(mine.id); return; }
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
-    openId = null; external = { album, profileName };
+    openId = null; external = { album, profileName }; edit = null;
     render();
     el.classList.add('is-open');
     el.removeAttribute('aria-hidden');
@@ -312,49 +319,254 @@ const Drawer = (() => {
   const playsText = (n) => `${n.toLocaleString()} play${n === 1 ? '' : 's'}`;
   const listened = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
 
+  // -------------------------------------------------------------- track ratings
+  /** A song's score, 1–10: click it to open the picker. A rated single's score shows until you rate the song yourself. */
+  function scoreButton(a, title, score) {
+    const r = score ? score.r : 0;
+    const single = score && score.single;
+    const tip = single ? `${r}/10 from the single ${single.title}. Click to rate the song yourself` : r ? `Your rating: ${r}/10` : 'Rate this song';
+    return h('button', {
+      class: `track-score${r ? '' : ' is-empty'}${single ? ' is-single' : ''}`,
+      'data-title': title, title: tip, 'aria-label': `${title}: ${r ? `${r} out of 10${single ? ', from the single' : ''}` : 'not rated'}`,
+      'aria-expanded': picking && picking.id === a.id && picking.title === title ? 'true' : 'false',
+      onclick: () => {
+        const open = picking && picking.id === a.id && picking.title === title;
+        picking = open ? null : { id: a.id, title };
+        if (open) refocus = title;
+        redrawTracks(a.id, true);
+      },
+    }, r ? `${r}/10` : '–');
+  }
+
+  function rateTrack(id, title, r) {
+    picking = null;
+    refocus = title;
+    eclipse.albums.rateTrack(id, title, r);
+    redrawTracks(id, true);
+  }
+
+  /** The 1–10 row under a song. `own` is your rating of it (0 for none); `single` the single's score it shows otherwise. */
+  function picker(a, title, own, single) {
+    const close = () => { picking = null; refocus = title; redrawTracks(a.id, true); };
+    const nums = Array.from({ length: 10 }, (_, i) => i + 1).map((n) => h('button', {
+      class: `track-pick${n === own ? ' is-on' : ''}`, 'aria-pressed': n === own ? 'true' : 'false', 'aria-label': `${n} out of 10`,
+      onclick: () => rateTrack(a.id, title, n),
+    }, String(n)));
+    const row = h('li', { class: 'track-picker', role: 'group', 'aria-label': `Rate ${title} out of 10` },
+      h('div', { class: 'track-picks' }, nums),
+      h('div', { class: 'track-picker-foot' },
+        h('span', { class: 'track-picker-note', text: single ? `Single: ${single.r}/10 · keys 1–9, 0 for 10` : 'Keys 1–9, 0 for 10' }),
+        own > 0 && h('button', { class: 'button button-quiet track-clear', onclick: () => rateTrack(a.id, title, null) }, single ? `Use the single’s ${single.r}` : 'Clear')));
+    row.addEventListener('keydown', (e) => {
+      if (/^[0-9]$/.test(e.key)) { e.preventDefault(); rateTrack(a.id, title, Number(e.key) || 10); }
+      else if ((e.key === 'Backspace' || e.key === 'Delete') && own) { e.preventDefault(); rateTrack(a.id, title, null); }
+      else if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    });
+    return row;
+  }
+
+  /** After a redraw: back into the open picker, or onto the score just rated. */
+  function restoreTrackFocus() {
+    if (picking) {
+      const p = el.querySelector('.track-picker');
+      const b = p && (p.querySelector('.track-pick.is-on') || p.querySelector('.track-pick'));
+      if (b) b.focus({ preventScroll: true });
+    } else if (refocus) {
+      const b = [...el.querySelectorAll('.track-score')].find((x) => x.dataset.title === refocus);
+      refocus = null;
+      if (b) b.focus({ preventScroll: true });
+    }
+  }
+
   /**
    * The album's tracks (its original edition, from MusicBrainz). With listening
-   * history, each track shows how often you've played it.
+   * history, each track shows how often you've played it. Each song has a 1–10 score.
    */
   function tracksSection(a) {
+    if (edit && edit.id === a.id) return editSection(a);
     const d = listen.id === a.id ? listen.data : null;
     const heardAny = Boolean(d && d.plays > 0);
     const other = heardAny ? d.other : []; // played, but not on this edition (or no list to check against)
     const waiting = a.trackState === 'pending' && Boolean(a.mbid || a.enrich === 'pending');
-    if (!a.tracks.length && !waiting && !other.length) return h('div', { class: 'drawer-tracks', hidden: true });
+    const editBtn = !waiting && h('button', { class: 'button button-quiet tracks-edit-btn', onclick: () => startEdit(a) }, a.tracks.length ? 'Edit' : 'Create list');
 
+    const scores = a.trackScores || [];
+    const isPicking = (title) => picking && picking.id === a.id && picking.title === title;
     const rows = a.tracks.map((t, i) => {
       const n = heardAny ? d.tracks[i] || 0 : 0;
-      return h('li', { class: heardAny && !n ? 'track is-unheard' : 'track' },
+      const sc = scores[i] || null;
+      return [h('li', { class: heardAny && !n ? 'track is-unheard' : 'track' },
         h('span', { class: 'track-n', text: String(t.n) }),
         h('span', { class: 'track-title', text: t.title, title: t.title }),
         n > 0 && h('span', { class: 'track-plays', text: playsText(n) }),
-        h('span', { class: 'track-len', text: t.ms ? clock(t.ms) : '' }));
+        scoreButton(a, t.title, sc),
+        h('span', { class: 'track-len', text: t.ms ? clock(t.ms) : '' })),
+      isPicking(t.title) && picker(a, t.title, sc && !sc.single ? sc.r : 0, sc && sc.single ? sc : null)];
     });
+    const rated = scores.filter(Boolean);
+    const average = rated.length ? rated.reduce((sum, x) => sum + x.r, 0) / rated.length : 0;
     const folded = !tracksAll && rows.length > FOLD + 2;
     const note = a.tracks.length
-      ? (heardAny ? `Heard ${d.heard} of ${a.tracks.length}` : 'Original edition')
-      : waiting ? 'Looking up…' : 'No track list on MusicBrainz';
+      ? (heardAny ? `Heard ${d.heard} of ${a.tracks.length}` : a.tracksEdited ? 'Your track list' : 'Original edition')
+      : waiting ? 'Looking up…' : a.tracksEdited ? 'Your track list is empty' : 'No track list on MusicBrainz';
+    const addOther = (t) => eclipse.albums.setTracks(a.id, [...a.tracks, { title: t.title, ms: 0, own: true }]).then(() => toast(`Added ${t.title}`));
     return h('div', { class: 'drawer-section drawer-tracks' },
-      h('h3', { class: 'label' }, a.tracks.length || waiting ? 'Tracks' : 'Tracks you’ve played', h('span', { class: 'label-note', text: note })),
-      rows.length > 0 && h('ol', { class: 'tracks' }, folded ? rows.slice(0, FOLD) : rows),
+      h('h3', { class: 'label' }, a.tracks.length || waiting ? 'Tracks' : 'Tracks you’ve played', h('span', { class: 'label-note', text: note }), editBtn),
+      rows.length > 0 && h('ol', { class: 'tracks' }, (folded ? rows.slice(0, FOLD) : rows).flat()),
       folded && h('button', { class: 'button button-quiet tracks-more', onclick: () => { tracksAll = true; redrawTracks(a.id); } }, `Show all ${rows.length} tracks`),
-      other.length > 0 && a.tracks.length > 0 && h('h3', { class: 'label tracks-also' }, 'Also played', h('span', { class: 'label-note', text: 'Not on the original edition' })),
-      other.length > 0 && h('ul', { class: 'tracks' }, other.slice(0, 20).map((t) => h('li', { class: 'track' },
+      other.length > 0 && a.tracks.length > 0 && h('h3', { class: 'label tracks-also' }, 'Also played', h('span', { class: 'label-note', text: a.tracksEdited ? 'Not on your track list' : 'Not on the original edition' })),
+      other.length > 0 && h('ul', { class: 'tracks' }, other.slice(0, 20).map((t) => [h('li', { class: 'track' },
         h('span', { class: 'track-title', text: t.title, title: t.title }),
-        h('span', { class: 'track-plays', text: playsText(t.plays) })))),
+        h('span', { class: 'track-plays', text: playsText(t.plays) }),
+        scoreButton(a, t.title, t.r ? { r: t.r, single: null } : null),
+        h('button', { class: 'track-add', title: `Add ${t.title} to the track list`, 'aria-label': `Add ${t.title} to the track list`, onclick: () => addOther(t) }, '+')),
+      isPicking(t.title) && picker(a, t.title, t.r || 0, null)]).flat()),
+      rated.length > 0 && h('p', { class: 'tracks-total tracks-average' },
+        h('strong', { text: `Track average ${average.toFixed(1).replace(/\.0$/, '')}/10` }), ` · ${rated.length} of ${a.tracks.length} rated`),
       heardAny && h('p', { class: 'tracks-total', text: `${playsText(d.plays)} · ${listened(d.minutes)} listened` }));
   }
 
-  function redrawTracks(id) {
+  /** Redraw the tracks. `force` is for the editor's own changes; others wait while you're typing in it. */
+  function redrawTracks(id, force = false) {
     const a = App.byId.get(id);
     const old = el.querySelector('.drawer-tracks');
-    if (a && old && openId === id) old.replaceWith(tracksSection(a));
+    if (!a || !old || openId !== id) return;
+    if (edit && !force && old.contains(document.activeElement)) return;
+    const f = document.activeElement;
+    if (!picking && !refocus && f && f.classList.contains('track-score') && old.contains(f)) refocus = f.dataset.title;
+    old.replaceWith(tracksSection(a));
+    restoreTrackFocus();
+  }
+
+  // ------------------------------------------------------------- track editor
+  const parseLen = (s) => {
+    const v = String(s || '').trim();
+    if (!v) return 0;
+    const m = /^(?:(\d+):)?(\d{1,3}):(\d{2})$/.exec(v);
+    if (!m || Number(m[3]) > 59) return null;
+    return ((Number(m[1] || 0) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000;
+  };
+
+  function startEdit(a) {
+    edit = { id: a.id, rows: a.tracks.map((t) => ({ title: t.title, len: t.ms ? clock(t.ms) : '', own: Boolean(t.own), orig: t.title })), resetArmed: false };
+    if (!edit.rows.length) edit.rows.push({ title: '', len: '', own: true, orig: '' });
+    redrawTracks(a.id, true);
+    const first = el.querySelector('.track-title-input');
+    if (first) first.focus();
+  }
+
+  function stopEdit(id) {
+    edit = null;
+    renderedSig = '';
+    const old = el.querySelector('.drawer-tracks');
+    const a = App.byId.get(id);
+    if (a && old && openId === id) { old.replaceWith(tracksSection(a)); renderedSig = sig(a); }
+  }
+
+  /** Redraw the editor and put the cursor in row i (its title, or another field by class). */
+  function redrawEdit(id, i, field = 'track-title-input') {
+    redrawTracks(id, true);
+    const row = el.querySelectorAll('.track-edit')[i];
+    const input = row && row.querySelector(`.${field}`);
+    if (input) input.focus();
+  }
+
+  async function saveEdit(a) {
+    const rows = edit.rows.filter((r) => r.title.trim());
+    const bad = rows.findIndex((r) => parseLen(r.len) === null);
+    if (bad !== -1) {
+      redrawEdit(a.id, edit.rows.indexOf(rows[bad]), 'track-len-input');
+      toast('Write lengths as 3:45');
+      return;
+    }
+    const tracks = rows.map((r) => ({ title: r.title.trim(), ms: parseLen(r.len), own: r.own || r.title.trim() !== r.orig, from: r.orig }));
+    const res = await eclipse.albums.setTracks(a.id, tracks);
+    if (!res || !res.ok) { toast('Couldn’t save the track list'); return; }
+    stopEdit(a.id);
+    toast('Track list saved');
+  }
+
+  function editSection(a) {
+    const id = a.id;
+    const rows = edit.rows;
+    const move = (from, to) => {
+      if (to < 0 || to >= rows.length || from === to) return;
+      rows.splice(to, 0, rows.splice(from, 1)[0]);
+    };
+    const addRow = (at, title = '') => {
+      rows.splice(at, 0, { title, len: '', own: true, orig: '' });
+      redrawEdit(id, at);
+    };
+    let dragFrom = -1;
+
+    const list = h('ol', { class: 'tracks tracks-editing' }, rows.map((r, i) => {
+      const title = h('input', { class: 'track-title-input', value: r.title, maxlength: '300', placeholder: 'Track title', 'aria-label': `Track ${i + 1} title` });
+      title.addEventListener('input', () => { r.title = title.value; });
+      title.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addRow(i + 1); }
+        else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault();
+          const to = i + (e.key === 'ArrowUp' ? -1 : 1);
+          if (to >= 0 && to < rows.length) { move(i, to); redrawEdit(id, to); }
+        } else if (e.key === 'Backspace' && !title.value && rows.length > 1) {
+          e.preventDefault(); rows.splice(i, 1); redrawEdit(id, Math.max(0, i - 1));
+        }
+      });
+      const len = h('input', { class: 'track-len-input', value: r.len, maxlength: '8', placeholder: '0:00', inputmode: 'numeric', 'aria-label': `Track ${i + 1} length` });
+      len.addEventListener('input', () => { r.len = len.value; len.classList.toggle('is-invalid', parseLen(len.value) === null); });
+      if (parseLen(r.len) === null) len.classList.add('is-invalid');
+      const li = h('li', { class: 'track track-edit' },
+        h('span', { class: 'track-grip', title: 'Drag to reorder (or Alt+↑/↓)', 'aria-hidden': 'true', onpointerdown: () => { li.draggable = true; } }, '⠿'),
+        h('span', { class: 'track-n', text: String(i + 1) }),
+        title, len,
+        h('button', { class: 'track-remove', 'aria-label': `Remove track ${i + 1}`, onclick: () => { rows.splice(i, 1); redrawEdit(id, Math.min(i, rows.length - 1)); } }, '×'));
+      li.addEventListener('dragstart', (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; li.classList.add('is-dragging'); });
+      li.addEventListener('dragend', () => { li.draggable = false; li.classList.remove('is-dragging'); });
+      li.addEventListener('dragover', (e) => { if (dragFrom !== -1) { e.preventDefault(); li.classList.add('is-drop'); } });
+      li.addEventListener('dragleave', () => li.classList.remove('is-drop'));
+      li.addEventListener('drop', (e) => { e.preventDefault(); if (dragFrom !== -1) { move(dragFrom, i); dragFrom = -1; redrawTracks(id, true); } });
+      return li;
+    }));
+
+    // Songs you've played by this album that aren't on the list yet.
+    const d = listen.id === id ? listen.data : null;
+    const listed = new Set(rows.map((r) => r.title.trim().toLowerCase()));
+    const other = (d && d.other ? d.other : []).filter((t) => !listed.has(t.title.trim().toLowerCase())).slice(0, 20);
+
+    const reset = a.tracksEdited && h('button', {
+      class: 'button button-quiet',
+      onclick: async (e) => {
+        if (!edit.resetArmed) { edit.resetArmed = true; e.currentTarget.textContent = 'Click again to reset'; return; }
+        await eclipse.albums.resetTracks(id);
+        stopEdit(id);
+        toast(a.mbid ? 'Fetching the MusicBrainz track list' : 'Track list reset');
+      },
+    }, a.mbid ? 'Reset to MusicBrainz' : 'Clear my list');
+
+    const section = h('div', { class: 'drawer-section drawer-tracks is-editing' },
+      h('h3', { class: 'label' }, 'Tracks', h('span', { class: 'label-note', text: 'Editing · Enter adds a track' })),
+      list,
+      h('button', { class: 'button button-quiet tracks-more', onclick: () => addRow(rows.length) }, '+ Add track'),
+      other.length > 0 && h('h3', { class: 'label tracks-also' }, 'Also played', h('span', { class: 'label-note', text: 'Add what belongs on this album' })),
+      other.length > 0 && h('ul', { class: 'tracks' }, other.map((t) => h('li', { class: 'track' },
+        h('span', { class: 'track-title', text: t.title, title: t.title }),
+        h('span', { class: 'track-plays', text: playsText(t.plays) }),
+        h('button', { class: 'track-add', 'aria-label': `Add ${t.title}`, title: `Add ${t.title}`, onclick: () => addRow(rows.length, t.title) }, '+')))),
+      h('p', { class: 'tracks-total', text: 'Tracks you add or rename also count their plays from singles and other editions by this artist.' }),
+      h('div', { class: 'tracks-edit-actions' },
+        h('button', { class: 'button button-primary', onclick: () => saveEdit(a) }, 'Save'),
+        h('button', { class: 'button', onclick: () => stopEdit(id) }, 'Cancel'),
+        reset));
+    section.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); stopEdit(id); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit(a); }
+    });
+    return section;
   }
 
   /** Fetch the open album's plays. Asking also moves its track list to the front of the queue. */
   async function loadListening(a) {
-    const key = `${a.id}|${a.trackState}|${a.tracks.length}|${listenRev}`;
+    const key = `${a.id}|${a.trackState}|${tracksSig(a)}|${JSON.stringify(a.trackRatings || {})}|${listenRev}`;
     if (listen.key === key) return;
     listen = { key, id: a.id, data: listen.id === a.id ? listen.data : null };
     const res = await eclipse.albums.listening(a.id);
@@ -456,9 +668,13 @@ const Drawer = (() => {
     // Don't yank the review box out from under someone typing.
     const typing = el.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     if (typing && document.activeElement.classList.contains('review')) return;
+    if (edit && el.querySelector('.drawer-tracks.is-editing')?.contains(document.activeElement)) return;
     const hadChipFocus = typing;
+    const score = document.activeElement && document.activeElement.classList.contains('track-score') && el.contains(document.activeElement);
+    if (score && !picking) refocus = document.activeElement.dataset.title;
     render();
     if (hadChipFocus) { const input = el.querySelector('.chip-input'); if (input) input.focus(); }
+    restoreTrackFocus();
   }
 
   document.addEventListener('keydown', (e) => {
