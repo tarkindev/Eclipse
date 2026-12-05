@@ -16,7 +16,8 @@ contextBridge.exposeInMainWorld('eclipse', {
     onChange: (cb) => subscribe('library:changed', cb),
   },
   albums: {
-    search: (query) => invoke('albums:search', String(query || '')),
+    search: (query, kind) => invoke('albums:search', String(query || ''), String(kind || 'album')),
+    fromLink: (text) => invoke('albums:from-link', String(text || '')),
     add: (album) => invoke('albums:add', album),
     rate: (id, rating) => invoke('albums:rate', id, rating),
     review: (id, text) => invoke('albums:review', id, String(text || '')),

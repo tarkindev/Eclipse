@@ -177,8 +177,10 @@ function albumPlays(album, plays) {
   return { plays: total, minutes: Math.round(ms / 60000), first, last, tracks, heard: tracks.filter(Boolean).length, other };
 }
 
-// A single is a library entry of at most this many tracks (a song, maybe an instrumental or B-side).
+// A single is a library entry MusicBrainz calls one or, when its type isn't
+// known, one of at most this many tracks (a song, maybe an instrumental or B-side).
 const SINGLE_MAX_TRACKS = 3;
+const isSingle = (b) => (b.type ? /^single/i.test(b.type) : (b.tracks || []).length <= SINGLE_MAX_TRACKS);
 
 /**
  * Each library album's track ratings, aligned with its tracks: null, or
@@ -188,7 +190,7 @@ const SINGLE_MAX_TRACKS = 3;
 function trackScores(albums) {
   const singles = new Map(); // trackKey of the single's title -> [{ album, artist }]
   for (const b of albums) {
-    if (!b.rating || (b.tracks || []).length > SINGLE_MAX_TRACKS) continue;
+    if (!b.rating || !isSingle(b)) continue;
     const k = trackKey(b.title);
     if (!singles.has(k)) singles.set(k, []);
     singles.get(k).push({ album: b, artist: nameKey(b.artist) });

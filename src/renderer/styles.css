@@ -362,6 +362,9 @@ button:disabled { cursor: default; }
   color: var(--color-text-secondary);
 }
 .section-title:first-child { margin-top: 0; }
+.section-title .seg { margin: -6px 0; font-weight: 400; }
+.section-title { align-items: center; }
+.link-note { margin: 0 0 var(--space-3); }
 
 /* ==========================================================================
    Stars

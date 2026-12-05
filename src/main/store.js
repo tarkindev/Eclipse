@@ -92,6 +92,7 @@ function cleanAlbum(a) {
     title,
     artist,
     year: year > 1000 && year < 3000 ? year : null,
+    type: cleanText(a.type, 60), // MusicBrainz's release type: "Album", "Single", "EP", "Album · Live"…
     image: cleanImage(a.image),
     genres: cleanGenres(a.genres),
     rating: clampRating(a.rating),
@@ -103,7 +104,7 @@ function cleanAlbum(a) {
 
 /** Fill in details a library album is missing from another copy of it. */
 function fillIn(existing, a) {
-  for (const field of ['mbid', 'year']) if (!existing[field] && a[field]) existing[field] = a[field];
+  for (const field of ['mbid', 'year', 'type']) if (!existing[field] && a[field]) existing[field] = a[field];
   if (!existing.autoImage && a.image) {
     Object.assign(existing, { autoImage: a.image, autoBy: covers.providerOf(a.image) });
     syncImage(existing);
@@ -449,6 +450,7 @@ class Store extends EventEmitter {
         if (target.kind === 'album' && !a.tracksEdited) a.trackState = 'pending'; // a match means its track list can be looked up
       }
       if (!a.year && found.year) a.year = found.year;
+      if (!a.type && found.type) a.type = cleanText(found.type, 60);
       const image = /^https:/.test(found.image || '') ? found.image : '';
       if (target.kind === 'album') {
         if (!a.autoImage && image) { a.autoImage = image; a.autoBy = covers.providerOf(image); syncImage(a); }

@@ -2,7 +2,9 @@
 
 /* global eclipse, App, Drawer, Wrapped, h, $, toast, starRow, cover, debounce, formatRating */
 
-// Library: your albums, plus album search (MusicBrainz) to add new ones.
+// Library: your albums, plus search (MusicBrainz) to add albums, EPs and
+// singles. Paste a link to an album, single or song from Apple Music, Spotify,
+// Deezer, Bandcamp or MusicBrainz to add it from there instead.
 (() => {
   const view = $('view-library');
   const PAGE = 120;
@@ -10,12 +12,17 @@
   let sort = 'recent';
   let query = '';
   let shown = PAGE;
-  let remote = { query: '', status: 'idle', results: [], error: '' };
+  let remote = { query: '', kind: '', status: 'idle', results: [], error: '' };
   let searchSeq = 0;
+  let searchKind = 'album'; // what MusicBrainz search looks for: 'album' (and EPs), 'single' or 'all'
+  // A pasted link, resolved by the main process.
+  let link = { text: '', status: 'idle', result: null, error: '' };
+  let linkSeq = 0;
+  const isLink = (s) => /^(https?:\/\/\S+|spotify:(album|track):\w+)$/i.test(s);
 
   const input = h('input', {
-    type: 'search', class: 'search-input', placeholder: 'Search your library, or find any album to add',
-    'aria-label': 'Search albums', autocomplete: 'off', spellcheck: 'false', maxlength: '200',
+    type: 'search', class: 'search-input', placeholder: 'Search your library, find any album or single, or paste a link',
+    'aria-label': 'Search albums, or paste a link', autocomplete: 'off', spellcheck: 'false', maxlength: '2000',
   });
   const searchBox = h('div', { class: 'search-field' },
     h('svg', { class: 'search-icon', viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' },
@@ -24,19 +31,36 @@
 
   const remoteSearch = debounce(async (q) => {
     const seq = ++searchSeq;
-    remote = { query: q, status: 'loading', results: [], error: '' };
+    const kind = searchKind;
+    remote = { query: q, kind, status: 'loading', results: [], error: '' };
     renderBody();
-    const res = await eclipse.albums.search(q);
+    const res = await eclipse.albums.search(q, kind);
     if (seq !== searchSeq) return;
-    remote = res.ok ? { query: q, status: 'done', results: res.results, error: '' } : { query: q, status: 'error', results: [], error: res.error };
+    remote = res.ok ? { query: q, kind, status: 'done', results: res.results, error: '' } : { query: q, kind, status: 'error', results: [], error: res.error };
     renderBody();
   }, 450);
+
+  const resolveLink = debounce(async (text) => {
+    const seq = ++linkSeq;
+    link = { text, status: 'loading', result: null, error: '' };
+    renderBody();
+    const res = await eclipse.albums.fromLink(text);
+    if (seq !== linkSeq) return;
+    link = res.ok ? { text, status: 'done', result: res, error: '' } : { text, status: 'error', result: null, error: res.error };
+    renderBody();
+  }, 250);
 
   input.addEventListener('input', () => {
     query = input.value.trim();
     shown = PAGE;
-    if (query.length >= 2) remoteSearch(query);
-    else { remoteSearch.cancel(); searchSeq++; remote = { query: '', status: 'idle', results: [], error: '' }; }
+    if (isLink(query)) {
+      remoteSearch.cancel(); searchSeq++;
+      if (query !== link.text) resolveLink(query);
+    } else {
+      resolveLink.cancel(); linkSeq++; link = { text: '', status: 'idle', result: null, error: '' };
+      if (query.length >= 2) remoteSearch(query);
+      else { remoteSearch.cancel(); searchSeq++; remote = { query: '', kind: '', status: 'idle', results: [], error: '' }; }
+    }
     renderBody();
   });
   input.addEventListener('keydown', (e) => {
@@ -93,7 +117,7 @@
   }
 
   function matches(a, q) {
-    const s = `${a.title} ${a.artist} ${a.year || ''} ${a.genres.map((g) => g.name).join(' ')}`.toLowerCase();
+    const s = `${a.title} ${a.artist} ${a.year || ''} ${a.type || ''} ${a.genres.map((g) => g.name).join(' ')}`.toLowerCase();
     return q.toLowerCase().split(/\s+/).every((w) => s.includes(w));
   }
 
@@ -138,7 +162,7 @@
     const add = async () => {
       if (mine) { Drawer.open(mine.id); return; }
       const res = await eclipse.albums.add(r);
-      if (!res.ok || !res.id) { toast(res.error || 'Couldn’t add that album'); return; }
+      if (!res.ok || !res.id) { toast(res.error || `Couldn’t add that ${/^single/i.test(r.type || '') ? 'single' : 'album'}`); return; }
       // The library update arrives a moment later; open once it has.
       const tryOpen = (n) => (App.byId.has(res.id) ? Drawer.open(res.id) : n && setTimeout(() => tryOpen(n - 1), 60));
       tryOpen(20);
@@ -158,7 +182,7 @@
     return h('div', { class: 'empty-state' },
       h('div', { class: 'empty-orbit', 'aria-hidden': 'true' }),
       h('h2', { text: 'Start your collection' }),
-      h('p', { text: 'Search for any album above and give it a rating, or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
+      h('p', { text: 'Search for any album or single above, or paste a link to one, and give it a rating. Or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
       h('div', { class: 'empty-actions' },
         h('button', { class: 'button button-primary', onclick: () => input.focus() }, 'Search albums'),
         h('button', { class: 'button', onclick: () => App.show('import') }, 'Import ratings')));
@@ -171,6 +195,7 @@
     toolbar.hidden = !App.albums.length;
 
     if (!App.albums.length && !query) { body.replaceChildren(emptyState()); return; }
+    if (isLink(query)) { body.replaceChildren(...linkParts()); return; }
 
     let list = App.albums;
     if (filter === 'rated') list = list.filter((a) => a.rating);
@@ -195,18 +220,44 @@
     }
 
     if (query.length >= 2) {
-      parts.push(h('h2', { class: 'section-title' }, h('span', { text: 'Add from MusicBrainz' })));
-      if (remote.status === 'loading' || remote.query !== query) {
+      parts.push(h('h2', { class: 'section-title' }, h('span', { text: 'Add from MusicBrainz' }),
+        segmented([['album', 'Albums'], ['single', 'Singles'], ['all', 'All']], searchKind, (k) => {
+          if (k === searchKind) return;
+          searchKind = k;
+          remoteSearch.flush(query);
+        }, 'Look for')));
+      if (remote.status === 'loading' || remote.query !== query || remote.kind !== searchKind) {
         parts.push(h('ul', { class: 'results' }, Array.from({ length: 4 }, () => h('li', { class: 'skeleton' }))));
       } else if (remote.status === 'error') {
         parts.push(h('p', { class: 'muted', text: remote.error }));
       } else if (!remote.results.length) {
-        parts.push(h('p', { class: 'muted', text: `No albums found for “${query}”. Try the artist name too.` }));
+        const what = { album: 'albums', single: 'singles', all: 'albums or singles' }[searchKind];
+        parts.push(h('p', { class: 'muted', text: `No ${what} found for “${query}”. Try the artist name too${searchKind === 'album' ? ', or look in Singles' : ''}.` }));
       } else {
         parts.push(h('ul', { class: 'results' }, remote.results.map(resultRow)));
       }
     }
     body.replaceChildren(...parts);
+  }
+
+  /** What a pasted link adds: an album or single, or for a song, its single and its album. */
+  function linkParts() {
+    const parts = [h('h2', { class: 'section-title' }, h('span', { text: link.result ? `From ${link.result.service}` : 'From this link' }))];
+    if (link.status === 'loading' || link.text !== query) {
+      parts.push(h('ul', { class: 'results' }, Array.from({ length: 2 }, () => h('li', { class: 'skeleton' }))));
+    } else if (link.status === 'error') {
+      parts.push(h('p', { class: 'muted', text: link.error }));
+    } else if (link.result) {
+      const r = link.result;
+      if (r.kind === 'song') {
+        const both = r.results.length > 1;
+        parts.push(h('p', { class: 'muted link-note', text: both
+          ? `“${r.song}” is a song. Add its single, or the album it’s on.`
+          : `“${r.song}” is a song. ${r.results[0].role === 'single' ? 'This is its single.' : 'It wasn’t released as a single; this is the album it’s on.'}` }));
+      }
+      parts.push(h('ul', { class: 'results' }, r.results.map(resultRow)));
+    }
+    return parts;
   }
 
   App.register('library', {
