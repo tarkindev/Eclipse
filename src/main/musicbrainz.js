@@ -120,6 +120,49 @@ async function searchAlbums(query, kind = 'album') {
     .map(({ rg }) => toAlbum(rg));
 }
 
+/**
+ * Search released songs by name ("song artist" works): [{ title, artist, ms,
+ * album, year }]. A song has many recordings (live takes, remasters, every
+ * compilation it's on), so they are folded into one row per song and artist:
+ * the recording that matched best, with the earliest official album it's on.
+ */
+async function searchSongs(query) {
+  const q = String(query || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+  if (!q) return [];
+  // Every word has to be in the song's title or its artist's name: a plain search only reads titles.
+  const words = q.split(/\s+/).map((w) => w.replace(/([+\-!(){}[\]^"~*?:\\/]|&&|\|\|)/g, '\\$1')).filter(Boolean).slice(0, 12);
+  // (One word alone is taken for a title: as an artist's name it would match everything they recorded.)
+  const terms = words.length === 1 ? `recording:${words[0]}` : words.map((w) => `(recording:${w} OR artist:${w})`).join(' AND ');
+  const body = await get('recording/', { query: terms, limit: '60' }, true);
+  const want = normalize(q);
+  const songs = new Map();
+  for (const rec of (body && body.recordings) || []) {
+    const artist = artistName(rec['artist-credit']);
+    if (!rec.title || !artist || rec.video) continue;
+    const official = (rec.releases || []).filter((r) => !r.status || r.status === 'Official');
+    if ((rec.releases || []).length && !official.length) continue; // only on bootlegs
+    const studio = official.filter((r) => { const rg = r['release-group'] || {}; return !(rg['secondary-types'] || []).length; });
+    const first = (studio.length ? studio : official).slice().sort((a, b) => dateOf(a).localeCompare(dateOf(b)))[0] || null;
+    const key = `${normalize(rec.title)}|${normalize(artist)}`;
+    const row = {
+      title: rec.title, artist, ms: Number(rec.length) || 0,
+      album: first ? first.title || '' : '', year: first ? parseInt(String(first.date || '').slice(0, 4), 10) || null : null,
+      score: (rec.score || 0) + (normalize(rec.title) === want ? 12 : 0), n: official.length, studio: studio.length > 0, date: first ? dateOf(first) : '9999',
+    };
+    const had = songs.get(key);
+    if (!had) { songs.set(key, row); continue; }
+    // One song: the earliest album it's on, the length of its most released recording, and all its releases.
+    if (row.studio && (!had.studio || row.date < had.date)) Object.assign(had, { album: row.album, year: row.year, date: row.date, studio: true });
+    if (row.ms && (!had.ms || row.n > had.top)) had.ms = row.ms;
+    had.top = Math.max(had.top || had.n, row.n);
+    had.score = Math.max(had.score, row.score);
+    had.n += row.n;
+  }
+  // A song that came out on many releases is the one people mean, ahead of a namesake.
+  const rank = (s) => s.score + 16 * Math.log10(1 + s.n) + (s.studio ? 4 : 0);
+  return [...songs.values()].sort((a, b) => rank(b) - rank(a)).slice(0, 20).map(({ score, n, top, studio, date, ...song }) => song);
+}
+
 /** Full details for one release group, with curated genres (artist genres as a fallback). */
 async function lookupAlbum(mbid, priority = false) {
   const rg = await get(`release-group/${encodeURIComponent(mbid)}`, { inc: 'genres tags artist-credits' }, priority);
@@ -353,4 +396,4 @@ async function trackList(mbid, priority = false) {
   return sameDay.find((e) => e.tracks.length === length);
 }
 
-module.exports = { searchAlbums, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, artistGenres, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };
+module.exports = { searchAlbums, searchSongs, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, artistGenres, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };

@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased */
+/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH */
 
 // ---------------------------------------------------------------------------
@@ -228,8 +228,8 @@ const Drawer = (() => {
   // An unreleased single being checked for its release: { id, status: 'loading' | 'done' | 'error', single, album, error }.
   let out = null;
 
-  const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}`).join('\u0001');
-  const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
+  const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}\u0002${t.artist || ''}`).join('\u0001');
+  const sig = (a) => (a ? JSON.stringify([a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
 
   function close() {
     if (saveReview) saveReview.flush();
@@ -330,11 +330,12 @@ const Drawer = (() => {
   /** A song's score, 1–10: click it to open the picker. A rated single's score shows until you rate the song yourself. */
   function scoreButton(a, title, score) {
     const r = score ? score.r : 0;
-    const single = score && score.single;
-    const tip = single ? `${r}/10 from the single ${single.title}. Click to rate the song yourself` : r ? `Your rating: ${r}/10` : 'Rate this song';
+    const single = score && score.single; // a single's rating, or (single.album) the song's score on another album
+    const where = single ? (single.album ? single.title : `the single ${single.title}`) : '';
+    const tip = single ? `${r}/10 from ${where}. Click to rate the song yourself` : r ? `Your rating: ${r}/10` : 'Rate this song';
     return h('button', {
       class: `track-score${r ? '' : ' is-empty'}${single ? ' is-single' : ''}`,
-      'data-title': title, title: tip, 'aria-label': `${title}: ${r ? `${r} out of 10${single ? ', from the single' : ''}` : 'not rated'}`,
+      'data-title': title, title: tip, 'aria-label': `${title}: ${r ? `${r} out of 10${single ? `, from ${where}` : ''}` : 'not rated'}`,
       'aria-expanded': picking && picking.id === a.id && picking.title === title ? 'true' : 'false',
       onclick: () => {
         const open = picking && picking.id === a.id && picking.title === title;
@@ -362,8 +363,8 @@ const Drawer = (() => {
     const row = h('li', { class: 'track-picker', role: 'group', 'aria-label': `Rate ${title} out of 10` },
       h('div', { class: 'track-picks rings' }, nums),
       h('div', { class: 'track-picker-foot' },
-        h('span', { class: 'track-picker-note', text: single ? `The single has ${single.r}. Keys 1 to 9, 0 for 10` : 'Keys 1 to 9, 0 for 10' }),
-        own > 0 && h('button', { class: 'button button-quiet track-clear', onclick: () => rateTrack(a.id, title, null) }, single ? `Use the single’s ${single.r}` : 'Clear')));
+        h('span', { class: 'track-picker-note', text: single ? `${single.single.album ? single.single.title : 'The single'} has ${single.r}. Keys 1 to 9, 0 for 10` : 'Keys 1 to 9, 0 for 10' }),
+        own > 0 && h('button', { class: 'button button-quiet track-clear', onclick: () => rateTrack(a.id, title, null) }, single ? `Use ${single.single.album ? 'that' : 'the single’s'} ${single.r}` : 'Clear')));
     row.addEventListener('keydown', (e) => {
       if (/^[0-9]$/.test(e.key)) { e.preventDefault(); rateTrack(a.id, title, Number(e.key) || 10); }
       else if ((e.key === 'Backspace' || e.key === 'Delete') && own) { e.preventDefault(); rateTrack(a.id, title, null); }
@@ -404,7 +405,8 @@ const Drawer = (() => {
       const sc = scores[i] || null;
       return [h('li', { class: heardAny && !n ? 'track is-unheard' : 'track' },
         h('span', { class: 'track-n', text: String(t.n) }),
-        h('span', { class: 'track-title', text: t.title, title: t.title }),
+        // A song by someone other than the album's artist (a compilation you made) names them.
+        h('span', { class: 'track-title', title: t.artist ? `${t.title}, by ${t.artist}` : t.title }, t.title, t.artist && h('span', { class: 'track-by', text: t.artist })),
         n > 0 && h('span', { class: 'track-plays', text: playsText(n) }),
         scoreButton(a, t.title, sc),
         h('span', { class: 'track-len', text: t.ms ? clock(t.ms) : '' })),
@@ -455,7 +457,7 @@ const Drawer = (() => {
   };
 
   function startEdit(a) {
-    edit = { id: a.id, rows: a.tracks.map((t) => ({ title: t.title, len: t.ms ? clock(t.ms) : '', own: Boolean(t.own), orig: t.title })), resetArmed: false };
+    edit = { id: a.id, rows: a.tracks.map((t) => ({ title: t.title, len: t.ms ? clock(t.ms) : '', own: Boolean(t.own), orig: t.title, artist: t.artist || '' })), resetArmed: false };
     if (!edit.rows.length) edit.rows.push({ title: '', len: '', own: true, orig: '' });
     redrawTracks(a.id, true);
     const first = el.querySelector('.track-title-input');
@@ -486,7 +488,7 @@ const Drawer = (() => {
       toast('Write lengths as 3:45');
       return;
     }
-    const tracks = rows.map((r) => ({ title: r.title.trim(), ms: parseLen(r.len), own: r.own || r.title.trim() !== r.orig, from: r.orig }));
+    const tracks = rows.map((r) => ({ title: r.title.trim(), ms: parseLen(r.len), own: r.own || r.title.trim() !== r.orig, from: r.orig, artist: r.artist || '' }));
     const res = await eclipse.albums.setTracks(a.id, tracks);
     if (!res || !res.ok) { toast('Couldn’t save the track list'); return; }
     stopEdit(a.id);
@@ -612,7 +614,7 @@ const Drawer = (() => {
       const res = await eclipse.albums.release(a.id, found);
       out = null;
       if (!res || !res.ok) { toast((res && res.error) || 'That didn’t work'); redrawRelease(a.id); return; }
-      toast(found ? `${a.title} is now the released single` : `${a.title} is no longer marked unreleased`);
+      toast(found ? `${a.title} is now the released ${Created.is(a) ? 'album' : 'single'}` : `${a.title} is no longer marked unreleased`);
       if (res.id !== a.id) open(res.id); // it was already in the library: the two became one
     };
     const row = (r, sub, button) => h('div', { class: 'release-row' },
@@ -629,6 +631,19 @@ const Drawer = (() => {
     }
     const { single, album } = out;
     const have = album && (App.albums.find((x) => x.mbid === album.mbid) || App.findByKey(album.artist, album.title));
+    // An unreleased album you created: the release it turned into, if MusicBrainz lists it.
+    if (Created.is(a)) {
+      return [
+        head(album ? 'Found on MusicBrainz' : ''),
+        album && row(album, [album.artist, album.year, album.type && album.type.replace(/\s*·\s*/g, ', ')].filter(Boolean).join(', '),
+          h('button', { class: 'button button-sm', onclick: () => become(album) }, 'Use this release')),
+        h('p', { class: 'muted', text: !album
+          ? 'MusicBrainz doesn’t list it yet. New releases can take a few days to appear there, and the title may have changed: edit yours to match and try again.'
+          : have
+            ? 'That release is already in your library. Using it folds this album into it: your rating, review and song scores fill in whatever it lacks.'
+            : 'Using the release keeps your rating, review and song scores, and brings in its year, genres and track list in place of yours. A cover you chose stays until you switch to the original.' }),
+        h('div', { class: 'release-actions' }, plain, cancel)];
+    }
     return [
       head(single || album ? 'Found on MusicBrainz' : ''),
       single && row(single, [single.artist, single.year, 'the single'].filter(Boolean).join(', '),
@@ -701,6 +716,8 @@ const Drawer = (() => {
     review.addEventListener('blur', () => saveReview.flush());
 
     const unreleased = Unreleased.is(a);
+    const created = Created.is(a);
+    const notOut = Created.unreleased(a); // an album you created that hasn't come out
     let removeArmed = false;
     const removeBtn = h('button', {
       class: 'button button-quiet',
@@ -721,20 +738,24 @@ const Drawer = (() => {
       h('div', { class: 'drawer-section' },
         h('h3', { class: 'label' }, 'Genres',
           a.enrich === 'pending' && h('span', { class: 'label-note', text: 'Looking up…' }),
-          a.enrich === 'none' && !a.genres.length && h('span', { class: 'label-note', text: unreleased ? 'MusicBrainz has none for this artist' : 'Not found on MusicBrainz' })),
+          a.enrich === 'none' && !a.genres.length && h('span', { class: 'label-note', text: created && /^various(s+artists)?$/i.test(a.artist) ? 'Add the ones that fit' : unreleased || created ? 'MusicBrainz has none for this artist' : 'Not found on MusicBrainz' })),
         genreChips(a, true)),
       wrappedSection(a),
       tracksSection(a),
       // An unreleased single that has come out: what MusicBrainz lists for it now.
-      unreleased && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),
+      (unreleased || notOut) && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),
       h('div', { class: 'drawer-actions' },
         a.rating && Share.button('album', { id: a.id }),
-        // A song that never came out isn't on Spotify; it has the page it was added from, if any.
-        !unreleased && h('button', { class: 'button', onclick: () => eclipse.openInSpotify(`${a.artist} ${a.title}`) }, 'Find on Spotify'),
+        // An album you created: its title, artist, kind and songs are yours to change.
+        created && h('button', { class: 'button', title: 'Change its title, artist, kind, year and songs', onclick: () => Created.open({ edit: a.id }) }, 'Edit album'),
+        // Music that never came out isn't on Spotify; a single has the page it was added from, if any.
+        !unreleased && !notOut && h('button', { class: 'button', onclick: () => eclipse.openInSpotify(`${a.artist} ${a.title}`) }, 'Find on Spotify'),
         unreleased && a.link && h('button', { class: 'button', onclick: () => eclipse.openExternal(a.link) }, 'Open its page'),
-        unreleased && h('button', { class: 'button', title: 'Look for its release on MusicBrainz', onclick: () => findRelease(a) }, 'It’s out now'),
+        (unreleased || notOut) && h('button', { class: 'button', title: 'Look for its release on MusicBrainz', onclick: () => findRelease(a) }, 'It’s out now'),
         a.mbid && h('button', { class: 'button', onclick: () => eclipse.openExternal(`https://musicbrainz.org/release-group/${a.mbid}`) }, 'MusicBrainz'),
-        h('button', { class: 'button', onclick: () => { eclipse.albums.retag(a.id); toast(unreleased ? 'Looking up the artist’s genres' : 'Re-tagging from MusicBrainz'); } }, 'Re-tag')),
+        // Your own edition of a release: a deluxe, or the album with songs added or cut.
+        !created && !unreleased && h('button', { class: 'button', title: 'Create your own edition of this album: a deluxe, or with songs added or cut', onclick: () => Created.open({ from: a.id }) }, 'New edition'),
+        h('button', { class: 'button', onclick: () => { eclipse.albums.retag(a.id); toast(unreleased || created ? 'Looking up the artist’s genres' : 'Re-tagging from MusicBrainz'); } }, 'Re-tag')),
       h('div', { class: 'drawer-actions' }, removeBtn)));
   }
 

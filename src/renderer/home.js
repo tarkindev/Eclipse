@@ -64,7 +64,9 @@
   /** The library album that's playing, if it is one. An unreleased single is known by its song, not by an album name. */
   function playingAlbum() {
     if (!active()) return null;
-    const single = media.singleId ? App.byId.get(media.singleId) : null;
+    // Only the main process can tell these: an unreleased single, or a song of an album you created.
+    const claimed = media.singleId || media.albumId;
+    const single = claimed ? App.byId.get(claimed) : null;
     if (single || !media.album) return single || null;
     return App.findByKey(media.artist, media.album) || (media.albumArtist ? App.findByKey(media.albumArtist, media.album) : null);
   }
@@ -270,7 +272,7 @@
           : o.plays ? `Played ${times(o.plays)}` : 'Not played yet';
     const scoreNote = !a || !o && !live ? ''
       : own ? `Your score, ${own} out of 10`
-        : single ? `${single.r} from the single`
+        : single ? `${single.r} from ${single.single.album ? single.single.title : 'the single'}`
           : 'Not scored yet';
     const canScore = Boolean(a && (o || live));
     // A video or a radio stream names no album: its title is already the heading, so only the clock goes here.
@@ -323,7 +325,7 @@
         h('p', { class: 'now-source', text: `${media.playing ? 'Playing' : 'Paused'}${media.appName ? ` in ${media.appName}` : ''}` }),
         h('h2', { class: `now-album${name.length > 14 ? ' is-long' : ''}`, text: a ? a.title : name, title: a ? a.title : name }),
         h('p', { class: 'now-artist' }, (a && a.artist) || media.artist || '',
-          a && (a.year || Unreleased.is(a)) && h('span', { text: Unreleased.is(a) ? 'Unreleased' : String(a.year) })),
+          a && (a.year || Unreleased.is(a) || Created.unreleased(a)) && h('span', { text: Unreleased.is(a) || Created.unreleased(a) ? 'Unreleased' : String(a.year) })),
         h('div', { class: 'now-rating' },
           a ? [stars, word] : [
             media.album && h('button', { class: 'button', 'data-fk': 'add', disabled: Boolean(adding), onclick: addPlaying }, adding === 'playing' ? 'Finding the album' : 'Add and rate this album'),

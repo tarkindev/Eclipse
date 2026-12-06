@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { MediaService } = require('./media');
 const { loadConfig, configPath } = require('./config');
-const { Store, isUnreleased } = require('./store');
+const { Store, isUnreleased, isCustom, isUnreleasedAlbum } = require('./store');
 const mb = require('./musicbrainz');
 const { getTopAlbums } = require('./lastfm');
 const { parseFile } = require('./importers');
@@ -100,7 +100,8 @@ function createWindow() {
 }
 
 // Development check: ECLIPSE_CAPTURE=<folder> saves a screenshot of each view,
-// then quits. With ECLIPSE_CAPTURE_WRAPPED set it photographs Wrapped instead.
+// then quits. With ECLIPSE_CAPTURE_WRAPPED set it photographs Wrapped instead,
+// and with ECLIPSE_CAPTURE_CREATED it creates an album and photographs that.
 // Used to verify the UI; never active in normal use.
 function maybeCapture() {
   const dir = process.env.ECLIPSE_CAPTURE;
@@ -181,9 +182,52 @@ function maybeCapture() {
     await wait(400);
     await shot('wrapped-import');
   };
+  // Albums you create: make a compilation, show it in the Library and its panel,
+  // edit it, and look for its release. Point ECLIPSE_DATA_DIR at a test folder first.
+  const createdShots = async () => {
+    const say = (what, value) => console.log(`[eclipse] ${what}: ${JSON.stringify(value)}`);
+    const made = await js(`eclipse.created.create({ title: 'Capture Mix', artist: 'Various Artists', year: '2024', type: 'Album · Compilation · Unreleased',
+      tracks: [{ title: 'Stronger', ms: 311000, artist: 'Kanye West' }, { title: 'Pyramids', ms: 593000, artist: 'Frank Ocean' }, { title: 'Untitled Demo', ms: 0, artist: '' }] })`);
+    say('created', made);
+    const songs = await js(`eclipse.created.songs('stronger kanye west')`);
+    say('song search', songs.ok ? songs.results.slice(0, 2) : songs);
+    const found = await js(`eclipse.albums.search('graduation kanye west', 'album')`);
+    const copied = found.ok && found.results[0] ? await js(`eclipse.created.album({ mbid: ${JSON.stringify(found.results[0].mbid)} })`) : found;
+    say('an album to start from', copied.ok ? { title: found.results[0].title, songs: copied.tracks.length, first: copied.tracks[0] } : copied);
+    await js(`document.querySelector('.nav [data-view="library"]').click()`);
+    await wait(1500);
+    await shot('created-library');
+    await js(`Drawer.open(${JSON.stringify(made.id)})`);
+    await wait(1500);
+    await shot('created-drawer');
+    await js(`document.querySelector('#drawer').scrollTop = 600`);
+    await wait(400);
+    await shot('created-drawer-tracks');
+    say('its songs', await js(`eclipse.created.album({ id: ${JSON.stringify(made.id)} })`));
+    // A covered window stops its animations: finish them, so a sheet isn't photographed mid-fade.
+    const settle = () => js(`document.getAnimations().forEach((a) => { try { a.finish(); } catch { /* one that never ends */ } }); ({ open: document.querySelector('.create-sheet').open, seen: document.visibilityState })`);
+    await js(`Created.open({ edit: ${JSON.stringify(made.id)} })`);
+    await wait(1500);
+    say('edit sheet', await settle());
+    await shot('created-edit');
+    await js(`document.querySelector('.create-sheet').close()`);
+    say('updated', await js(`eclipse.created.update(${JSON.stringify(made.id)}, { title: 'Capture Mix', artist: 'Various Artists', year: '2025', type: 'Album · Compilation · Unreleased',
+      tracks: [{ title: 'Stronger', ms: 311000, artist: 'Kanye West' }, { title: 'Pyramids (Demo)', ms: 593000, artist: 'Frank Ocean', from: 'Pyramids' }] })`));
+    await wait(800);
+    say('now', await js(`(() => { const a = App.byId.get(${JSON.stringify(made.id)}); return a && { type: a.type, year: a.year, custom: a.custom, genres: a.genres.length, tracks: a.tracks.map((t) => [t.title, t.artist || '']) }; })()`));
+    say('its release', await js(`eclipse.albums.findRelease(${JSON.stringify(made.id)})`));
+    say('unmarked', await js(`eclipse.albums.release(${JSON.stringify(made.id)}, null)`));
+    await wait(800);
+    say('type', await js(`App.byId.get(${JSON.stringify(made.id)}).type`));
+    await js(`Drawer.close(); Created.open()`);
+    await wait(1500);
+    await settle();
+    await shot('created-new');
+  };
   win.webContents.once('did-finish-load', async () => {
     await wait(Number(process.env.ECLIPSE_CAPTURE_DELAY) || 3000);
     if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
+    if (process.env.ECLIPSE_CAPTURE_CREATED) { await createdShots().catch((err) => console.log('[eclipse] created capture failed:', err.message)); app.quit(); return; }
     for (const view of ['home', 'library', 'map', 'taste', 'import']) {
       await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="${view}"]').click()`);
       await wait(1500);
@@ -312,18 +356,33 @@ function playingSingle(s) {
   return s && s.status === 'active' && s.title ? store.claimUnreleased({ track: s.title, artist: s.artist, album: s.album }) : null;
 }
 
-let sentSingle = null;
+// A playing track that is on an album you created: { album, track }. A video's
+// title is read the way an unreleased single's is, since it rarely is just the song's.
+function playingCreated(s) {
+  if (!s || s.status !== 'active' || !s.title) return null;
+  const hit = store.claimCreated({ track: s.title, artist: s.artist, album: s.album });
+  if (hit || s.album) return hit;
+  const guess = links.guessSong(String(s.title).slice(0, 500), String(s.artist || '').slice(0, 300), false);
+  return guess && guess.song ? store.claimCreated({ track: guess.song, artist: guess.artist || s.artist, album: '' }) : null;
+}
+
+// The window gets the id of the library entry a playing track belongs to when
+// only the main process can tell: `singleId`, or `albumId` for an album you created.
+let sentClaim = '';
 function mediaForWindow(s) {
   const single = playingSingle(s);
-  sentSingle = single ? single.id : null;
-  return single ? { ...s, singleId: single.id } : s;
+  const created = single ? null : playingCreated(s);
+  sentClaim = single ? `s:${single.id}` : created ? `a:${created.album.id}` : '';
+  return single ? { ...s, singleId: single.id } : created ? { ...s, albumId: created.album.id } : s;
 }
+const claimOf = (s) => { const single = playingSingle(s); if (single) return `s:${single.id}`; const c = playingCreated(s); return c ? `a:${c.album.id}` : ''; };
 
 function updatePresence() {
   const p = prefs.get('discord');
   if (!p.enabled) return;
   const m = media.state;
-  const album = playingSingle(m) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
+  const created = playingCreated(m);
+  const album = playingSingle(m) || (created && created.album) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
   presence.setActivity(buildActivity({ media: m, album, view: presenceView, prefs: p, since: presenceSince, rated }));
@@ -489,9 +548,11 @@ async function runEnrichment() {
       if (!target) break;
       sendEnrich();
       // An unreleased single isn't on MusicBrainz, but its artist usually is.
-      if (target.kind === 'album' && isUnreleased(target.album)) {
+      if (target.kind === 'album' && (isUnreleased(target.album) || isCustom(target.album))) {
         try {
-          store.applyArtistGenres(target.id, await mb.artistGenres(target.album.artist));
+          // An album you created is never matched to a release: it would be taken for the album it's an edition of.
+          const various = /^various(\s+artists)?$/i.test(target.album.artist.trim());
+          store.applyArtistGenres(target.id, various ? [] : await mb.artistGenres(target.album.artist));
         } catch (err) {
           console.error(`[eclipse] genre tagging paused: ${err.message}`);
           enrichRetry = setTimeout(runEnrichment, 60_000);
@@ -738,8 +799,7 @@ function registerIpc() {
   store.on('change', () => {
     send('library:changed', store.snapshot());
     // A song added (or removed) while it plays changes what the player's state means.
-    const single = playingSingle(media.state);
-    if ((single ? single.id : null) !== sentSingle) { send('media:state', mediaForWindow(media.state)); plays.observe(media.state); }
+    if (claimOf(media.state) !== sentClaim) { send('media:state', mediaForWindow(media.state)); plays.observe(media.state); }
     updatePresence();
     if (!enrichRunning && store.pendingCount()) runEnrichment();
     if (!coverRunning && !coverRetry && store.coverPendingCount(coverProvider())) runCovers();
@@ -773,6 +833,15 @@ function registerIpc() {
   // An unreleased single that came out: its single and the album it's on, as MusicBrainz lists them now.
   handle('albums:find-release', async (id) => {
     const a = store.data.albums[String(id)];
+    if (isUnreleasedAlbum(a)) {
+      try {
+        const n = a.tracks.length;
+        const kind = /^ep\b/i.test(a.type) ? 'ep' : n && n <= 3 ? 'single' : 'album';
+        return { ok: true, single: null, album: await mb.findAlbum(a.artist, a.title, true, kind) };
+      } catch (err) {
+        return { ok: false, error: err.name === 'TimeoutError' ? 'MusicBrainz didn’t respond in time.' : `Couldn’t search MusicBrainz (${err.message}).` };
+      }
+    }
     if (!a || !isUnreleased(a)) return { ok: false, error: 'That isn’t an unreleased single.' };
     try {
       const found = await mb.findSong(a.artist, a.title);
@@ -785,7 +854,7 @@ function registerIpc() {
   handle('albums:release', (id, found) => {
     const now = store.release(String(id), found && typeof found === 'object' ? found : null);
     sweepCovers();
-    return now ? { ok: true, id: now } : { ok: false, error: 'That isn’t an unreleased single.' };
+    return now ? { ok: true, id: now } : { ok: false, error: 'That isn’t marked unreleased.' };
   });
   // Music files: choose them (or a folder) in a dialog, or hand over dropped paths.
   handle('files:choose', async (kind) => {
@@ -834,6 +903,95 @@ function registerIpc() {
     if (fileBatch && fileBatch.id === String(batchId)) { fileBatch.cancelled = true; fileBatch = null; }
     return { ok: true };
   });
+  // Albums you create yourself. `cover` is { dataUrl } (an image from this
+  // computer), { url } (an https link) or { from } (a library album whose cover to start with).
+  const setCreatedCover = async (id, cover) => {
+    const c = cover && typeof cover === 'object' ? cover : {};
+    if (typeof c.dataUrl === 'string' && c.dataUrl) { store.setCustomCover(id, covers.saveLocal(coversDir, c.dataUrl)); return; }
+    const from = c.from ? store.data.albums[String(c.from)] : null;
+    const url = typeof c.url === 'string' && c.url ? c.url : from ? from.image : '';
+    if (!url) return;
+    // A cover saved on this computer is shared as it is; a link is the album's starting cover.
+    if (covers.isLocal(url)) { if (from) store.setCustomCover(id, url); return; }
+    if (from) { store.setStartCover(id, url); return; }
+    const res = await share.fetchImage(url);
+    if (res.ok) store.setCustomCover(id, new URL(String(url)).toString());
+  };
+  const createdTracks = (list) => (Array.isArray(list) ? list : []).slice(0, 400).map((t) => ({
+    title: fileText(t && t.title), ms: Number(t && t.ms) || 0, artist: fileText(t && t.artist), from: fileText(t && t.from),
+  }));
+  handle('created:create', async (raw) => {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const blended = store.blendGenres(r.sources);
+    const res = store.createAlbum({ title: r.title, artist: r.artist, year: r.year, type: r.type, tracks: createdTracks(r.tracks), genres: blended.length ? blended : r.genres });
+    if (res.error) return { ok: false, error: res.error };
+    if (!res.existing) { try { await setCreatedCover(res.id, r.cover); } catch { /* it goes without a cover */ } }
+    return { ok: true, ...res };
+  });
+  handle('created:update', async (id, raw) => {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const res = store.updateAlbum(String(id), { title: r.title, artist: r.artist, year: r.year, type: r.type, tracks: Array.isArray(r.tracks) ? createdTracks(r.tracks) : null });
+    if (res.error) return { ok: false, error: res.error };
+    if (r.cover) { try { await setCreatedCover(res.id, r.cover); sweepCovers(); } catch (err) { return { ok: true, id: res.id, note: `The cover couldn’t be saved (${err.message}).` }; } }
+    return { ok: true, id: res.id };
+  });
+  // Released songs by name, to put on an album you're creating.
+  handle('created:songs', async (query) => {
+    try {
+      return { ok: true, results: await mb.searchSongs(String(query || '').slice(0, 200)) };
+    } catch (err) {
+      return { ok: false, error: err.name === 'TimeoutError' ? 'MusicBrainz didn’t respond in time.' : `Couldn’t search MusicBrainz (${err.message}).` };
+    }
+  });
+  // An album's details and track list, to start from: one in the library ({ id }) or on MusicBrainz ({ mbid }).
+  handle('created:album', async (ref) => {
+    const r = ref && typeof ref === 'object' ? ref : {};
+    const mine = r.id ? store.data.albums[String(r.id)] : null;
+    const mbid = mine ? mine.mbid : /^[0-9a-f-]{36}$/i.test(r.mbid || '') ? String(r.mbid) : '';
+    if (!mine && !mbid) return { ok: false, error: 'That album can’t be read.' };
+    let tracks = mine && mine.tracks.length ? mine.tracks : null;
+    if (!tracks && mbid) {
+      try {
+        const list = await mb.trackList(mbid, true);
+        tracks = list ? list.tracks : [];
+        if (mine && mine.trackState === 'pending' && store.data.albums[mine.id]) store.setTracks(mine.id, tracks.length ? tracks : null);
+      } catch (err) {
+        return { ok: false, error: err.name === 'TimeoutError' ? 'MusicBrainz didn’t respond in time.' : `Couldn’t fetch its track list (${err.message}).` };
+      }
+    }
+    return { ok: true, id: mine ? mine.id : '', tracks: (tracks || []).map((t) => ({ title: t.title, ms: t.ms || 0, artist: t.artist || '' })) };
+  });
+  // Music files as tracks: their tags in album order, and the first cover among them.
+  const filesAsTracks = async (paths) => {
+    const chosen = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p).slice(0, 2000);
+    const { files: found, other } = await musicFiles.collect(chosen);
+    if (!found.length) return { ok: false, error: other ? 'Those aren’t music files. Eclipse reads MP3, FLAC, M4A, Ogg, Opus, WAV, AIFF and WMA.' : 'There are no music files there.' };
+    const list = found.slice(0, 400);
+    const tracks = new Array(list.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      while (next < list.length) { const i = next++; tracks[i] = await musicFiles.describe(list[i]); }
+    }));
+    // In album order when the files say so; otherwise as they were found (by name).
+    const numbered = tracks.every((t) => t.track > 0);
+    const sorted = numbered ? [...tracks].sort((a, b) => (a.disc || 1) - (b.disc || 1) || a.track - b.track) : tracks;
+    const most = (key) => { const n = new Map(); for (const t of sorted) if (t[key]) n.set(t[key], (n.get(t[key]) || 0) + 1); return ([...n].sort((a, b) => b[1] - a[1])[0] || [''])[0]; };
+    const withArt = sorted.find((t) => t.hasArt);
+    return {
+      ok: true, capped: found.length > list.length,
+      album: most('album'), artist: most('albumArtist') || most('artist'), year: most('year') || null,
+      art: withArt ? await fileArt(withArt.file, FILE_COVER_SIDE, 90) : '',
+      tracks: sorted.map((t) => ({ title: t.title, artist: t.artist || '', ms: t.ms || 0 })),
+    };
+  };
+  handle('created:files', async (kind) => {
+    const pick = await dialog.showOpenDialog(win, kind === 'folder'
+      ? { title: 'Add a folder’s songs', properties: ['openDirectory'] }
+      : { title: 'Add songs from music files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Music files', extensions: musicFiles.EXTENSIONS }, { name: 'All files', extensions: ['*'] }] });
+    if (pick.canceled || !pick.filePaths.length) return { ok: false, cancelled: true };
+    return filesAsTracks(pick.filePaths);
+  });
+  handle('created:files-open', (paths) => filesAsTracks(paths));
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
   handle('albums:genres', (id, names) => ({ ok: store.setGenres(String(id), Array.isArray(names) ? names : []) }));
@@ -859,6 +1017,8 @@ function registerIpc() {
     const artist = String((track && track.artist) || '').trim();
     const title = String((track && track.album) || '').trim();
     if (!artist || !title) return { ok: false, error: 'The current track has no album name.' };
+    const created = store.claimCreated({ track: String((track && track.track) || title), artist, album: title });
+    if (created) return { ok: true, id: created.album.id };
     const existing = store.find({ artist, title });
     if (existing) return { ok: true, id: existing.id };
     const found = await mb.findAlbum(artist, title, true);
@@ -879,9 +1039,14 @@ function registerIpc() {
         const e = lib[hit.lib.id] || (lib[hit.lib.id] = [0, 0]);
         e[0]++; e[1] = p.t;
       } else {
+        // (Below: a song that's also on an album you created counts for that album too.)
         const e = outside.get(hit.key) || { artist: hit.artist, title: hit.title, plays: 0, last: 0 };
         e.plays++; e.last = p.t;
         outside.set(hit.key, e);
+      }
+      for (const a of resolver.also(p, hit)) {
+        const e = lib[a.id] || (lib[a.id] = [0, 0]);
+        e[0]++; e[1] = p.t;
       }
       last = { track: p.track, artist: p.artist, album: p.album, t: p.t, id: hit.lib ? hit.lib.id : null };
     }
@@ -895,7 +1060,7 @@ function registerIpc() {
     const a = store.data.albums[String(id)];
     if (!a) return { ok: false };
     fetchTracksNow(a);
-    return { ok: true, ...albumPlays(a, plays.all()) };
+    return { ok: true, ...albumPlays(a, plays.all(), Object.values(store.data.albums)) };
   });
 
   handle('covers:search', async (provider, album, query) => {
@@ -1206,7 +1371,10 @@ app.whenReady().then(async () => {
   plays.setEnabled(prefs.get('listening').log);
   plays.claim = (state) => {
     const a = playingSingle(state);
-    return a ? { track: a.title, artist: a.artist, album: a.title } : null;
+    if (a) return { track: a.title, artist: a.artist, album: a.title };
+    // A song of an album you created, playing somewhere that names no album: logged as that album's track.
+    const c = state && !state.album ? playingCreated(state) : null;
+    return c && c.track ? { track: c.track.title, artist: c.track.artist || c.album.artist, album: c.album.title } : null;
   };
   spotifySync = new SpotifySync({
     dir: app.getPath('userData'), prefs, plays, clientId: spotifyClientId, safeStorage,

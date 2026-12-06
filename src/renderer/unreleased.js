@@ -12,8 +12,8 @@
 const Unreleased = (() => {
   const MAX_SIDE = 1200;
 
-  /** Whether a library entry is an unreleased single. */
-  const is = (a) => /\bunreleased\b/i.test((a && a.type) || '');
+  /** Whether a library entry is an unreleased single. (An unreleased album you created is Created's.) */
+  const is = (a) => Boolean(a) && !a.custom && /^single\b.*\bunreleased\b/i.test(a.type || '');
 
   const sheet = h('dialog', { class: 'song-sheet', 'aria-labelledby': 'song-sheet-title' });
   document.body.append(sheet);

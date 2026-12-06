@@ -10,6 +10,7 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
 - **Unreleased singles.** Rate songs that never came out officially (leaks, loosies, demos) from what's playing or from a SoundCloud or YouTube link. Each is a single of its own, marked Unreleased, until it comes out.
+- **Albums you create.** Make an album MusicBrainz doesn't have the way you do: an unreleased album, a deluxe edition, a compilation, a mixtape. You choose its title, cover and songs, and rate it like any other.
 - **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
 
@@ -102,6 +103,28 @@ An unreleased single is a library entry like any single, marked **Unreleased** o
 - **Cover.** It keeps the picture it came with (the link's, or the player's). The automatic cover finder leaves it alone; change it in the cover picker as usual.
 - **Plays.** The play log normally skips tracks with no album name. An unreleased single in your library is the exception: Eclipse remembers what the player called it and logs its plays under the name you gave it. Plays count from when you add it.
 - **It's out now.** When the song is released, click **It's out now** in its panel. Eclipse looks for the release on MusicBrainz. **Use this release** turns the entry into the official single: your rating, review and score stay, and its year, cover, genres and track list come in. If the song came out on an album instead, you can add the album; the single's rating shows as that track's score until you score the track yourself. **Just unmark it** only drops the mark. Adding the official single from search does the same as **Use this release**.
+
+## Albums you create
+
+**Create album** in the Library makes an album of your own, for music the catalogs don't list the way you have it: an album that hasn't come out, a deluxe edition, a compilation, an EP, a mixtape, a live album, demos, remixes, a soundtrack, or a kind you name yourself. You give it a title, an artist, optionally a year and a cover (choose, drop or paste a picture), and its track list. Tick **Not out yet** for an unreleased album.
+
+Tracks can be typed in (Enter adds the next one, drag or Alt+↑/↓ reorders), and the right side of the sheet adds them from four places:
+
+- **Library.** Songs you already have: your singles, unreleased singles and the tracks of your albums.
+- **Album.** A whole album, from your library or MusicBrainz, to add to, cut and reorder. **New edition** in a library album's panel starts here with that album's songs, cover and year, as a deluxe.
+- **Songs.** Any released song on MusicBrainz, with its length. Add the artist's name to narrow the search.
+- **Files.** Music files or a folder from your computer (dropping them on the sheet works too). Their tags become tracks, in album order; the files themselves stay where they are.
+
+Until you name the artist, the album is by whoever its songs are by, and **Various Artists** once they are by several acts. **Songs by different artists** gives each track its own artist, for a compilation.
+
+A created album sits in the Library with the others, with a mark on its cover saying what it is (Unreleased, Deluxe, Compilation…); the **Created** filter lists only these. It has its own stars, review, song scores and a place in your taste profile, the map and Wrapped. **Edit album** in its panel reopens the sheet. A few things work differently:
+
+- **Nothing is looked up for it.** Eclipse never matches it to a release, so a deluxe you made stays apart from the original album. Its genres come from the library albums its songs came from, or else from its artist on MusicBrainz, and its cover is the one you gave it (an album you built on lends its own).
+- **Shared songs count for both.** When a created album shares a song with another album in your library, a play of that song counts for both albums, in their panels, on Home and in Wrapped; totals count it once. A score you give the song on one shows on the other until you score it there yourself. A song only one of them lists counts for that one alone.
+- **Plays.** A track that names your album's title is logged like any other. A track that names no album (a video, a file without tags) is logged under your album when its song and artist are on it.
+- **It's out now.** An album marked unreleased has **It's out now** in its panel. Eclipse looks for the release on MusicBrainz: **Use this release** turns the entry into the official album, keeping your rating, review and song scores and taking the release's track list, year and genres in place of yours. **Just unmark it** only drops the mark and keeps the album as you made it.
+
+Created albums are part of your shared profile file, track lists included, and come back as created albums when a profile is imported into your own library.
 
 ## Music files
 
@@ -320,6 +343,7 @@ src/                   the app code; ships as code updates
     share.js           share cards (canvas renderer) and the share sheet
     covers.js          the cover picker
     unreleased.js      the sheet that adds an unreleased single, from what's playing or a link
+    create.js          the sheet that creates and edits an album of your own, and where its songs come from
     files.js           the sheet that adds music files, and dropping them on the window
     home.js            Home: what's playing as a record with a song on every orbit, recently rated, what's left to rate
     library.js, map.js, taste.js, import.js   one file per view
@@ -345,6 +369,7 @@ Two environment variables help check the UI without clicking through it:
 - `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
 - `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
 - `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
+- `ECLIPSE_CAPTURE_CREATED`, set together with `ECLIPSE_CAPTURE`, creates a compilation, photographs it in the Library, its panel and the creation sheet, edits it and looks for its release, printing what each step returned. Use it with a test data folder.
 
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start

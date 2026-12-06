@@ -286,5 +286,5 @@ const Covers = (() => {
     if (!typing) render();
   }
 
-  return { open, useFile, fromTransfer, refresh, close: () => sheet.open && sheet.close() };
+  return { open, useFile, prepare, fromTransfer, refresh, close: () => sheet.open && sheet.close() };
 })();

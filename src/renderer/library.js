@@ -1,13 +1,13 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Wrapped, Unreleased, MusicFiles, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, Unreleased, Created, MusicFiles, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
 
 // Library: your albums, plus search (MusicBrainz) to add albums, EPs and
 // singles. The search box is the one in the title bar: typing in it from any
 // screen brings you here. Paste a link to an album, single or song from Apple Music, Spotify,
 // Deezer, Bandcamp or MusicBrainz to add it from there instead, or a SoundCloud or YouTube
 // link to a song, which can also go in as an unreleased single. Add files brings in music
-// files from this computer (files.js).
+// files from this computer (files.js), and Create album makes one of your own (create.js).
 (() => {
   const view = $('view-library');
   const PAGE = 120;
@@ -113,9 +113,12 @@
 
   function renderToolbar() {
     toolbar.replaceChildren(
-      segmented([['all', 'All'], ['rated', 'Rated'], ['unrated', 'Unrated']], filter, (k) => { filter = k; shown = PAGE; renderToolbar(); renderBody(); }, 'Filter'),
+      // "Created" lists the albums you made yourself, once there is one.
+      segmented([['all', 'All'], ['rated', 'Rated'], ['unrated', 'Unrated'], ...(filter === 'created' || App.albums.some(Created.is) ? [['created', 'Created']] : [])],
+        filter, (k) => { filter = k; shown = PAGE; renderToolbar(); renderBody(); }, 'Filter'),
       sortSelect,
-      h('button', { class: 'button', title: 'Add music files from this computer', onclick: () => MusicFiles.open() }, 'Add files'));
+      h('button', { class: 'button', title: 'Add music files from this computer', onclick: () => MusicFiles.open() }, 'Add files'),
+      h('button', { class: 'button', title: 'Make an album of your own: an unreleased album, a deluxe, a compilation', onclick: () => Created.open() }, 'Create album'));
   }
 
   function matches(a, q) {
@@ -139,7 +142,7 @@
   const cardCache = new Map();
   function card(a) {
     const tag = Wrapped.tagsFor(a.id)[0];
-    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}|${a.type}|${tag ? `${tag.year}${tag.short}` : ''}`;
+    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}|${a.type}|${a.custom ? 1 : 0}|${tag ? `${tag.year}${tag.short}` : ''}`;
     const hit = cardCache.get(a.id);
     if (hit && hit.key === key) return hit.node;
     const node = buildCard(a);
@@ -152,6 +155,8 @@
     const pill = Wrapped.cardPill(a.id); // what a Wrapped you've opened said about this album
     if (pill) art.querySelector('.cover').append(pill);
     if (Unreleased.is(a)) art.querySelector('.cover').append(h('span', { class: 'unreleased-pill', text: 'Unreleased' }));
+    // An album you created says so, and what it is: Unreleased, Deluxe, Compilation…
+    if (Created.is(a)) art.querySelector('.cover').append(h('span', { class: 'unreleased-pill', title: 'An album you created', text: Created.mark(a) }));
     return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
       art,
       h('span', { class: 'card-title', text: a.title }),
@@ -191,6 +196,7 @@
       h('div', { class: 'empty-actions' },
         h('button', { class: 'button button-primary', onclick: () => input.focus() }, 'Search albums'),
         h('button', { class: 'button', onclick: () => MusicFiles.open() }, 'Add files'),
+        h('button', { class: 'button', onclick: () => Created.open() }, 'Create an album'),
         h('button', { class: 'button', onclick: () => App.show('import') }, 'Import ratings')));
   }
 
@@ -207,6 +213,7 @@
     let list = App.albums;
     if (filter === 'rated') list = list.filter((a) => a.rating);
     if (filter === 'unrated') list = list.filter((a) => !a.rating);
+    if (filter === 'created') list = list.filter(Created.is);
     if (query) list = list.filter((a) => matches(a, query));
     list = sorted(list);
 
@@ -223,7 +230,7 @@
     } else if (query) {
       parts.push(h('p', { class: 'muted', text: 'No matches in your library.' }));
     } else {
-      parts.push(h('p', { class: 'muted', text: filter === 'unrated' ? 'Everything is rated.' : 'Nothing rated yet.' }));
+      parts.push(h('p', { class: 'muted', text: filter === 'unrated' ? 'Everything is rated.' : filter === 'created' ? 'You haven’t created an album yet. Create album makes one: an unreleased album, a deluxe edition, a compilation.' : 'Nothing rated yet.' }));
     }
 
     if (query.length >= 2) {
