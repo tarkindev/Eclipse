@@ -157,7 +157,8 @@
     if (Unreleased.is(a)) art.querySelector('.cover').append(h('span', { class: 'unreleased-pill', text: 'Unreleased' }));
     // An album you created says so, and what it is: Unreleased, Deluxe, Compilation…
     if (Created.is(a)) art.querySelector('.cover').append(h('span', { class: 'unreleased-pill', title: 'An album you created', text: Created.mark(a) }));
-    return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
+    // A card can be picked up and dropped on the player (drag.js).
+    return h('button', { class: 'album-card', 'data-id': a.id, 'data-rec': a.id, title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
       art,
       h('span', { class: 'card-title', text: a.title }),
       h('span', { class: 'card-artist', text: a.artist }),

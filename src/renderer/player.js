@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Unreleased, h, $, toast, starRow */
+/* global eclipse, App, Drawer, Unreleased, Playback, h, $, toast, starRow */
 
 // On Home the record and its orbits show what's playing, so this strip is
 // hidden there; everywhere else it is the way back to it.
@@ -31,20 +31,28 @@
     if (src) { if (img.getAttribute('src') !== src) img.src = src; img.classList.add('is-visible'); } else { img.classList.remove('is-visible'); img.removeAttribute('src'); }
   }
 
+  /** How many records are waiting in Up next; clicking goes to Home, where the list is. */
+  function upNext() {
+    const n = Playback.queue.length;
+    return n ? h('button', { class: 'player-next', title: 'Show Up next on Home', onclick: () => App.show('home') }, `Up next, ${n}`) : null;
+  }
+
   function renderRate() {
-    if (current.status !== 'active') { rateSlot.replaceChildren(); return; }
+    const next = upNext();
+    if (current.status !== 'active') { rateSlot.replaceChildren(...(next ? [next] : [])); return; }
     const mine = playing();
+    const put = (btn) => rateSlot.replaceChildren(...(next ? [next, btn] : [btn]));
     if (mine) {
-      rateSlot.replaceChildren(h('button', { class: 'player-rate-btn', onclick: () => Drawer.open(mine.id), title: `${mine.title}: open` },
+      put(h('button', { class: 'player-rate-btn', onclick: () => Drawer.open(mine.id), title: `${mine.title}: open` },
         mine.rating ? starRow(mine.rating, 'stars-sm') : Unreleased.is(mine) ? 'Rate single' : 'Rate album'));
       return;
     }
     // No album came with it: a song that never came out can still be rated, as an unreleased single.
     if (!current.album) {
-      rateSlot.replaceChildren(h('button', { class: 'player-rate-btn', title: 'Add it as an unreleased single', onclick: () => Unreleased.fromPlaying(current, art) }, 'Rate this song'));
+      put(h('button', { class: 'player-rate-btn', title: 'Add it as an unreleased single', onclick: () => Unreleased.fromPlaying(current, art) }, 'Rate this song'));
       return;
     }
-    rateSlot.replaceChildren(h('button', {
+    put(h('button', {
       class: 'player-rate-btn', disabled: busy,
       onclick: async () => {
         busy = true; renderRate();
@@ -59,13 +67,16 @@
 
   function render(s) {
     current = s;
-    const active = s.status === 'active';
+    const active = s.status === 'active' && !Playback.waiting(s);
     player.dataset.state = active ? 'active' : 'empty';
     player.dataset.playing = String(Boolean(active && s.playing));
-    $('player-title').textContent = active ? (s.title || 'Unknown title') : 'Nothing playing';
+    // A record Eclipse just opened in another app, which hasn't started there yet.
+    const wait = !active && Playback.handoff && !Playback.handoff.seen ? Playback.handoff : null;
+    $('player-title').textContent = active ? (s.title || 'Unknown title') : wait ? `Over to ${wait.provider}` : 'Nothing playing';
     $('player-sub').textContent = active
       ? [s.artist, s.album].filter(Boolean).join(', ')
-      : 'Music from Spotify, a browser or Media Player shows up here.';
+      : wait ? `${wait.title} is open there. Press play if it hasn’t started.`
+        : 'Drag a record here to play it, or play something in another app.';
     buttons.playPause.disabled = !active || !s.canPlayPause;
     buttons.playPause.setAttribute('aria-label', active && s.playing ? 'Pause' : 'Play');
     buttons.next.disabled = !active || !s.canNext;
@@ -102,4 +113,5 @@
   });
   // The library can arrive after the first song does, and ratings change under it.
   document.addEventListener('eclipse:library', () => { renderRate(); renderArt(); });
+  document.addEventListener('eclipse:queue', () => render(current));
 })();

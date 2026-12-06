@@ -11,6 +11,7 @@
   let lastfmUser = '';
   let discord = null;   // { prefs, status, ready } from the main process
   let coverPrefs = null; // { provider, providers } from the main process
+  let playerPrefs = null; // { provider, providers, volume } from the main process
   let coversLeft = 0;
   let listening = null; // { enabled, log, imported } from the main process
   let historyBusy = false;
@@ -184,6 +185,44 @@
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Album covers' }),
         coversLeft > 0 && h('span', { class: 'muted', text: `Updating ${coversLeft.toLocaleString()} cover${coversLeft === 1 ? '' : 's'}…` })),
       h('p', { class: 'muted', text: 'Where Eclipse gets covers for your albums. When this source has none, the others are tried. Covers you picked yourself never change. To change one album’s cover, open it and click Change cover.' }),
+      group);
+  }
+
+  // Where music that's out plays when you drop a record on the player.
+  const PLAYER_NOTES = {
+    spotify: 'Opens the album or song in the Spotify app. With Spotify sync connected, Eclipse finds the exact one.',
+    apple: 'Opens the album or song in Apple Music.',
+    deezer: 'Opens the album or song on Deezer.',
+    youtube: 'Opens the album when MusicBrainz links it, otherwise a search.',
+  };
+  function playerCard() {
+    if (!playerPrefs) return null;
+    const entries = Object.entries(playerPrefs.providers);
+    const pick = async (key) => {
+      if (key === playerPrefs.provider) return;
+      const res = await eclipse.playback.setPrefs({ provider: key });
+      if (res && res.ok) { playerPrefs = res; Playback.provider = res.providers[res.provider]; }
+      update(true);
+      Drawer.refresh(true);
+      const btn = view.querySelector(`.player-choice[data-key="${key}"]`);
+      if (btn) btn.focus();
+    };
+    const group = h('div', { class: 'share-choices covers-choices', role: 'radiogroup', 'aria-label': 'Play released music in' },
+      entries.map(([key, label]) => h('button', {
+        class: 'share-choice player-choice', role: 'radio', 'data-key': key,
+        'aria-checked': key === playerPrefs.provider ? 'true' : 'false', tabindex: key === playerPrefs.provider ? '0' : '-1',
+        onclick: () => pick(key),
+      }, h('span', { class: 'share-choice-name', text: label }), h('span', { class: 'share-choice-note', text: PLAYER_NOTES[key] || '' }))));
+    group.addEventListener('keydown', (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const i = entries.findIndex(([key]) => key === playerPrefs.provider);
+      pick(entries[(i + step + entries.length) % entries.length][0]);
+    });
+    return h('section', { class: 'card', 'aria-label': 'Playing music' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Playing music' })),
+      h('p', { class: 'muted', text: 'Drag a record onto the player to play it. Music that’s out plays in the service you choose here, and Eclipse follows along. Songs you have files for play in Eclipse itself, and so does an unreleased single added from SoundCloud or YouTube.' }),
       group);
   }
 
@@ -431,6 +470,8 @@
             },
           }, 'Export profile…'))),
 
+      playerCard(),
+
       listeningCard(),
 
       coversCard(),
@@ -465,7 +506,7 @@
     update: () => update(false),
     async activate() {
       let status;
-      [App.settings, discord, coverPrefs, status, listening] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get()]);
+      [App.settings, discord, coverPrefs, status, listening, playerPrefs] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get(), eclipse.playback.prefs()]);
       coversLeft = (status && status.covers) || 0;
       update(true);
       if (revealListening) {

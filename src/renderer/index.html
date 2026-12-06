@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: eclipse-cover:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: eclipse-cover:; font-src 'self'; connect-src 'none'; media-src eclipse-audio:; frame-src https://www.youtube-nocookie.com https://w.soundcloud.com; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Eclipse</title>
   <link rel="stylesheet" href="styles.css">
@@ -55,7 +55,7 @@
       <span class="player-art" id="player-art" aria-hidden="true"><img id="player-img" alt=""><i></i></span>
       <span class="player-meta">
         <span class="player-title" id="player-title">Nothing playing</span>
-        <span class="player-sub" id="player-sub">Music from Spotify, a browser or Media Player shows up here.</span>
+        <span class="player-sub" id="player-sub">Drag a record here to play it, or play something in another app.</span>
       </span>
     </button>
     <div class="player-controls" role="group" aria-label="Playback controls">
@@ -83,6 +83,8 @@
   <script src="unreleased.js"></script>
   <script src="create.js"></script>
   <script src="files.js"></script>
+  <script src="engine.js"></script>
+  <script src="drag.js"></script>
   <script src="wrapped-haze.js"></script>
   <script src="wrapped-scenes.js"></script>
   <script src="wrapped-story.js"></script>

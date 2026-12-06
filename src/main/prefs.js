@@ -12,6 +12,7 @@ const DEFAULTS = {
   covers: { provider: 'caa' },
   listening: { log: true, remind: true, reminderHidden: 0 }, // reminderHidden: the year its banner was closed
   spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0 },
+  player: { provider: 'spotify', volume: 1 }, // where music that's out plays, and how loud Eclipse's own playback is
 };
 
 class Prefs {
