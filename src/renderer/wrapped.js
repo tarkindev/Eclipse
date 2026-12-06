@@ -39,7 +39,7 @@ const Wrapped = (() => {
   const tagsFor = (id) => status.tags[id] || [];
 
   function pill(tag, full = false) {
-    return h('span', { class: 'wrapped-pill', title: full ? null : `${tag.label} · Wrapped ${tag.year}`, text: tag.short });
+    return h('span', { class: 'wrapped-pill', title: full ? null : `${tag.label}, Wrapped ${tag.year}`, text: tag.short });
   }
 
   /** The one tag an album's Library card carries. */
@@ -392,12 +392,12 @@ const Wrapped = (() => {
     const rows = status.years.map((y) => {
       const c = y.counts;
       const what = y.state === 'ready'
-        ? [c && c.rated ? `${c.rated.toLocaleString()} albums rated` : '', c && c.plays ? `${c.plays.toLocaleString()} plays` : '', c && c.reviews ? `${c.reviews.toLocaleString()} reviews` : ''].filter(Boolean).join(' · ')
+        ? [c && c.rated ? `${c.rated.toLocaleString()} albums rated` : '', c && c.plays ? `${c.plays.toLocaleString()} plays` : '', c && c.reviews ? `${c.reviews.toLocaleString()} reviews` : ''].filter(Boolean).join(', ')
         : y.state === 'thin' ? 'Not enough from this year: Wrapped needs 3 albums rated in it, or an hour of listening history.'
           : 'Being put together…';
       return h('li', { class: 'profile-row' },
         h('div', { class: 'result-text' },
-          h('span', { class: 'result-title wrapped-year-title' }, `${y.year} Wrapped`, y.seen && tagCount(y.year) > 0 && h('span', { class: 'muted', text: ` · ${tagCount(y.year)} album${tagCount(y.year) === 1 ? '' : 's'} tagged` })),
+          h('span', { class: 'result-title wrapped-year-title' }, `${y.year} Wrapped`, y.seen && tagCount(y.year) > 0 && h('span', { class: 'muted', text: `, ${tagCount(y.year)} album${tagCount(y.year) === 1 ? '' : 's'} tagged` })),
           h('span', { class: 'result-sub', text: what })),
         y.state === 'ready' && y.inSeason && y.hidden && h('button', { class: 'button button-quiet', onclick: async () => setStatus(await eclipse.wrapped.hide(y.year, false)) }, 'Show banner'),
         y.state === 'ready' && h('button', { class: 'button', onclick: () => openStory(y.year) }, y.seen ? 'Watch again' : 'Open'));

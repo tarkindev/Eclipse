@@ -1,4 +1,8 @@
 Copyright 2018 The Fraunces Project Authors (https://github.com/undercasetype/Fraunces)
+Copyright 2020 The Jost Project Authors (https://github.com/indestructible-type/Jost)
+
+fraunces.woff2 and fraunces-italic.woff2 are Fraunces; jost.woff2 is Jost. Both are under the license below.
+eclipse-display.ttf is Eclipse's own typeface, drawn by scripts/build-font.js, and is not covered by it.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

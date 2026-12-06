@@ -42,6 +42,7 @@ function text(value, max = 128) {
 const stars = (rating) => '★'.repeat(Math.floor(rating / 2)) + (rating % 2 ? '½' : '');
 
 const VIEW_DETAILS = {
+  home: 'On the home screen',
   library: 'Browsing the library',
   map: 'Exploring the taste map',
   taste: 'Reading the taste profile',

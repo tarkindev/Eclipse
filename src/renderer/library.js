@@ -1,9 +1,10 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Wrapped, h, $, toast, starRow, cover, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
 
 // Library: your albums, plus search (MusicBrainz) to add albums, EPs and
-// singles. Paste a link to an album, single or song from Apple Music, Spotify,
+// singles. The search box is the one in the title bar: typing in it from any
+// screen brings you here. Paste a link to an album, single or song from Apple Music, Spotify,
 // Deezer, Bandcamp or MusicBrainz to add it from there instead.
 (() => {
   const view = $('view-library');
@@ -20,14 +21,7 @@
   let linkSeq = 0;
   const isLink = (s) => /^(https?:\/\/\S+|spotify:(album|track):\w+)$/i.test(s);
 
-  const input = h('input', {
-    type: 'search', class: 'search-input', placeholder: 'Search your library, find any album or single, or paste a link',
-    'aria-label': 'Search albums, or paste a link', autocomplete: 'off', spellcheck: 'false', maxlength: '2000',
-  });
-  const searchBox = h('div', { class: 'search-field' },
-    h('svg', { class: 'search-icon', viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' },
-      h('path', { fill: 'currentColor', d: 'M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.3 4.3a1 1 0 0 1-1.4 1.4l-4.3-4.3A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z' })),
-    input);
+  const input = $('find');
 
   const remoteSearch = debounce(async (q) => {
     const seq = ++searchSeq;
@@ -53,6 +47,7 @@
   input.addEventListener('input', () => {
     query = input.value.trim();
     shown = PAGE;
+    if (query && App.active !== 'library') App.show('library');
     if (isLink(query)) {
       remoteSearch.cancel(); searchSeq++;
       if (query !== link.text) resolveLink(query);
@@ -65,6 +60,8 @@
   });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && input.value) { input.value = ''; input.dispatchEvent(new Event('input')); e.stopPropagation(); }
+    else if (e.key === 'Escape') input.blur();
+    else if (e.key === 'Enter' && App.active !== 'library') App.show('library');
   });
 
   const segmented = (options, value, onPick, label) => h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label },
@@ -80,13 +77,15 @@
 
   const toolbar = h('div', { class: 'toolbar' });
   const body = h('div', { class: 'library-body' });
+  const title = h('h1', { class: 'view-title' });
   const subtitle = h('p', { class: 'view-subtitle' });
   const bannerSlot = h('div', { class: 'wrapped-slot' }); // the Wrapped banner, in December and January
   const reminderSlot = h('div', { class: 'reminder-slot' }); // the November reminder to request your history
 
   view.append(
-    h('div', { class: 'view-header' }, h('div', {}, h('h1', { class: 'view-title', text: 'Library' }), subtitle)),
-    bannerSlot, reminderSlot, searchBox, toolbar, body);
+    bannerSlot, reminderSlot,
+    h('div', { class: 'library-head' }, h('div', {}, title, subtitle), toolbar),
+    body);
   Wrapped.attachBanner(bannerSlot);
 
   // In November: request your Spotify and Apple Music history in time for
@@ -146,10 +145,10 @@
   }
 
   function buildCard(a) {
-    const art = cover(a);
+    const art = sleeve(a);
     const pill = Wrapped.cardPill(a.id); // what a Wrapped you've opened said about this album
-    if (pill) art.append(pill);
-    return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title} — ${a.artist}`, onclick: () => Drawer.open(a.id) },
+    if (pill) art.querySelector('.cover').append(pill);
+    return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
       art,
       h('span', { class: 'card-title', text: a.title }),
       h('span', { class: 'card-artist', text: a.artist }),
@@ -172,7 +171,7 @@
         cover(r, 'cover-sm'),
         h('span', { class: 'result-text' },
           h('span', { class: 'result-title', text: r.title }),
-          h('span', { class: 'result-sub', text: [r.artist, r.year, r.type].filter(Boolean).join(' · ') })),
+          h('span', { class: 'result-sub', text: [r.artist, r.year, r.type && r.type.replace(/\s*·\s*/g, ', ')].filter(Boolean).join(', ') })),
         mine
           ? h('span', { class: 'result-meta' }, mine.rating ? starRow(mine.rating, 'stars-sm') : 'In library')
           : h('span', { class: 'result-add', text: 'Add & rate' })));
@@ -182,7 +181,7 @@
     return h('div', { class: 'empty-state' },
       h('div', { class: 'empty-orbit', 'aria-hidden': 'true' }),
       h('h2', { text: 'Start your collection' }),
-      h('p', { text: 'Search for any album or single above, or paste a link to one, and give it a rating. Or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
+      h('p', { text: 'Search for any album or single in the bar at the top, or paste a link to one, and give it a rating. Or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
       h('div', { class: 'empty-actions' },
         h('button', { class: 'button button-primary', onclick: () => input.focus() }, 'Search albums'),
         h('button', { class: 'button', onclick: () => App.show('import') }, 'Import ratings')));
@@ -191,7 +190,8 @@
   function renderBody() {
     const rated = App.albums.filter((a) => a.rating).length;
     const n = App.albums.length;
-    subtitle.textContent = n ? `${n.toLocaleString()} album${n === 1 ? '' : 's'} · ${rated.toLocaleString()} rated` : '';
+    title.textContent = n ? `${n.toLocaleString()} album${n === 1 ? '' : 's'}` : 'Library';
+    subtitle.textContent = !n ? '' : rated === n ? 'All of them rated' : `${rated.toLocaleString()} rated, ${(n - rated).toLocaleString()} still to rate`;
     toolbar.hidden = !App.albums.length;
 
     if (!App.albums.length && !query) { body.replaceChildren(emptyState()); return; }
@@ -216,7 +216,7 @@
     } else if (query) {
       parts.push(h('p', { class: 'muted', text: 'No matches in your library.' }));
     } else {
-      parts.push(h('p', { class: 'muted', text: filter === 'unrated' ? 'Everything is rated. Nice.' : 'Nothing rated yet.' }));
+      parts.push(h('p', { class: 'muted', text: filter === 'unrated' ? 'Everything is rated.' : 'Nothing rated yet.' }));
     }
 
     if (query.length >= 2) {
@@ -263,5 +263,7 @@
   App.register('library', {
     update() { renderToolbar(); renderBody(); },
     activate() { if (!App.albums.length) input.focus(); },
+    /** Open the Library on one of its filters (Home's links use this). */
+    showFilter(key) { filter = key; shown = PAGE; if (input.value) { input.value = ''; input.dispatchEvent(new Event('input')); } App.show('library'); },
   });
 })();

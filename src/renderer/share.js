@@ -23,16 +23,16 @@ const Share = (() => {
   // Mirrors the design tokens in styles.css; light is the same scale inverted.
   const THEMES = {
     dark: {
-      label: 'Dark', rgb: '0,0,0', ink: '255,255,255',
-      bg: '#000000', fg: '#ffffff', fg2: '#a1a1a6', fg3: '#6e6e73',
+      label: 'Dark', rgb: '13,13,13', ink: '255,255,255',
+      bg: '#0d0d0d', fg: '#f2f2f2', fg2: '#a6a6a6', fg3: '#7d7d7d',
       line: 'rgba(255,255,255,0.14)', track: 'rgba(255,255,255,0.12)', empty: 'rgba(255,255,255,0.2)',
-      shadow: 'rgba(0,0,0,0.6)', veil: [0.5, 0.92], tile: ['#1c1c1e', '#0e0e10'], letter: '#48484a', invertMap: false,
+      shadow: 'rgba(0,0,0,0.6)', veil: [0.5, 0.92], tile: ['#1b1b1b', '#141414'], letter: '#505050', invertMap: false,
     },
     light: {
       label: 'Light', rgb: '255,255,255', ink: '0,0,0',
-      bg: '#ffffff', fg: '#000000', fg2: '#515154', fg3: '#86868b',
+      bg: '#ffffff', fg: '#0d0d0d', fg2: '#555555', fg3: '#868686',
       line: 'rgba(0,0,0,0.12)', track: 'rgba(0,0,0,0.08)', empty: 'rgba(0,0,0,0.16)',
-      shadow: 'rgba(0,0,0,0.22)', veil: [0.6, 0.93], tile: ['#e5e5ea', '#f5f5f7'], letter: '#aeaeb2', invertMap: true,
+      shadow: 'rgba(0,0,0,0.22)', veil: [0.6, 0.93], tile: ['#e6e6e6', '#f4f4f4'], letter: '#adadad', invertMap: true,
     },
   };
 
@@ -43,8 +43,9 @@ const Share = (() => {
     wide: { pad: 56, hero: 518, k: 0.6, align: 'left', gapHero: 0, reviewLines: 3, genreRows: 3 },
   };
 
-  const DISPLAY = '"Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
-  const TEXT = '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
+  // The app's own faces (see styles.css). Eclipse Display has one weight, so it is always set at 400.
+  const DISPLAY = '"Eclipse Display", "Jost", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
+  const TEXT = '"Jost", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   const font = (weight, px, family = TEXT) => `${weight} ${Math.round(px)}px ${family}`;
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
   const STAR = new Path2D(STAR_PATH);
@@ -130,8 +131,7 @@ const Share = (() => {
   function drawBrand(ctx, x, y, k, theme, align = 'left') {
     const logo = 40 * k; const gap = 12 * k;
     ctx.save();
-    ctx.font = font(600, 30 * k, DISPLAY);
-    ctx.letterSpacing = '0.02em';
+    ctx.font = font(400, 34 * k, DISPLAY);
     const w = logo + gap + ctx.measureText('Eclipse').width;
     const left = align === 'center' ? x - w / 2 : x;
     drawLogo(ctx, left, y, logo, theme.fg);
@@ -144,13 +144,11 @@ const Share = (() => {
 
   function drawEyebrow(ctx, text, x, y, k, theme, align) {
     ctx.save();
-    ctx.font = font(600, 24 * k);
-    ctx.letterSpacing = '0.22em';
+    ctx.font = font(500, 27 * k);
     ctx.fillStyle = theme.fg2;
     ctx.textBaseline = 'middle';
     ctx.textAlign = align;
-    // Trailing letter-spacing makes right-aligned text look off by one gap.
-    ctx.fillText(text.toUpperCase(), align === 'right' ? x + 24 * k * 0.22 : x, y);
+    ctx.fillText(text, x, y);
     ctx.restore();
   }
 
@@ -193,7 +191,7 @@ const Share = (() => {
       ctx.fillStyle = g;
       ctx.fillRect(x, y, size, size);
       ctx.fillStyle = theme.letter;
-      ctx.font = font(600, size * 0.36, DISPLAY);
+      ctx.font = font(400, size * 0.36, DISPLAY);
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(((album && album.title) || '?').trim().charAt(0).toUpperCase(), x + size / 2, y + size / 2);
     }
@@ -288,7 +286,7 @@ const Share = (() => {
           ctx.save();
           ctx.textAlign = align; ctx.textBaseline = 'middle';
           ctx.fillStyle = theme.fg;
-          const value = fitLine(ctx, String(it.value), maxW, 650, vs, vs * 0.55, DISPLAY);
+          const value = fitLine(ctx, String(it.value), maxW, 400, vs, vs * 0.55, DISPLAY);
           ctx.fillText(value, cx, y + (vs * 1.15) / 2);
           ctx.fillStyle = theme.fg2;
           ctx.font = font(400, ls);
@@ -487,13 +485,13 @@ const Share = (() => {
           hero: coverHero(img, a),
           blocks: (t) => {
             const k = t.k;
-            const meta = [a.year, ...a.genres.slice(0, 2).map((g) => g.name)].filter(Boolean).join('  ·  ');
+            const meta = [a.year, ...a.genres.slice(0, 2).map((g) => g.name)].filter(Boolean).join(', ');
             return [
-              textBlock(a.title, { size: 68 * k, weight: 700, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
+              textBlock(a.title, { size: 68 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
               textBlock(a.artist, { size: 40 * k, color: 'fg2', mt: 10 * k }),
               meta && textBlock(meta, { size: 28 * k, color: 'fg3', mt: 12 * k, drop: 3 }),
               starsBlock(a.rating, { size: 64 * k, mt: 44 * k }),
-              textBlock(`${formatRating(a.rating)}  ·  ${RATING_WORDS[a.rating]}`, { size: 32 * k, weight: 600, color: 'fg2', mt: 18 * k }),
+              textBlock(`${RATING_WORDS[a.rating]}, ${formatRating(a.rating)} out of 5`, { size: 32 * k, weight: 600, color: 'fg2', mt: 18 * k }),
               opts.review && a.review.trim() && textBlock(`“${a.review.trim()}”`, {
                 size: 34 * k, lh: 1.45, lines: t.reviewLines, mt: 44 * k, drop: 2,
               }),
@@ -532,14 +530,14 @@ const Share = (() => {
           blocks: (t) => {
             const k = t.k;
             return [
-              textBlock(name || 'My taste', { size: 72 * k, weight: 700, family: DISPLAY, lines: 1, mt: t.gapHero }),
+              textBlock(name || 'My taste', { size: 72 * k, weight: 400, family: DISPLAY, lines: 1, mt: t.gapHero }),
               textBlock(p.label, { size: 40 * k, color: 'fg2', mt: 8 * k }),
               statsBlock([
                 { value: rated.length.toLocaleString(), label: 'albums rated' },
                 { value: `${p.mean.toFixed(2)}★`, label: 'average rating' },
                 { value: families[0] ? families[0].name : '–', label: 'home family' },
               ], { k, mt: 52 * k }),
-              genres.length > 0 && textBlock('Top genres', { size: 24 * k, weight: 600, color: 'fg3', spacing: '0.18em', upper: true, mt: 52 * k, drop: 2, group: 'genres' }),
+              genres.length > 0 && textBlock('Top genres', { size: 27 * k, weight: 500, color: 'fg3', mt: 52 * k, drop: 2, group: 'genres' }),
               genres.length > 0 && barsBlock(genres.slice(0, t.genreRows), { k, mt: 16 * k, drop: 2, group: 'genres' }),
             ];
           },
@@ -573,14 +571,14 @@ const Share = (() => {
           blocks: (t) => {
             const k = t.k;
             return [
-              textBlock(`${me} & ${prof.name}`, { size: 60 * k, weight: 700, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
-              textBlock(`${Math.round(c.sim * 100)}%`, { size: 150 * k, weight: 700, family: DISPLAY, lh: 1.05, mt: 16 * k }),
+              textBlock(`${me} & ${prof.name}`, { size: 60 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
+              textBlock(`${Math.round(c.sim * 100)}%`, { size: 150 * k, weight: 400, family: DISPLAY, lh: 1.05, mt: 16 * k }),
               textBlock('genre match', { size: 34 * k, color: 'fg2', mt: 0 }),
               statsBlock([
                 { value: c.shared.length.toLocaleString(), label: 'albums in common' },
                 { value: c.agreement == null ? '–' : `${Math.round(c.agreement * 100)}%`, label: 'rating agreement' },
               ], { k, mt: 48 * k }),
-              items.length > 0 && textBlock(c.bothRated.length ? 'We both love' : 'In both libraries', { size: 24 * k, weight: 600, color: 'fg3', spacing: '0.18em', upper: true, mt: 48 * k, drop: 2, group: 'loved' }),
+              items.length > 0 && textBlock(c.bothRated.length ? 'We both love' : 'In both libraries', { size: 27 * k, weight: 500, color: 'fg3', mt: 48 * k, drop: 2, group: 'loved' }),
               items.length > 0 && coversBlock(items, { size: 190 * k, mt: 18 * k, drop: 2, group: 'loved' }),
             ];
           },
@@ -610,7 +608,7 @@ const Share = (() => {
           blocks: (t) => {
             const k = t.k;
             return [
-              textBlock(first ? `Centered on ${first}` : 'My taste map', { size: 60 * k, weight: 700, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
+              textBlock(first ? `Centered on ${first}` : 'My taste map', { size: 60 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
               rest.length > 0 && textBlock(`then ${rest.slice(0, 2).join(' and ')}`, { size: 36 * k, color: 'fg2', mt: 10 * k, drop: 3 }),
               statsBlock([
                 { value: s.charted.toLocaleString(), label: 'albums mapped' },

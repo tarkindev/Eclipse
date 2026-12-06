@@ -44,7 +44,7 @@
       const parts = [`${res.added.toLocaleString()} added`];
       if (res.rated) parts.push(`${res.rated.toLocaleString()} ratings imported`);
       if (res.kept) parts.push(`${res.kept.toLocaleString()} kept your existing rating`);
-      toast(parts.join(' · '));
+      toast(parts.join(', '));
     }
     update(true);
   }
@@ -56,7 +56,7 @@
       `${p.total.toLocaleString()} albums`,
       p.rated ? `${p.rated.toLocaleString()} with ratings` : '',
       p.withPlays ? `${p.withPlays.toLocaleString()} with play counts` : '',
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean).join(', ');
     return h('section', { class: 'card import-preview', 'aria-label': 'Import preview' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: `${p.format}: ${p.name}` }), h('span', { class: 'muted', text: what })),
       h('ul', { class: 'mini-list' }, p.sample.map((a) => h('li', { class: 'mini-album' },
@@ -316,7 +316,7 @@
           const said = !res.found ? src.none
             : res.added ? `${res.added.toLocaleString()} plays imported`
               : 'Those plays were already imported.';
-          toast([said, ...(res.notes || [])].join(' · '));
+          toast([said, ...(res.notes || [])].join('. '));
         } else if (res && !res.canceled) toast(res.error || 'That history couldn’t be read');
       } finally {
         historyBusy = false;
@@ -394,6 +394,7 @@
         h('h1', { class: 'view-title', text: 'Import & share' }),
         h('p', { class: 'view-subtitle', text: 'Bring your ratings and listening history in, or share your taste with a friend.' }))),
       pending ? previewPanel() : null,
+      h('h2', { class: 'section-title' }, h('span', { text: 'Bring ratings in' })),
       h('div', { class: 'sources' },
         sourceCard('Last.fm', 'Your most-played albums (or a friend’s), with play counts. Good for seeding the map with what you actually listen to.',
           `${s.lastfmReady ? '' : 'Needs a Last.fm API key in config.local.json. '}Last.fm only allows this for keys owned by a Pro member.`,
@@ -452,7 +453,7 @@
           return h('li', { class: 'profile-row' },
             h('div', { class: 'result-text' },
               h('span', { class: 'result-title', text: p.name }),
-              h('span', { class: 'result-sub', text: [p.source, `${p.albums.length.toLocaleString()} albums`, rated ? `${rated.toLocaleString()} rated` : '', pendingTags ? `tagging ${pendingTags.toLocaleString()}…` : ''].filter(Boolean).join(' · ') })),
+              h('span', { class: 'result-sub', text: [p.source, `${p.albums.length.toLocaleString()} albums`, rated ? `${rated.toLocaleString()} rated` : '', pendingTags ? `tagging ${pendingTags.toLocaleString()}` : ''].filter(Boolean).join(', ') })),
             remove);
         }))),
 

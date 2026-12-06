@@ -1,7 +1,7 @@
 'use strict';
 
 /* global eclipse, Taste, Share, Covers, Wrapped */
-/* exported App, h, $, fill, toast, starRow, cover, RATING_WORDS, formatRating, debounce, STAR_PATH */
+/* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH */
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -10,13 +10,13 @@ const $ = (id) => document.getElementById(id);
 
 /** Build DOM nodes without innerHTML so remote text is never parsed as HTML. */
 function h(tag, attrs, ...children) {
-  const svg = ['svg', 'path', 'circle', 'g', 'rect', 'line', 'text'].includes(tag);
+  const svg = ['svg', 'path', 'circle', 'ellipse', 'g', 'rect', 'line', 'text', 'defs', 'radialGradient', 'stop'].includes(tag);
   const el = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value == null || value === false) continue;
     if (key === 'class') el.setAttribute('class', value);
     else if (key === 'text') el.textContent = value;
-    else if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
+    else if (key === 'style' && typeof value === 'object') { for (const [p, v] of Object.entries(value)) { if (p.startsWith('--')) el.style.setProperty(p, v); else el.style[p] = v; } }
     else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? '' : value);
   }
@@ -127,6 +127,16 @@ function cover(album, className = '') {
   return el;
 }
 
+/** A record, to sit behind a cover. */
+function disc() {
+  return h('span', { class: 'disc', 'aria-hidden': 'true' });
+}
+
+/** An album's cover with its record behind it, ready to lift out. */
+function sleeve(album, className = '') {
+  return h('span', { class: 'card-art' }, disc(), cover(album, className));
+}
+
 // ---------------------------------------------------------------------------
 // App state and navigation
 // ---------------------------------------------------------------------------
@@ -135,7 +145,7 @@ const App = {
   profiles: [],
   byId: new Map(),
   views: {},
-  active: 'library',
+  active: 'home',
   settings: null,
 
   register(name, view) { this.views[name] = view; },
@@ -144,17 +154,19 @@ const App = {
     this.albums = snapshot.albums || [];
     this.profiles = snapshot.profiles || [];
     this.byId = new Map(this.albums.map((a) => [a.id, a]));
-    renderSidebarStats();
     const view = this.views[this.active];
     if (view && view.update) view.update();
     Drawer.refresh();
     if (typeof Covers !== 'undefined') Covers.refresh();
+    document.dispatchEvent(new CustomEvent('eclipse:library'));
   },
 
   show(name) {
     if (!this.views[name]) return;
     this.active = name;
-    for (const btn of document.querySelectorAll('[data-view]')) {
+    document.body.dataset.view = name;
+    $('tooltip').hidden = true;
+    for (const btn of document.querySelectorAll('.nav [data-view]')) {
       const on = btn.dataset.view === name;
       if (on) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
     }
@@ -179,25 +191,16 @@ const App = {
   },
 };
 
-function renderSidebarStats() {
-  const rated = App.albums.filter((a) => a.rating);
-  const avg = rated.length ? rated.reduce((s, a) => s + a.rating, 0) / rated.length : 0;
-  $('sidebar-stats').replaceChildren(
-    h('div', { class: 'stat-mini' }, h('strong', { text: App.albums.length.toLocaleString() }), h('span', { text: 'albums' })),
-    h('div', { class: 'stat-mini' }, h('strong', { text: rated.length.toLocaleString() }), h('span', { text: 'rated' })),
-    h('div', { class: 'stat-mini' }, h('strong', { text: rated.length ? (avg / 2).toFixed(2) : '–' }), h('span', { text: 'avg ★' })),
-  );
-}
-
 function renderEnrich({ pending, covers, tracks }) {
   const el = $('enrich-status');
-  el.textContent = pending ? `Tagging genres… ${pending.toLocaleString()} left`
-    : covers ? `Finding covers… ${covers.toLocaleString()} left`
-      : tracks ? `Fetching track lists… ${tracks.toLocaleString()} left` : '';
+  el.textContent = pending ? `Tagging genres, ${pending.toLocaleString()} left`
+    : covers ? `Finding covers, ${covers.toLocaleString()} left`
+      : tracks ? `Fetching track lists, ${tracks.toLocaleString()} left` : '';
+  el.title = el.textContent;
   el.classList.toggle('is-active', Boolean(pending || covers || tracks));
 }
 
-for (const btn of document.querySelectorAll('[data-view]')) {
+for (const btn of document.querySelectorAll('.nav [data-view]')) {
   btn.addEventListener('click', () => App.show(btn.dataset.view));
 }
 
@@ -235,7 +238,7 @@ const Drawer = (() => {
     if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
   }
 
-  function open(id) {
+  function open(id, { focus = 'rating' } = {}) {
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
     if (openId !== id) { edit = null; picking = null; refocus = null; }
@@ -244,8 +247,8 @@ const Drawer = (() => {
     el.classList.add('is-open');
     el.removeAttribute('aria-hidden');
     el.inert = false;
-    const stars = el.querySelector('.stars-input');
-    if (stars) stars.focus({ preventScroll: true });
+    const target = el.querySelector(focus === 'review' ? '.review' : '.stars-input');
+    if (target) target.focus({ preventScroll: focus !== 'review' });
   }
 
   function openExternal(album, profileName) {
@@ -261,8 +264,9 @@ const Drawer = (() => {
 
   /** The big cover. For your own albums: a Change cover button, and drop an image on it to use it. */
   function bigCover(a, editable) {
-    if (!editable) return cover(a, 'cover-xl');
+    if (!editable) return h('div', { class: 'drawer-cover' }, disc(), cover(a, 'cover-xl'));
     const wrap = h('div', { class: 'drawer-cover' },
+      disc(),
       cover(a, 'cover-xl'),
       h('button', { class: 'cover-edit', onclick: () => Covers.open(a.id) },
         h('svg', { viewBox: '0 0 24 24', width: '14', height: '14', 'aria-hidden': 'true' },
@@ -289,8 +293,8 @@ const Drawer = (() => {
       bigCover(a, editable),
       h('h2', { class: 'drawer-title', text: a.title }),
       h('p', { class: 'drawer-artist', text: a.artist }),
-      // The release type, when it isn't a plain album: "Single", "EP", "Album · Live"…
-      h('p', { class: 'drawer-meta', text: [a.type && a.type !== 'Album' ? a.type : '', a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(' · ') }),
+      // The release type, when it isn't a plain album: "Single", "EP", "Album, Live"…
+      h('p', { class: 'drawer-meta', text: [a.type && a.type !== 'Album' ? a.type.replace(/\s*·\s*/g, ', ') : '', a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(', ') }),
     ];
   }
 
@@ -336,7 +340,7 @@ const Drawer = (() => {
         if (open) refocus = title;
         redrawTracks(a.id, true);
       },
-    }, r ? `${r}/10` : '–');
+    }, r ? String(r) : '');
   }
 
   function rateTrack(id, title, r) {
@@ -354,9 +358,9 @@ const Drawer = (() => {
       onclick: () => rateTrack(a.id, title, n),
     }, String(n)));
     const row = h('li', { class: 'track-picker', role: 'group', 'aria-label': `Rate ${title} out of 10` },
-      h('div', { class: 'track-picks' }, nums),
+      h('div', { class: 'track-picks rings' }, nums),
       h('div', { class: 'track-picker-foot' },
-        h('span', { class: 'track-picker-note', text: single ? `Single: ${single.r}/10 · keys 1–9, 0 for 10` : 'Keys 1–9, 0 for 10' }),
+        h('span', { class: 'track-picker-note', text: single ? `The single has ${single.r}. Keys 1 to 9, 0 for 10` : 'Keys 1 to 9, 0 for 10' }),
         own > 0 && h('button', { class: 'button button-quiet track-clear', onclick: () => rateTrack(a.id, title, null) }, single ? `Use the single’s ${single.r}` : 'Clear')));
     row.addEventListener('keydown', (e) => {
       if (/^[0-9]$/.test(e.key)) { e.preventDefault(); rateTrack(a.id, title, Number(e.key) || 10); }
@@ -423,8 +427,8 @@ const Drawer = (() => {
         h('button', { class: 'track-add', title: `Add ${t.title} to the track list`, 'aria-label': `Add ${t.title} to the track list`, onclick: () => addOther(t) }, '+')),
       isPicking(t.title) && picker(a, t.title, t.r || 0, null)]).flat()),
       rated.length > 0 && h('p', { class: 'tracks-total tracks-average' },
-        h('strong', { text: `Track average ${average.toFixed(1).replace(/\.0$/, '')}/10` }), ` · ${rated.length} of ${a.tracks.length} rated`),
-      heardAny && h('p', { class: 'tracks-total', text: `${playsText(d.plays)} · ${listened(d.minutes)} listened` }));
+        h('strong', { text: `Song average ${average.toFixed(1).replace(/\.0$/, '')} out of 10` }), `, ${rated.length} of ${a.tracks.length} scored`),
+      heardAny && h('p', { class: 'tracks-total', text: `${playsText(d.plays)}, ${listened(d.minutes)} listened` }));
   }
 
   /** Redraw the tracks. `force` is for the editor's own changes; others wait while you're typing in it. */
@@ -545,7 +549,7 @@ const Drawer = (() => {
     }, a.mbid ? 'Reset to MusicBrainz' : 'Clear my list');
 
     const section = h('div', { class: 'drawer-section drawer-tracks is-editing' },
-      h('h3', { class: 'label' }, 'Tracks', h('span', { class: 'label-note', text: 'Editing · Enter adds a track' })),
+      h('h3', { class: 'label' }, 'Tracks', h('span', { class: 'label-note', text: 'Editing. Enter adds a track' })),
       list,
       h('button', { class: 'button button-quiet tracks-more', onclick: () => addRow(rows.length) }, '+ Add track'),
       other.length > 0 && h('h3', { class: 'label tracks-also' }, 'Also played', h('span', { class: 'label-note', text: 'Add what belongs on this album' })),
@@ -619,9 +623,9 @@ const Drawer = (() => {
     renderedSig = sig(a);
     loadListening(a);
 
-    const word = h('span', { class: 'rating-word', text: a.rating ? RATING_WORDS[a.rating] : 'Tap a star' });
+    const word = h('span', { class: 'rating-word', text: a.rating ? RATING_WORDS[a.rating] : 'Pick a star' });
     const stars = starInput(a.rating, (v) => eclipse.albums.rate(a.id, v));
-    stars.addEventListener('preview', (e) => { word.textContent = e.detail ? `${formatRating(e.detail)} · ${RATING_WORDS[e.detail]}` : 'Tap a star'; });
+    stars.addEventListener('preview', (e) => { word.textContent = e.detail ? `${formatRating(e.detail)}, ${RATING_WORDS[e.detail]}` : 'Pick a star'; });
 
     const review = h('textarea', { class: 'review', placeholder: 'What stuck with you?', maxlength: '5000', rows: '5', 'aria-label': 'Review' });
     review.value = a.review || '';
@@ -693,8 +697,9 @@ const Drawer = (() => {
 })();
 
 // ---------------------------------------------------------------------------
-// Updates: the exe downloads them in the background. This shows progress, a
-// Restart button when one is ready, and the version line on Import & share.
+// Updates: the exe downloads them in the background. This shows progress and a
+// Restart button in the title bar when one is ready, and the version line on
+// Import & share.
 // ---------------------------------------------------------------------------
 const Updates = (() => {
   let status = null;
@@ -709,8 +714,8 @@ const Updates = (() => {
     el.hidden = !show;
     if (!show) return;
     fill(el,
-      h('span', { class: 'update-text', text: s.state === 'ready' ? `Eclipse ${s.version} is ready` : `Downloading update… ${s.progress || 0}%` }),
-      s.state === 'ready' && h('button', { class: 'button button-quiet', onclick: restart }, 'Restart'));
+      h('span', { class: 'update-text', text: s.state === 'ready' ? `Eclipse ${s.version} is ready` : `Downloading update, ${s.progress || 0}%` }),
+      s.state === 'ready' && h('button', { class: 'button', onclick: restart }, 'Restart'));
   }
 
   function fillLine(el) {
@@ -727,7 +732,7 @@ const Updates = (() => {
     const canCheck = s.available && ['idle', 'current', 'error'].includes(s.state);
     fill(el,
       `Eclipse ${s.current}`,
-      words[s.state] && ` · ${words[s.state]}`,
+      words[s.state] && `. ${words[s.state]}`,
       canCheck && h('button', { class: 'button button-quiet', onclick: check }, 'Check for updates'),
       s.state === 'ready' && h('button', { class: 'button button-quiet', onclick: restart }, 'Restart'));
     if (s.state === 'error' && s.error) el.title = s.error; else el.removeAttribute('title');
@@ -767,5 +772,16 @@ eclipse.enrich.get().then(renderEnrich);
 window.addEventListener('DOMContentLoaded', async () => {
   App.settings = await eclipse.settings.get();
   App.setLibrary(await eclipse.library.get());
-  App.show('library');
+  App.show('home');
+});
+
+// Ctrl+K (or /) puts the cursor in search from anywhere.
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+  if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !typing)) {
+    if (document.querySelector('dialog[open], .wrapped-overlay')) return;
+    e.preventDefault();
+    $('find').focus();
+    $('find').select();
+  }
 });

@@ -34,7 +34,7 @@ Rating, the map and every file import work without any keys or accounts. `config
 
 ## Updates
 
-Eclipse checks for updates when it starts and every 4 hours, and downloads them in the background. When one is ready, the sidebar shows **Restart**. Click it, or just close Eclipse: the update applies next time. The version and a **Check for updates** button are at the bottom of Import & share.
+Eclipse checks for updates when it starts and every 4 hours, and downloads them in the background. When one is ready, the title bar shows **Restart**. Click it, or just close Eclipse: the update applies next time. The version and a **Check for updates** button are at the bottom of Import & share.
 
 There are two kinds of update:
 
@@ -83,11 +83,11 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 
 Ratings are stored on a 1–10 scale and shown as half stars. In the album panel, click a star (click the left half for a half star), or use the arrow keys. Press 0–5 for whole stars and Delete to clear.
 
-Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The sidebar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
+Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The title bar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
 
 ## Track lists
 
-Each album's panel lists its tracks: number, title and length. The list is the album's original edition on MusicBrainz, which means the earliest official release, without the bonus tracks of later ones. Lists are fetched in the background after genres, one album every second or two, and the sidebar shows how many are left. Opening an album moves it to the front. An album MusicBrainz can't match has no track list.
+Each album's panel lists its tracks: number, title and length. The list is the album's original edition on MusicBrainz, which means the earliest official release, without the bonus tracks of later ones. Lists are fetched in the background after genres, one album every second or two, and the title bar shows how many are left. Opening an album moves it to the front. An album MusicBrainz can't match has no track list.
 
 With [listening history](#listening-history), each track shows how many times you've played it, and the heading says how many of the album's tracks you've heard. Plays of tracks that aren't on the original edition (a deluxe bonus track, say) are listed under **Also played**.
 
@@ -138,7 +138,7 @@ Once you've opened a year's Wrapped, it tags the albums it singled out: your fiv
 
 ## Album covers
 
-Covers come from the [Cover Art Archive](https://coverartarchive.org) by default. Under **Import & share → Album covers** you can switch to Apple Music or Deezer. Both are often sharper and cover more albums. When the chosen source has no cover for an album, Eclipse tries the other two. Switching sources updates every cover you haven't picked yourself, in the background; the sidebar shows how many are left. Apple Music allows about 20 searches a minute, so a large library takes a while.
+Covers come from the [Cover Art Archive](https://coverartarchive.org) by default. Under **Import & share → Album covers** you can switch to Apple Music or Deezer. Both are often sharper and cover more albums. When the chosen source has no cover for an album, Eclipse tries the other two. Switching sources updates every cover you haven't picked yourself, in the background; the title bar shows how many are left. Apple Music allows about 20 searches a minute, so a large library takes a while.
 
 To change one album's cover, open it and click **Change cover** on the artwork (**Add cover** when it has none). The picker offers:
 
@@ -284,17 +284,20 @@ src/                   the app code; ships as code updates
     genres.js          genre families and taste-similarity math
     share.js           share cards (canvas renderer) and the share sheet
     covers.js          the cover picker
-    library.js, map.js, taste.js, import.js, player.js   one file per view
+    home.js            Home: what's playing as a record with a song on every orbit, recently rated, what's left to rate
+    library.js, map.js, taste.js, import.js   one file per view
+    player.js          the strip at the bottom that shows what's playing on every screen but Home
     wrapped.js         Wrapped in the app: the banner, the story window, tags
     wrapped-story.js   the story engine (slides, counts, moon phases), in a shadow root
     wrapped-scenes.js  what each slide says and shows, from a year's numbers
     wrapped-haze.js    the WebGL haze behind the slides and the banner
     wrapped.css, wrapped-base.css   the story's styles; its font and CSS properties
     wrapped-card.*     the hidden page a slide is photographed on for a share card
-    fonts/             Fraunces (SIL Open Font License), Wrapped's display face
+    fonts/             Eclipse Display (the app's own headline face, drawn by scripts/build-font.js; `npm run font` rebuilds it),
+                       Jost for text and Fraunces for Wrapped (both SIL Open Font License)
 ```
 
-Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. All motion stays under 400 ms and is turned off when Windows' "Animation effects" setting is off.
+Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only, and the look is a night sky: albums are records and stars, what's playing is a record with its songs in orbit. Headlines are set in Eclipse Display, everything else in Jost. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. Motion that answers a click stays under 400 ms. The one thing that keeps moving is Home while music plays (the record turns and a moon travels the playing song's orbit). All of it is turned off when Windows' "Animation effects" setting is off.
 
 Wrapped is the one exception, on purpose: its banner, story and tags use a night palette (indigo, ember, magenta, violet, moonlight) and slow, continuous motion, set in Fraunces. It keeps to itself. The story's styles live in a shadow root so they can't leak into the app, and the tokens for the banner and tags are in their own block of `styles.css`. With "Animation effects" off, the haze holds still and slides appear without counting up.
 
