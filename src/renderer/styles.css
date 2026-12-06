@@ -1281,6 +1281,65 @@ body[data-view="home"] .toast { bottom: var(--space-5); }
 .song-sheet .cover-status { text-align: left; }
 .song-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
+/* The music files sheet: what each file or album of files would be added as, to check first. */
+.files-sheet {
+  width: min(680px, calc(100vw - 48px));
+  max-width: none;
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-xl);
+  background: var(--color-sheet);
+  color: var(--color-text);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7);
+}
+.files-sheet[open] { display: flex; flex-direction: column; gap: var(--space-3); animation: sheet-in var(--dur-slow) var(--ease-spring); }
+.files-sheet::backdrop { background: rgba(0, 0, 0, 0.66); animation: fade-in var(--dur-base) var(--ease-standard); }
+.files-sheet .muted { line-height: 1.45; }
+.files-sheet.is-dragging .cover-drop { border-color: var(--color-light); background: var(--color-fill); }
+.files-sheet .cover-status { text-align: left; }
+.files-choose { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+.files-reading { padding: var(--space-6) 0; text-align: center; }
+.files-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin: 0 calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+  overflow-y: auto;
+}
+.file-row { display: flex; align-items: center; gap: var(--space-3); min-height: 62px; padding: 7px 0; border-top: 1px solid var(--color-line); }
+.file-row:first-child { border-top: 0; }
+.file-row > input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--color-light); }
+.file-from { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-xs); color: var(--color-text-tertiary); }
+.file-from.is-note { white-space: normal; }
+.file-what { flex: none; max-width: 230px; font-size: var(--text-sm); }
+select.file-what { text-overflow: ellipsis; }
+.file-row .icon-button { flex: none; }
+.file-edit { display: flex; flex: 1; gap: var(--space-2); min-width: 0; }
+.file-edit .text-input { flex: 1; min-width: 0; }
+.file-edit-actions { display: flex; flex: none; gap: var(--space-2); }
+.files-foot { display: flex; align-items: center; gap: var(--space-2); }
+.files-foot .cover-status { flex: 1; min-height: 0; }
+
+/* Shown over the window while music files are dragged onto it. */
+.music-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--color-light);
+  background: rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+.music-drop.is-visible { display: flex; }
+.music-drop p { font-family: var(--font-display); font-size: 22px; color: var(--color-text); }
+
 /* A song that never came out, marked on its cover in the grid. */
 .unreleased-pill {
   position: absolute;

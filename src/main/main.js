@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeImage, protocol, safeStorage, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { MediaService } = require('./media');
@@ -18,6 +18,8 @@ const { Plays } = require('./plays');
 const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
 const { albumPlays, Resolver } = require('./listening');
 const links = require('./links');
+const musicFiles = require('./files');
+const { readTags } = require('./tags');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
 
@@ -328,6 +330,141 @@ function updatePresence() {
 }
 
 // ---------------------------------------------------------------------------
+// Music files: the files you chose or dropped, read and grouped into albums
+// and songs, wait here while the window shows what each would be added as.
+// Covers show up and lookups finish one by one (`files:item`); nothing is
+// added until you say so. Only the latest set is kept.
+// ---------------------------------------------------------------------------
+let fileBatch = null; // { id, cancelled, failures, items: Map<id, item> }
+let fileBatchSeq = 0;
+const FILE_COVER_SIDE = 1200;
+const FILE_THUMB_SIDE = 96;
+const fileText = (s) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300);
+
+/** The cover inside a music file as a JPEG data: URL at most `side` pixels wide or tall, or ''. */
+async function fileArt(file, side, quality) {
+  if (!file) return '';
+  try {
+    const { art } = await readTags(file);
+    const img = art ? nativeImage.createFromBuffer(art) : null;
+    if (!img || img.isEmpty()) return '';
+    const { width, height } = img.getSize();
+    const scale = Math.min(1, side / Math.max(width, height));
+    const sized = scale < 1 ? img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'best' }) : img;
+    return `data:image/jpeg;base64,${sized.toJPEG(quality).toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
+/** An item as the window shows it: no file paths beyond a name, and which choices are already in the library. */
+function fileItemForWindow(it) {
+  return {
+    id: it.id, kind: it.kind, title: it.title, artist: it.artist, count: it.files.length, file: path.basename(it.files[0]),
+    thumb: it.thumb, status: it.status, failed: it.failed,
+    choices: it.choices.map((c) => {
+      const mine = c.title && c.artist ? store.find(c) : null;
+      return { role: c.role, title: c.title, artist: c.artist, year: c.year || null, type: c.type || '', image: /^https:/.test(c.image || '') ? c.image : '', mine: mine ? mine.id : '' };
+    }),
+  };
+}
+
+const sendFileItem = (batch, it) => { if (!batch.cancelled) send('files:item', { batch: batch.id, item: fileItemForWindow(it) }); };
+
+async function lookUpFileItem(batch, it) {
+  const turn = ++it.turn;
+  it.status = 'looking';
+  let choices;
+  let failed = false;
+  try {
+    if (batch.failures >= 2) throw new Error('MusicBrainz isn’t answering');
+    try {
+      choices = await musicFiles.lookUp(it, mb);
+    } catch {
+      // A slow moment at MusicBrainz is common: one more try before giving up on it.
+      await new Promise((r) => setTimeout(r, 2500));
+      choices = await musicFiles.lookUp(it, mb);
+    }
+    batch.failures = 0;
+  } catch (err) {
+    console.error(`[eclipse] music files: couldn’t look up “${it.title}” (${err.message})`);
+    batch.failures++;
+    choices = [musicFiles.asNamed(it)];
+    failed = true;
+  }
+  if (turn !== it.turn) return; // renamed meanwhile: that lookup answers instead
+  // A song whose release is already in the library isn't offered again as unreleased.
+  choices = choices.filter((c) => {
+    if (c.role !== 'unreleased' || choices.length === 1) return true;
+    const mine = store.find(c);
+    return !mine || isUnreleased(mine);
+  });
+  Object.assign(it, { choices, failed, status: 'done' });
+  sendFileItem(batch, it);
+}
+
+async function runFileBatch(batch) {
+  // Covers first: they're quick, and the list looks right while the lookups go on.
+  for (const it of batch.items.values()) {
+    if (batch.cancelled) return;
+    if (!it.artFile) continue;
+    it.thumb = await fileArt(it.artFile, FILE_THUMB_SIDE, 82);
+    if (it.thumb) sendFileItem(batch, it);
+  }
+  for (const it of batch.items.values()) {
+    if (batch.cancelled) return;
+    if (!it.turn) await lookUpFileItem(batch, it);
+  }
+}
+
+async function openFiles(paths) {
+  const chosen = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p).slice(0, 2000);
+  const { files: found, capped, other } = await musicFiles.collect(chosen);
+  if (!found.length) {
+    return { ok: false, error: other ? 'Those aren’t music files. Eclipse reads MP3, FLAC, M4A, Ogg, Opus, WAV, AIFF and WMA.' : 'There are no music files there.' };
+  }
+  const tracks = new Array(found.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (next < found.length) { const i = next++; tracks[i] = await musicFiles.describe(found[i]); }
+  }));
+  if (fileBatch) fileBatch.cancelled = true;
+  const batch = { id: `b${++fileBatchSeq}`, cancelled: false, failures: 0, items: new Map() };
+  musicFiles.group(tracks).forEach((it, i) => batch.items.set(`f${i}`, { ...it, id: `f${i}`, status: 'looking', choices: [], thumb: '', failed: false, turn: 0 }));
+  fileBatch = batch;
+  runFileBatch(batch).catch((err) => console.error(`[eclipse] music files: ${err.message}`));
+  return { ok: true, batch: batch.id, files: found.length, capped, items: [...batch.items.values()].map(fileItemForWindow) };
+}
+
+/** Add one item as the chosen thing. Returns { id, existing } or null. */
+async function addFileItem(it, c) {
+  const cover = async () => {
+    const art = await fileArt(it.artFile, FILE_COVER_SIDE, 90);
+    try { return art ? covers.saveLocal(coversDir, art) : ''; } catch { return ''; }
+  };
+  // Never out: an unreleased single, known by the names a player will read from the file.
+  if (c.role === 'unreleased') {
+    const res = store.addUnreleased({ title: c.title, artist: c.artist, heard: it.heard }, 'files');
+    if (res && !res.existing) { const url = await cover(); if (url) store.setCustomCover(res.id, url, true); }
+    return res;
+  }
+  // An album MusicBrainz doesn't list: as the files name it, with them as its track list.
+  if (c.role === 'files') {
+    const before = store.find({ artist: c.artist, title: c.title });
+    const id = store.add({ title: c.title, artist: c.artist, year: c.year, type: c.type }, 'files');
+    if (id && !before) {
+      store.editTracks(id, it.tracks);
+      const url = await cover();
+      if (url) store.setCustomCover(id, url);
+    }
+    return id ? { id, existing: Boolean(before) } : null;
+  }
+  const before = store.find(c);
+  const id = store.add(c, 'files');
+  return id ? { id, existing: Boolean(before) } : null;
+}
+
+// ---------------------------------------------------------------------------
 // Genre tagging: albums without genres are matched on MusicBrainz in the
 // background, one request per second.
 // ---------------------------------------------------------------------------
@@ -377,6 +514,13 @@ async function runEnrichment() {
         console.error(`[eclipse] genre tagging paused: ${err.message}`);
         enrichRetry = setTimeout(runEnrichment, 60_000);
         break;
+      }
+      // An album from your files that MusicBrainz doesn't list: its artist's genres, as for an unreleased single.
+      if (!found && target.kind === 'album' && target.album.source === 'files') {
+        let genres = [];
+        try { genres = await mb.artistGenres(target.album.artist); } catch { /* it goes without genres */ }
+        store.applyArtistGenres(target.id, genres);
+        continue;
       }
       store.applyEnrichment(target, found);
     }
@@ -642,6 +786,53 @@ function registerIpc() {
     const now = store.release(String(id), found && typeof found === 'object' ? found : null);
     sweepCovers();
     return now ? { ok: true, id: now } : { ok: false, error: 'That isn’t an unreleased single.' };
+  });
+  // Music files: choose them (or a folder) in a dialog, or hand over dropped paths.
+  handle('files:choose', async (kind) => {
+    const pick = await dialog.showOpenDialog(win, kind === 'folder'
+      ? { title: 'Add a folder of music', properties: ['openDirectory', 'multiSelections'] }
+      : {
+        title: 'Add music files',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Music files', extensions: musicFiles.EXTENSIONS }, { name: 'All files', extensions: ['*'] }],
+      });
+    if (pick.canceled || !pick.filePaths.length) return { ok: false, cancelled: true };
+    return openFiles(pick.filePaths);
+  });
+  handle('files:open', (paths) => openFiles(paths));
+  // New names for an item ({ title, artist }): looked up again under them.
+  handle('files:rename', async (batchId, itemId, names) => {
+    const it = fileBatch && fileBatch.id === String(batchId) ? fileBatch.items.get(String(itemId)) : null;
+    if (!it) return { ok: false, error: 'Those files are no longer open. Choose them again.' };
+    it.title = fileText(names && names.title);
+    it.artist = fileText(names && names.artist);
+    if (it.kind === 'song') it.tracks = [{ title: it.title, ms: it.tracks[0].ms }];
+    fileBatch.failures = 0;
+    await lookUpFileItem(fileBatch, it);
+    return { ok: true, item: fileItemForWindow(it) };
+  });
+  // Add the chosen items: [{ id, pick }], `pick` an index into the item's choices.
+  handle('files:add', async (batchId, picks) => {
+    const batch = fileBatch && fileBatch.id === String(batchId) ? fileBatch : null;
+    if (!batch) return { ok: false, error: 'Those files are no longer open. Choose them again.' };
+    const ids = [];
+    let added = 0;
+    for (const p of Array.isArray(picks) ? picks : []) {
+      const it = batch.items.get(String(p && p.id));
+      const c = it && it.status === 'done' ? it.choices[Number(p.pick) || 0] : null;
+      if (!c || !c.title || !c.artist) continue;
+      const res = await addFileItem(it, c);
+      if (!res || !res.id) continue;
+      if (!ids.includes(res.id)) ids.push(res.id);
+      if (!res.existing) added++;
+    }
+    batch.cancelled = true;
+    fileBatch = null;
+    return { ok: true, ids, added };
+  });
+  handle('files:close', (batchId) => {
+    if (fileBatch && fileBatch.id === String(batchId)) { fileBatch.cancelled = true; fileBatch = null; }
+    return { ok: true };
   });
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
