@@ -380,8 +380,10 @@ function playingSingleOnAlbum(s, claimed) {
 function playingClaim(s) {
   const single = playingSingle(s);
   const album = playingSingleOnAlbum(s, single);
-  if (album) return { key: `a:${album.id}`, albumId: album.id, entry: album };
-  if (single) return { key: `s:${single.id}`, singleId: single.id, entry: single };
+  // An unreleased single known by a name the player gives it (a video's title) plays under the single's own names.
+  const names = single ? { title: single.title, artist: single.artist } : null;
+  if (album) return { key: `a:${album.id}`, albumId: album.id, entry: album, names };
+  if (single) return { key: `s:${single.id}`, singleId: single.id, entry: single, names };
   const created = playingCreated(s);
   return created ? { key: `a:${created.album.id}`, albumId: created.album.id, entry: created.album } : null;
 }
@@ -391,7 +393,7 @@ let sentClaim = '';
 function mediaForWindow(s) {
   const c = playingClaim(s);
   sentClaim = c ? c.key : '';
-  return c ? { ...s, ...(c.singleId ? { singleId: c.singleId } : { albumId: c.albumId }) } : s;
+  return c ? { ...s, ...c.names, ...(c.singleId ? { singleId: c.singleId } : { albumId: c.albumId }) } : s;
 }
 const claimOf = (s) => { const c = playingClaim(s); return c ? c.key : ''; };
 
@@ -403,7 +405,7 @@ function updatePresence() {
   const album = (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
-  presence.setActivity(buildActivity({ media: m, album, view: presenceView, prefs: p, since: presenceSince, rated }));
+  presence.setActivity(buildActivity({ media: claim && claim.names ? { ...m, ...claim.names } : m, album, view: presenceView, prefs: p, since: presenceSince, rated }));
 }
 
 // ---------------------------------------------------------------------------
