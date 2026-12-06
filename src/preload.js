@@ -34,6 +34,15 @@ contextBridge.exposeInMainWorld('eclipse', {
     fromPlaying: (track) => invoke('albums:from-playing', track),
     listening: (id) => invoke('albums:listening', id),
   },
+  // Albums you create yourself: unreleased albums, deluxe editions, compilations.
+  created: {
+    create: (album) => invoke('created:create', album),
+    update: (id, album) => invoke('created:update', String(id), album),
+    songs: (query) => invoke('created:songs', String(query || '')),
+    album: (ref) => invoke('created:album', ref),
+    files: (kind) => invoke('created:files', kind === 'folder' ? 'folder' : 'files'),
+    filesOpen: (paths) => invoke('created:files-open', (Array.isArray(paths) ? paths : []).map(String)),
+  },
   // Music files from this computer, to add to the library.
   files: {
     choose: (kind) => invoke('files:choose', kind === 'folder' ? 'folder' : 'files'),

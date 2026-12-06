@@ -80,7 +80,22 @@ const noTracks = () => ({ tracks: [], trackState: 'pending', tracksEdited: false
 // names. `heardAs` is how players have named it ([{ track, artist, album }]):
 // a video's title is rarely the song's.
 const UNRELEASED_TYPE = 'Single · Unreleased';
-const isUnreleased = (a) => /\bunreleased\b/i.test((a && a.type) || '');
+const isUnreleased = (a) => Boolean(a) && !a.custom && /^single\b.*\bunreleased\b/i.test(a.type || '');
+
+// An album you created yourself (`custom`): an unreleased album, a deluxe
+// edition, a compilation, anything MusicBrainz doesn't list the way you have
+// it. Its title, artist, year, kind, cover and track list are yours, and
+// nothing is looked up for it but its artist's genres. Its key is its own, so
+// it sits beside the release it's an edition of instead of being taken for
+// it. A track can name its own artist (a compilation), and every track counts
+// its plays from any album the song is on. One marked Unreleased can later
+// become the official release, like an unreleased single.
+const isCustom = (a) => Boolean(a && a.custom);
+const isUnreleasedAlbum = (a) => isCustom(a) && /\bunreleased\b/i.test(a.type || '');
+const plain = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '')
+  || `~${String(s || '').toLowerCase().trim()}`;
+const customKey = (artist, title) => `custom:${plain(artist)}|${plain(title)}`;
+const cleanYear = (y) => { const n = parseInt(y, 10); return n > 1000 && n < 3000 ? n : null; };
 const oneSong = (title) => ({ tracks: [{ n: 1, title, ms: 0, own: true }], trackState: 'done', tracksEdited: true });
 const MAX_HEARD = 12;
 const low = (s) => String(s || '').trim().toLowerCase();
@@ -92,7 +107,13 @@ function cleanHeard(h) {
 const MAX_TRACKS = 400;
 // Your ratings of an album's songs, 1–10, by trackKey (so they outlive a new
 // track list): `trackRatings` is { [key]: { r, title, at } }.
-const cleanTrack = (t) => ({ title: cleanText(t && t.title), ms: Math.min(6 * 3600_000, Math.max(0, Math.round(Number(t && t.ms) || 0))) });
+// A track that names its own artist keeps it (`artist`).
+function cleanTrack(t) {
+  const out = { title: cleanText(t && t.title), ms: Math.min(6 * 3600_000, Math.max(0, Math.round(Number(t && t.ms) || 0))) };
+  const artist = cleanText(t && t.artist);
+  if (artist) out.artist = artist;
+  return out;
+}
 
 const MAX_RATING_LOG = 40;
 const SETTLE_MS = 10 * 60 * 1000;
@@ -240,6 +261,87 @@ class Store extends EventEmitter {
     return { id, existing: false };
   }
 
+  /**
+   * Create an album of your own: { title, artist, year, type, tracks: [{ title,
+   * ms, artist }], genres }. Returns { id, existing } (the album you already
+   * created under that name, when there is one) or { error }.
+   */
+  createAlbum(raw, source = 'created') {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const title = cleanText(r.title);
+    const artist = cleanText(r.artist);
+    if (!title || !artist) return { error: 'An album needs a title and an artist.' };
+    const key = customKey(artist, title);
+    const existing = Object.values(this.data.albums).find((a) => a.key === key);
+    if (existing) return { id: existing.id, existing: true };
+    const id = newId();
+    const genres = cleanGenres(r.genres);
+    const a = {
+      id, key, mbid: '', title, artist, year: cleanYear(r.year), type: cleanText(r.type, 60) || 'Album',
+      image: '', genres, rating: null, review: '', ratedAt: null, plays: 0,
+      ...coverFields(''), tracks: [], trackState: 'none', tracksEdited: true, trackRatings: {},
+      custom: true, source, addedAt: Date.now(), enrich: genres.length ? 'done' : 'pending',
+    };
+    this.data.albums[id] = a;
+    this.putTracks(a, Array.isArray(r.tracks) ? r.tracks : []);
+    this.changed();
+    return { id, existing: false };
+  }
+
+  /** Change an album you created: its title, artist, year and kind, and its track list when `tracks` is given. */
+  updateAlbum(id, raw) {
+    const a = this.data.albums[id];
+    const r = raw && typeof raw === 'object' ? raw : {};
+    if (!isCustom(a)) return { error: 'That isn’t an album you created.' };
+    const title = cleanText(r.title);
+    const artist = cleanText(r.artist);
+    if (!title || !artist) return { error: 'An album needs a title and an artist.' };
+    const key = customKey(artist, title);
+    if (Object.values(this.data.albums).some((x) => x.id !== id && x.key === key)) return { error: `You’ve already created an album called ${title} by ${artist}.` };
+    const newArtist = low(a.artist) !== low(artist);
+    Object.assign(a, { title, artist, key, year: cleanYear(r.year), type: cleanText(r.type, 60) || 'Album' });
+    if (Array.isArray(r.tracks)) this.putTracks(a, r.tracks);
+    // Its genres are its artist's, unless they came from somewhere better or you set them.
+    if (newArtist && !a.genres.length) a.enrich = 'pending';
+    this.changed();
+    return { id };
+  }
+
+  /** The genres several library albums share, strongest first: what an album made of their songs starts with. */
+  blendGenres(ids) {
+    const sum = new Map();
+    for (const id of new Set(Array.isArray(ids) ? ids.map(String) : [])) {
+      const a = this.data.albums[id];
+      for (const g of (a && a.genres) || []) sum.set(g.name, (sum.get(g.name) || 0) + g.w);
+    }
+    const top = [...sum].sort((x, y) => y[1] - x[1]).slice(0, 8);
+    return top.map(([name, w]) => ({ name, w: Math.round((w / top[0][1]) * 100) / 100 }));
+  }
+
+  /**
+   * The album you created that a playing track is on, or null: { album, track }
+   * (`track` null when the album is named but doesn't list the song). A track
+   * that names the album is on it; one that names no album (a video, a file
+   * without tags) is matched by song and artist. A track that names another
+   * album is left to the usual matching.
+   */
+  claimCreated(p) {
+    if (!p || !p.track) return null;
+    const list = Object.values(this.data.albums).filter(isCustom);
+    if (!list.length) return null;
+    const k = trackKey(p.track);
+    const who = nameKey(p.artist);
+    const said = low(p.album);
+    const by = (a, t) => nameKey((t && t.artist) || a.artist);
+    for (const a of list) {
+      if (said && low(a.title) !== said) continue;
+      const t = a.tracks.find((x) => trackKey(x.title) === k && Boolean(p.artist) && compatible(by(a, x), who)) || null;
+      if (t) return { album: a, track: t };
+      if (said && (compatible(by(a), who) || a.tracks.some((x) => compatible(by(a, x), who)))) return { album: a, track: null };
+    }
+    return null;
+  }
+
   rememberHeard(a, heard) {
     if (!Array.isArray(a.heardAs)) a.heardAs = [];
     const same = (h) => low(h.track) === low(heard.track) && low(h.artist) === low(heard.artist) && low(h.album) === low(heard.album);
@@ -278,6 +380,7 @@ class Store extends EventEmitter {
    */
   release(id, found = null) {
     const a = this.data.albums[id];
+    if (isUnreleasedAlbum(a)) return this.releaseAlbum(a, found);
     if (!a || !isUnreleased(a)) return null;
     const f = found && cleanAlbum({ ...found, rating: null, review: '', plays: 0 });
     a.type = f && f.type && !isUnreleased(f) ? f.type : 'Single';
@@ -294,6 +397,33 @@ class Store extends EventEmitter {
       if (dup) { this.mergeInto(dup, a); this.changed(); return dup.id; }
     }
     delete a.playerCover;
+    this.changed();
+    return a.id;
+  }
+
+  /**
+   * An unreleased album you created came out. With `found`, its release on
+   * MusicBrainz, it stops being yours to define and becomes that release: its
+   * name, year, genres and track list are looked up like any album's, and it
+   * merges into the release if that is already in the library. Scores are
+   * kept by song, so the songs that made the release keep theirs. A cover you
+   * chose stays until you go back to the original. Without `found`, it just
+   * stops being marked unreleased and stays an album you created.
+   */
+  releaseAlbum(a, found = null) {
+    const f = found && cleanAlbum({ ...found, rating: null, review: '', plays: 0 });
+    if (!f || !f.mbid) {
+      a.type = String(a.type || '').split(/\s*·\s*/).filter((x) => x && !/^unreleased$/i.test(x)).join(' · ') || 'Album';
+      this.changed();
+      return a.id;
+    }
+    delete a.custom;
+    Object.assign(a, { mbid: f.mbid, title: f.title, artist: f.artist, key: f.key, type: f.type || 'Album', enrich: 'pending', autoFor: '', ...noTracks() });
+    if (f.year) a.year = f.year;
+    if (f.image) Object.assign(a, { autoImage: f.image, autoBy: covers.providerOf(f.image) });
+    syncImage(a);
+    const dup = Object.values(this.data.albums).find((x) => x.id !== a.id && x.mbid === a.mbid);
+    if (dup) { this.mergeInto(dup, a); this.changed(); return dup.id; }
     this.changed();
     return a.id;
   }
@@ -390,6 +520,13 @@ class Store extends EventEmitter {
   editTracks(id, tracks) {
     const a = this.data.albums[id];
     if (!a || !Array.isArray(tracks)) return false;
+    this.putTracks(a, tracks);
+    this.changed();
+    return true;
+  }
+
+  /** Give an album your track list. On an album you created every track is yours; a track's artist is kept only when it isn't the album's. */
+  putTracks(a, tracks) {
     for (const t of tracks) {
       const from = t && t.from ? trackKey(cleanText(t.from)) : '';
       const to = trackKey(cleanText(t && t.title));
@@ -398,19 +535,21 @@ class Store extends EventEmitter {
         delete a.trackRatings[from];
       }
     }
-    a.tracks = tracks.slice(0, MAX_TRACKS).map((t) => ({ ...cleanTrack(t), own: Boolean(t && t.own) }))
-      .filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t }));
+    a.tracks = tracks.slice(0, MAX_TRACKS).map((t) => {
+      const c = cleanTrack(t);
+      if (c.artist && low(c.artist) === low(a.artist)) delete c.artist;
+      return { ...c, own: isCustom(a) || Boolean(t && t.own) };
+    }).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t }));
     a.tracksEdited = true;
     a.trackState = a.tracks.length ? 'done' : 'none';
-    this.changed();
-    return true;
   }
 
   /** Drop your track list and fetch MusicBrainz's again. */
   resetTracks(id) {
     const a = this.data.albums[id];
     if (!a) return false;
-    Object.assign(a, isUnreleased(a) ? oneSong(a.title) : noTracks());
+    // An album you created has no list but yours: clearing it leaves it empty.
+    Object.assign(a, isCustom(a) ? { tracks: [], trackState: 'none', tracksEdited: true } : isUnreleased(a) ? oneSong(a.title) : noTracks());
     this.changed();
     return true;
   }
@@ -446,13 +585,24 @@ class Store extends EventEmitter {
     return true;
   }
 
-  /** Next album whose automatic cover hasn't been looked up for this provider. Waits for genre tagging, which finds the MusicBrainz match. An unreleased single keeps the cover it came with. */
+  /** Next album whose automatic cover hasn't been looked up for this provider. Waits for genre tagging, which finds the MusicBrainz match. An unreleased single keeps the cover it came with, and an album you created the one you gave it. */
   nextCoverPending(provider) {
-    return Object.values(this.data.albums).find((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending' && !isUnreleased(a)) || null;
+    return Object.values(this.data.albums).find((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending' && !isUnreleased(a) && !isCustom(a)) || null;
   }
 
   coverPendingCount(provider) {
-    return Object.values(this.data.albums).filter((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending' && !isUnreleased(a)).length;
+    return Object.values(this.data.albums).filter((a) => !a.customImage && a.autoFor !== provider && a.enrich !== 'pending' && !isUnreleased(a) && !isCustom(a)).length;
+  }
+
+  /** The cover an album you created starts with: another album's (a link), when you didn't choose one. */
+  setStartCover(id, url) {
+    const a = this.data.albums[id];
+    const image = cleanImage(url);
+    if (!a || !image) return false;
+    Object.assign(a, { autoImage: image, autoBy: covers.providerOf(image) });
+    syncImage(a);
+    this.changed();
+    return true;
   }
 
   /** Record what the cover finder found ({ image, by }; image '' when nothing). */
@@ -495,6 +645,20 @@ class Store extends EventEmitter {
     for (const raw of albums) {
       const a = cleanAlbum(raw);
       if (!a) continue;
+      // An album its owner created comes in as one: with its own track list, and never matched to a release.
+      if (raw && raw.custom) {
+        const res = this.createAlbum({ ...raw, genres: a.genres }, source);
+        if (res.error) continue;
+        const mine = this.data.albums[res.id];
+        if (!res.existing) {
+          added++;
+          if (a.image) Object.assign(mine, { autoImage: a.image, autoBy: covers.providerOf(a.image) });
+          syncImage(mine);
+        }
+        if (a.rating && !mine.rating) { mine.rating = a.rating; mine.ratedAt = a.ratedAt || Date.now(); rated++; } else if (a.rating) kept++;
+        if (a.review && !mine.review) mine.review = a.review;
+        continue;
+      }
       const existing = this.find(a);
       if (!existing) {
         const id = newId();
@@ -602,9 +766,11 @@ class Store extends EventEmitter {
         // Covers saved on this computer can't travel with the file.
         title: a.title, artist: a.artist, year: a.year, type: a.type || '', mbid: a.mbid, image: covers.isLocal(a.image) ? '' : a.image,
         genres: a.genres, rating: a.rating, plays: a.plays || 0,
+        // An album you created isn't on MusicBrainz as you have it, so its track list goes along.
+        ...(isCustom(a) ? { custom: true, tracks: a.tracks.map((t) => ({ title: t.title, ms: t.ms, ...(t.artist ? { artist: t.artist } : {}) })) } : {}),
       })),
     };
   }
 }
 
-module.exports = { Store, albumKey, cleanAlbum, isUnreleased, UNRELEASED_TYPE };
+module.exports = { Store, albumKey, cleanAlbum, isUnreleased, isCustom, isUnreleasedAlbum, UNRELEASED_TYPE };

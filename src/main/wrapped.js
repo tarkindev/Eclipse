@@ -195,6 +195,9 @@ function compute({ year, albums, plays, info, gaveUp }) {
     const ak = nameKey(r.artist);
     if (!firstByArtist.has(ak)) firstByArtist.set(ak, p.t);
     if (!firstByAlbum.has(r.key)) firstByAlbum.set(r.key, p.t);
+    // A song that is also on an album you created (or, from one, on the album it came from): that album hears it too.
+    const shared = resolver.also(p, r);
+    for (const a of shared) if (!firstByAlbum.has(`lib:${a.id}`)) firstByAlbum.set(`lib:${a.id}`, p.t);
     if (p.t < start) continue;
 
     count++; totalMs += p.ms;
@@ -209,6 +212,14 @@ function compute({ year, albums, plays, info, gaveUp }) {
     e.plays++; e.ms += p.ms; e.months[month]++;
     const tk = trackKey(p.track);
     e.tracks.set(tk, (e.tracks.get(tk) || 0) + 1);
+    // Both albums get the play. The year's totals, artists and songs count it once.
+    for (const a of shared) {
+      const k = `lib:${a.id}`;
+      let o = ents.get(k);
+      if (!o) { o = { key: k, lib: a, title: a.title, artist: a.artist, plays: 0, ms: 0, tracks: new Map(), months: new Array(11).fill(0) }; ents.set(k, o); }
+      o.plays++; o.ms += p.ms; o.months[month]++;
+      o.tracks.set(tk, (o.tracks.get(tk) || 0) + 1);
+    }
 
     let ar = artists.get(ak);
     if (!ar) { ar = { key: ak, name: r.artist, plays: 0, ms: 0, months: new Array(11).fill(0), albums: new Map() }; artists.set(ak, ar); }
