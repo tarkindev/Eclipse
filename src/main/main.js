@@ -274,8 +274,8 @@ function registerShortcuts(shortcuts) {
 }
 
 // ---------------------------------------------------------------------------
-// Discord status: what's playing (with your rating of its album) or which
-// view is open. Off until turned on under Import & share.
+// Discord status: what's playing when it's in your library (with your rating
+// of it), otherwise which view is open. Off until turned on under Import & share.
 // ---------------------------------------------------------------------------
 // Which Discord application to use: one saved in the app, then config.local.json, then Eclipse's own.
 function discordApp() {

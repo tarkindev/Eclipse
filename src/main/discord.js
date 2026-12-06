@@ -51,13 +51,15 @@ const VIEW_DETAILS = {
 
 /**
  * The activity to show, or null to show nothing.
- * Playing music wins; otherwise Eclipse shows which view is open.
+ * Music from your library wins: `album` is the library entry for what's
+ * playing (its album, or the unreleased single itself). Anything else that
+ * plays stays off your profile, and Eclipse shows which view is open.
  * @param {{ media: object, album: object|null, view: { name: string, comparing: boolean },
  *           prefs: { showListening: boolean, showRatings: boolean }, since: number, rated: number }} input
  */
 function buildActivity({ media, album, view, prefs, since, rated }) {
-  if (prefs.showListening && media && media.status === 'active' && media.playing && media.title) {
-    const rating = prefs.showRatings && album && album.rating ? stars(album.rating) : '';
+  if (prefs.showListening && album && media && media.status === 'active' && media.playing && media.title) {
+    const rating = prefs.showRatings && album.rating ? stars(album.rating) : '';
     const by = media.artist ? `by ${media.artist}` : '';
     const state = rating ? [text(by, 128 - rating.length - 3), rating].filter(Boolean).join(' · ') : by;
     const activity = {
@@ -66,15 +68,15 @@ function buildActivity({ media, album, view, prefs, since, rated }) {
       state: text(state),
       assets: {
         // Covers saved on this computer can't be shown on Discord.
-        large_image: (album && /^https:/.test(album.image || '') && album.image) || FALLBACK_IMAGE,
-        large_text: text(media.album || (album && album.title) || 'Eclipse'),
+        large_image: (/^https:/.test(album.image || '') && album.image) || FALLBACK_IMAGE,
+        large_text: text(media.album || album.title || 'Eclipse'),
       },
     };
     if (media.durationMs > 0) {
       const start = Math.round((media.receivedAt - media.positionMs) / 1000) * 1000;
       activity.timestamps = { start, end: start + media.durationMs };
     }
-    if (album && album.mbid) {
+    if (album.mbid) {
       activity.buttons = [{ label: 'Album on MusicBrainz', url: `https://musicbrainz.org/release-group/${album.mbid}` }];
     }
     return activity;
