@@ -76,6 +76,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 
 - `prefs.json`: preferences such as the Discord status switches, the cover source and whether the play log is on.
 - `covers`: covers you added from your computer.
+- `discord-covers.json`: the public links of those covers, once uploaded for the Discord status.
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
 - `history.json`: Spotify and Apple Music history you imported.
 - `spotify-sync.json` and `spotify-token.bin`: plays from Spotify sync, and its encrypted sign-in, when you've connected it.
@@ -201,7 +202,7 @@ To change one album's cover, open it and click **Change cover** on the artwork (
 - **Apple Music** and **Deezer:** search results for the album. Edit the search if the name differs there.
 - **Your own:** choose an image file, paste one with Ctrl+V, drop one onto the picker, or use an image link (https only). You can also drop an image straight onto the cover in the album panel.
 
-Images you add from your computer are scaled to at most 1200 px and saved in `%APPDATA%\eclipse\covers`. They show in Eclipse and on share cards, but Discord and exported profiles can't use them, so those show no cover for that album. Covers you picked never change automatically. **Use original cover** in the picker goes back to the automatic one.
+Images you add from your computer are scaled to at most 1200 px and saved in `%APPDATA%\eclipse\covers`. They show in Eclipse, on share cards and in your Discord status (see below). Exported profiles can't use them, so those show no cover for that album. Covers you picked never change automatically. **Use original cover** in the picker goes back to the automatic one.
 
 ## How the taste map is built
 
@@ -262,7 +263,7 @@ Cards use the app's palette: black, white and grays, with color only in the artw
 
 Eclipse can set your Discord status (Rich Presence) through the Discord desktop app running on the same computer. It's off until you turn it on under **Import & share → Discord status**.
 
-- **While music from your library plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. Its cover is shown (unless it's an image from your computer) and others see an **Album on MusicBrainz** button. Music counts as yours when its album is in your library, or when the song is one of your unreleased singles.
+- **While music from your library plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. Its cover is shown and others see an **Album on MusicBrainz** button. Music counts as yours when its album is in your library, or when the song is one of your unreleased singles.
 - **Otherwise:** *Playing Eclipse*, with the view you have open (library, taste map, comparing tastes, taste profile or importing) and how many albums you've rated. That includes music playing that isn't in your library: it never shows on your profile. The names of friends you compare with are never shown.
 
 Switches let you hide what's playing or your ratings. Turning the status off clears it. Discord also clears it when Eclipse closes.
@@ -278,7 +279,9 @@ To show a different name or artwork, use your own application:
 
 An ID saved in the app comes first, then `discord.clientId` in `config.local.json`, then Eclipse's own. The built-in ID is in `src/main/discord.js` (`DEFAULT_CLIENT_ID`). It isn't a secret: Discord shows it to anyone who sees the status.
 
-Eclipse talks to Discord only through Discord's local pipe on your computer. If Discord isn't open, Eclipse keeps trying every 15 seconds. Spotify sets its own Discord status, so with Spotify you may see both.
+Discord can only show a cover from a public link. The first time a cover you added from your computer is in your status, Eclipse uploads a copy (at most 512 px) to [catbox.moe](https://catbox.moe), anonymously, and shows the Eclipse logo until it's done. The link is saved in `discord-covers.json`, so each cover is uploaded once. Anyone with the link can see the image; nothing else is sent. A failed upload is tried again after 10 minutes.
+
+Apart from those uploads, Eclipse talks to Discord only through Discord's local pipe on your computer. If Discord isn't open, Eclipse keeps trying every 15 seconds. Spotify sets its own Discord status, so with Spotify you may see both.
 
 ## Keyboard shortcuts
 
@@ -333,6 +336,7 @@ src/                   the app code; ships as code updates
     spotifysync.js     Spotify sync: sign-in (PKCE) and recently played tracks
     share.js           share cards: artwork fetching and saving PNGs
     discord.js         Discord status over Discord's local IPC pipe
+    publiccovers.js    uploads local covers to catbox.moe so the Discord status can show them
     prefs.js           app preferences (prefs.json next to the library)
     config.js          reads config.local.json
   preload.js           safe bridge between the window and the main process
