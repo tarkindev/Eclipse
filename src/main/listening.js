@@ -310,4 +310,4 @@ function trackScores(albums) {
   return out;
 }
 
-module.exports = { nameKey, trackKey, compatible, Artists, Resolver, albumPlays, trackScores, trackArtist };
+module.exports = { nameKey, trackKey, compatible, Artists, Resolver, albumPlays, trackScores, trackArtist, isSingle };
