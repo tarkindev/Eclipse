@@ -9,6 +9,7 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
+- **Unreleased singles.** Rate songs that never came out officially (leaks, loosies, demos) from what's playing or from a SoundCloud or YouTube link. Each is a single of its own, marked Unreleased, until it comes out.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
 
 Built with Electron and plain HTML, CSS and JavaScript.
@@ -85,6 +86,22 @@ Ratings are stored on a 1–10 scale and shown as half stars. In the album panel
 
 Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The title bar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
 
+## Unreleased singles
+
+A song that never came out officially isn't on MusicBrainz or the streaming services, so search can't find it. Add it one of two ways:
+
+- **From what's playing.** On Home, a track that names no album (a video in a browser tab, a file without tags) has a **Rate this song** button; the strip at the bottom of the other screens has one too. A track that does name an album has **It's an unreleased song** next to the album button.
+- **From a link.** Paste a SoundCloud or YouTube link to a song into the search box. If MusicBrainz lists the song, its single and album are offered first, as with any song link, and the song as an unreleased single after them.
+
+Either way, Eclipse first shows its reading of the song and the artist for you to check. A video's title is often "Artist - Song (Unreleased) [prod. X]" and its artist the channel that posted it; Eclipse strips the usual additions and keeps version marks such as "(OG)" or "(V2)".
+
+An unreleased single is a library entry like any single, marked **Unreleased** on its cover and in its panel: its own stars and review, a 1–10 score for the song, and a place in your taste profile, the map and Wrapped. Type "unreleased" in the search box to list them. A few things work differently:
+
+- **Genres** are its artist's on MusicBrainz, since the song has none of its own.
+- **Cover.** It keeps the picture it came with (the link's, or the player's). The automatic cover finder leaves it alone; change it in the cover picker as usual.
+- **Plays.** The play log normally skips tracks with no album name. An unreleased single in your library is the exception: Eclipse remembers what the player called it and logs its plays under the name you gave it. Plays count from when you add it.
+- **It's out now.** When the song is released, click **It's out now** in its panel. Eclipse looks for the release on MusicBrainz. **Use this release** turns the entry into the official single: your rating, review and score stay, and its year, cover, genres and track list come in. If the song came out on an album instead, you can add the album; the single's rating shows as that track's score until you score the track yourself. **Just unmark it** only drops the mark. Adding the official single from search does the same as **Use this release**.
+
 ## Track lists
 
 Each album's panel lists its tracks: number, title and length. The list is the album's original edition on MusicBrainz, which means the earliest official release, without the bonus tracks of later ones. Lists are fetched in the background after genres, one album every second or two, and the title bar shows how many are left. Opening an album moves it to the front. An album MusicBrainz can't match has no track list.
@@ -95,7 +112,7 @@ With [listening history](#listening-history), each track shows how many times yo
 
 Wrapped's listening slides and the play counts beside tracks come from these sources. All of them stay on your computer, and all but the play log are optional.
 
-- **The play log.** While Eclipse is open it notes what plays in Windows media controls: the track, artist, album, app and how long you listened. A play counts once you've listened for 30 seconds, and only when the app reports an album name (many browser tabs don't). The log is on unless you turn it off under **Import & share → Listening history**, where you can also clear it. Turning it off keeps what's already logged.
+- **The play log.** While Eclipse is open it notes what plays in Windows media controls: the track, artist, album, app and how long you listened. A play counts once you've listened for 30 seconds, and only when the app reports an album name (many browser tabs don't), except for [unreleased singles](#unreleased-singles) in your library. The log is on unless you turn it off under **Import & share → Listening history**, where you can also clear it. Turning it off keeps what's already logged.
 - **Spotify sync.** Picks up what you play on Spotify on any device, your phone included. While Eclipse is open it asks Spotify for your recently played tracks when it starts and every 15 minutes (or click **Sync now**). It's off until you connect, under **Import & share → Listening history → Spotify sync**. Spotify needs an app of your own to sign in to, which is free:
   1. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), click **Create app**. Add `http://127.0.0.1:43827/callback` as a Redirect URI and tick **Web API**.
   2. Copy the app's **Client ID** into Eclipse and click **Save** (or put it in `spotify.clientId` in `config.local.json`).
@@ -243,7 +260,7 @@ In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to t
 
 Eclipse uses [`win-media-control-enhanced`](https://www.npmjs.com/package/win-media-control-enhanced) (MIT) to read the current Windows media session and send play/pause, next and previous to it, through PowerShell scripts, so there's nothing native to compile. Artwork is read by `src/main/smtc-artwork.ps1`, one long-running PowerShell process that compiles a few lines of C# against Windows metadata already on the system. These processes run with `-ExecutionPolicy Bypass` for that process only. No system setting is changed.
 
-**Rate this album** matches the playing track's artist and album name on MusicBrainz. Some apps (many browser tabs) don't report an album name. For those, search for the album in the Library instead.
+**Rate this album** matches the playing track's artist and album name on MusicBrainz. Some apps (many browser tabs) don't report an album name. For those, search for the album in the Library instead, or use **Rate this song** if it's a song that never came out (see [Unreleased singles](#unreleased-singles)).
 
 ## Project layout
 
@@ -263,6 +280,7 @@ src/                   the app code; ships as code updates
     musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
     plays.js           listening history: the play log and imported Spotify and Apple Music history
     listening.js       matches plays to albums and tracks
+    links.js           adds from a pasted link: Apple Music, Spotify, Deezer, Bandcamp, MusicBrainz, SoundCloud, YouTube
     wrapped.js         a year's Wrapped: the numbers, when it's out, the tags it leaves
     covers.js          cover providers, automatic covers and covers you add
     previews.js        song previews for Wrapped, from Apple Music and Deezer
@@ -284,6 +302,7 @@ src/                   the app code; ships as code updates
     genres.js          genre families and taste-similarity math
     share.js           share cards (canvas renderer) and the share sheet
     covers.js          the cover picker
+    unreleased.js      the sheet that adds an unreleased single, from what's playing or a link
     home.js            Home: what's playing as a record with a song on every orbit, recently rated, what's left to rate
     library.js, map.js, taste.js, import.js   one file per view
     player.js          the strip at the bottom that shows what's playing on every screen but Home

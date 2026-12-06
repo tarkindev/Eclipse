@@ -1,11 +1,12 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Wrapped, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, Unreleased, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
 
 // Library: your albums, plus search (MusicBrainz) to add albums, EPs and
 // singles. The search box is the one in the title bar: typing in it from any
 // screen brings you here. Paste a link to an album, single or song from Apple Music, Spotify,
-// Deezer, Bandcamp or MusicBrainz to add it from there instead.
+// Deezer, Bandcamp or MusicBrainz to add it from there instead, or a SoundCloud or YouTube
+// link to a song, which can also go in as an unreleased single.
 (() => {
   const view = $('view-library');
   const PAGE = 120;
@@ -136,7 +137,7 @@
   const cardCache = new Map();
   function card(a) {
     const tag = Wrapped.tagsFor(a.id)[0];
-    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}|${tag ? `${tag.year}${tag.short}` : ''}`;
+    const key = `${a.rating}|${a.image}|${a.title}|${a.artist}|${a.type}|${tag ? `${tag.year}${tag.short}` : ''}`;
     const hit = cardCache.get(a.id);
     if (hit && hit.key === key) return hit.node;
     const node = buildCard(a);
@@ -148,6 +149,7 @@
     const art = sleeve(a);
     const pill = Wrapped.cardPill(a.id); // what a Wrapped you've opened said about this album
     if (pill) art.querySelector('.cover').append(pill);
+    if (Unreleased.is(a)) art.querySelector('.cover').append(h('span', { class: 'unreleased-pill', text: 'Unreleased' }));
     return h('button', { class: 'album-card', 'data-id': a.id, title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
       art,
       h('span', { class: 'card-title', text: a.title }),
@@ -157,9 +159,11 @@
   }
 
   function resultRow(r) {
-    const mine = App.albums.find((a) => a.mbid === r.mbid) || App.findByKey(r.artist, r.title);
+    const mine = (r.mbid && App.albums.find((a) => a.mbid === r.mbid)) || App.findByKey(r.artist, r.title);
     const add = async () => {
       if (mine) { Drawer.open(mine.id); return; }
+      // The song as it is, never released: its artist and title are a reading of the page, so check them first.
+      if (r.role === 'unreleased') { Unreleased.fromLink(r, link.result && link.result.service); return; }
       const res = await eclipse.albums.add(r);
       if (!res.ok || !res.id) { toast(res.error || `Couldn’t add that ${/^single/i.test(r.type || '') ? 'single' : 'album'}`); return; }
       // The library update arrives a moment later; open once it has.
@@ -248,12 +252,19 @@
     } else if (link.status === 'error') {
       parts.push(h('p', { class: 'muted', text: link.error }));
     } else if (link.result) {
-      const r = link.result;
+      // A song whose release is already in your library isn't offered again as unreleased.
+      const out = (x) => { const mine = x.role === 'unreleased' && App.findByKey(x.artist, x.title); return Boolean(mine) && !Unreleased.is(mine); };
+      const r = { ...link.result, results: link.result.results.filter((x) => !out(x)) };
       if (r.kind === 'song') {
         const both = r.results.length > 1;
-        parts.push(h('p', { class: 'muted link-note', text: both
-          ? `“${r.song}” is a song. Add its single, or the album it’s on.`
-          : `“${r.song}” is a song. ${r.results[0].role === 'single' ? 'This is its single.' : 'It wasn’t released as a single; this is the album it’s on.'}` }));
+        const loose = r.results.some((x) => x.role === 'unreleased');
+        parts.push(h('p', { class: 'muted link-note', text: loose
+          ? (both
+            ? `“${r.song}” looks like a song that’s out. Add its release, or keep it as an unreleased single if this is a different recording.`
+            : `MusicBrainz doesn’t list “${r.song}”, so it can go in as an unreleased single.`)
+          : both
+            ? `“${r.song}” is a song. Add its single, or the album it’s on.`
+            : `“${r.song}” is a song. ${r.results[0].role === 'single' ? 'This is its single.' : 'It wasn’t released as a single; this is the album it’s on.'}` }));
       }
       parts.push(h('ul', { class: 'results' }, r.results.map(resultRow)));
     }

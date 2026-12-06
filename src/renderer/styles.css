@@ -1257,6 +1257,50 @@ body[data-view="home"] .toast { bottom: var(--space-5); }
 .cover-drop-title { font-size: var(--text-md); font-weight: 500; color: var(--color-text); }
 .cover-sheet.is-dragging .cover-drop { border-color: var(--color-light); background: var(--color-fill); }
 .cover-status { flex: none; min-height: 18px; font-size: var(--text-xs); color: var(--color-text-tertiary); text-align: center; }
+
+/* The unreleased single sheet: Eclipse's reading of a song's name, to check before it's added. */
+.song-sheet {
+  width: min(520px, calc(100vw - 48px));
+  max-width: none;
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-xl);
+  background: var(--color-sheet);
+  color: var(--color-text);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7);
+}
+.song-sheet[open] { display: flex; flex-direction: column; gap: var(--space-3); animation: sheet-in var(--dur-slow) var(--ease-spring); }
+.song-sheet::backdrop { background: rgba(0, 0, 0, 0.66); animation: fade-in var(--dur-base) var(--ease-standard); }
+.song-sheet .muted { line-height: 1.45; }
+.song-form { display: flex; align-items: flex-start; gap: var(--space-4); }
+.song-form > .cover { flex: none; width: 124px; }
+.song-fields { display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; }
+.song-sheet .cover-status { text-align: left; }
+.song-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+
+/* A song that never came out, marked on its cover in the grid. */
+.unreleased-pill {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 3px 8px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: rgba(13, 13, 13, 0.82);
+  color: var(--color-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
+/* "It's out now": the release MusicBrainz lists for an unreleased single. */
+.release-row { display: flex; align-items: center; gap: var(--space-3); }
+.release-row .button { flex: none; }
+.release-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .covers-choices .share-choice { min-height: 0; justify-content: flex-start; align-items: flex-start; padding: var(--space-3); text-align: left; }
 .covers-choices .share-choice-note { line-height: 1.4; }
 

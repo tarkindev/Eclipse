@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped */
+/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH */
 
 // ---------------------------------------------------------------------------
@@ -225,13 +225,15 @@ const Drawer = (() => {
   // The song whose 1–10 picker is open ({ id, title }), and a score button to put focus back on after a redraw.
   let picking = null;
   let refocus = null;
+  // An unreleased single being checked for its release: { id, status: 'loading' | 'done' | 'error', single, album, error }.
+  let out = null;
 
   const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}`).join('\u0001');
   const sig = (a) => (a ? JSON.stringify([a.id, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
 
   function close() {
     if (saveReview) saveReview.flush();
-    openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null;
+    openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null; out = null;
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     el.inert = true;
@@ -241,7 +243,7 @@ const Drawer = (() => {
   function open(id, { focus = 'rating' } = {}) {
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
-    if (openId !== id) { edit = null; picking = null; refocus = null; }
+    if (openId !== id) { edit = null; picking = null; refocus = null; out = null; }
     openId = id; external = null; renderedSig = ''; tracksAll = false;
     render();
     el.classList.add('is-open');
@@ -580,6 +582,71 @@ const Drawer = (() => {
     redrawTracks(a.id);
   }
 
+  // ------------------------------------------------- an unreleased single comes out
+  /** Look for the release of an unreleased single: its single, and the album it's on. */
+  async function findRelease(a) {
+    out = { id: a.id, status: 'loading' };
+    redrawRelease(a.id);
+    const res = await eclipse.albums.findRelease(a.id);
+    if (!out || out.id !== a.id) return;
+    out = res && res.ok ? { id: a.id, status: 'done', single: res.single, album: res.album } : { id: a.id, status: 'error', error: (res && res.error) || 'Couldn’t search MusicBrainz.' };
+    redrawRelease(a.id);
+  }
+
+  function redrawRelease(id) {
+    const a = App.byId.get(id);
+    const slot = el.querySelector('.drawer-release');
+    if (!a || !slot || openId !== id) return;
+    slot.className = out && out.id === id ? 'drawer-section drawer-release' : 'drawer-release';
+    fill(slot, releaseParts(a));
+    slot.scrollIntoView({ block: 'nearest' });
+    const first = slot.querySelector('.button');
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  /** What "It's out now" found, and what to do with it. */
+  function releaseParts(a) {
+    if (!out || out.id !== a.id) return [];
+    const stop = () => { out = null; redrawRelease(a.id); };
+    const become = async (found) => {
+      const res = await eclipse.albums.release(a.id, found);
+      out = null;
+      if (!res || !res.ok) { toast((res && res.error) || 'That didn’t work'); redrawRelease(a.id); return; }
+      toast(found ? `${a.title} is now the released single` : `${a.title} is no longer marked unreleased`);
+      if (res.id !== a.id) open(res.id); // it was already in the library: the two became one
+    };
+    const row = (r, sub, button) => h('div', { class: 'release-row' },
+      cover(r, 'cover-sm'),
+      h('span', { class: 'result-text' }, h('span', { class: 'result-title', text: r.title, title: r.title }), h('span', { class: 'result-sub', text: sub })),
+      button);
+    const head = (note) => h('h3', { class: 'label' }, 'It’s out now', h('span', { class: 'label-note', text: note }));
+    const plain = h('button', { class: 'button button-quiet', onclick: () => become(null) }, 'Just unmark it');
+    const cancel = h('button', { class: 'button button-quiet', onclick: stop }, 'Cancel');
+    if (out.status === 'loading') return [head('Looking on MusicBrainz…')];
+    if (out.status === 'error') {
+      return [head(''), h('p', { class: 'muted', text: out.error }),
+        h('div', { class: 'release-actions' }, h('button', { class: 'button', onclick: () => findRelease(a) }, 'Try again'), plain, cancel)];
+    }
+    const { single, album } = out;
+    const have = album && (App.albums.find((x) => x.mbid === album.mbid) || App.findByKey(album.artist, album.title));
+    return [
+      head(single || album ? 'Found on MusicBrainz' : ''),
+      single && row(single, [single.artist, single.year, 'the single'].filter(Boolean).join(', '),
+        h('button', { class: 'button button-sm', onclick: () => become(single) }, 'Use this release')),
+      album && row(album, [album.artist, album.year, 'the album it’s on'].filter(Boolean).join(', '),
+        have ? h('button', { class: 'button button-sm', onclick: () => open(have.id) }, 'Open')
+          : h('button', { class: 'button button-sm', onclick: async () => {
+            const res = await eclipse.albums.add(album);
+            if (res && res.ok) { toast(`Added ${album.title}. Your rating of the song shows on its track`); redrawRelease(a.id); } else toast('Couldn’t add that album');
+          } }, 'Add the album')),
+      h('p', { class: 'muted', text: single
+        ? 'Using the release keeps your rating, review and score, and brings in its year, cover and track list.'
+        : album
+          ? 'It didn’t come out as a single. Add the album to rate it as a whole; this entry keeps the song’s own rating.'
+          : 'MusicBrainz doesn’t list it yet. New releases can take a few days to appear there.' }),
+      h('div', { class: 'release-actions' }, plain, cancel)];
+  }
+
   /** What a Wrapped you've opened said about this album. */
   function wrappedSection(a) {
     const tags = Wrapped.tagsFor(a.id);
@@ -633,6 +700,7 @@ const Drawer = (() => {
     review.addEventListener('input', () => saveReview());
     review.addEventListener('blur', () => saveReview.flush());
 
+    const unreleased = Unreleased.is(a);
     let removeArmed = false;
     const removeBtn = h('button', {
       class: 'button button-quiet',
@@ -653,15 +721,20 @@ const Drawer = (() => {
       h('div', { class: 'drawer-section' },
         h('h3', { class: 'label' }, 'Genres',
           a.enrich === 'pending' && h('span', { class: 'label-note', text: 'Looking up…' }),
-          a.enrich === 'none' && !a.genres.length && h('span', { class: 'label-note', text: 'Not found on MusicBrainz' })),
+          a.enrich === 'none' && !a.genres.length && h('span', { class: 'label-note', text: unreleased ? 'MusicBrainz has none for this artist' : 'Not found on MusicBrainz' })),
         genreChips(a, true)),
       wrappedSection(a),
       tracksSection(a),
+      // An unreleased single that has come out: what MusicBrainz lists for it now.
+      unreleased && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),
       h('div', { class: 'drawer-actions' },
         a.rating && Share.button('album', { id: a.id }),
-        h('button', { class: 'button', onclick: () => eclipse.openInSpotify(`${a.artist} ${a.title}`) }, 'Find on Spotify'),
+        // A song that never came out isn't on Spotify; it has the page it was added from, if any.
+        !unreleased && h('button', { class: 'button', onclick: () => eclipse.openInSpotify(`${a.artist} ${a.title}`) }, 'Find on Spotify'),
+        unreleased && a.link && h('button', { class: 'button', onclick: () => eclipse.openExternal(a.link) }, 'Open its page'),
+        unreleased && h('button', { class: 'button', title: 'Look for its release on MusicBrainz', onclick: () => findRelease(a) }, 'It’s out now'),
         a.mbid && h('button', { class: 'button', onclick: () => eclipse.openExternal(`https://musicbrainz.org/release-group/${a.mbid}`) }, 'MusicBrainz'),
-        h('button', { class: 'button', onclick: () => { eclipse.albums.retag(a.id); toast('Re-tagging from MusicBrainz'); } }, 'Re-tag')),
+        h('button', { class: 'button', onclick: () => { eclipse.albums.retag(a.id); toast(unreleased ? 'Looking up the artist’s genres' : 'Re-tagging from MusicBrainz'); } }, 'Re-tag')),
       h('div', { class: 'drawer-actions' }, removeBtn)));
   }
 

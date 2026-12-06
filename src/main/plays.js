@@ -144,6 +144,9 @@ class Plays extends EventEmitter {
     this.cur = null;
     this.version = 0;
     this.merged = null;
+    // Set by the app: (state) => { track, artist, album } for a playing track
+    // the library names itself (an unreleased single), or null.
+    this.claim = null;
   }
 
   load() {
@@ -231,20 +234,27 @@ class Plays extends EventEmitter {
     }
     if (stale) { if (cur) cur.playing = false; return; }
     // Only tracks that name their album are logged, which keeps videos out.
-    const active = this.enabled && state && state.status === 'active' && state.title && state.artist && state.album;
-    if (!active) { this.finish(); return; }
+    // An unreleased single in the library is the exception: it has no album to
+    // name, and a player's title for it is often a video's, so it is logged
+    // under the library's names for it, as a single named after its song.
+    const on = this.enabled && state && state.status === 'active' && state.title;
+    const claimed = (on && this.claim && this.claim(state)) || null;
+    if (!on || !(claimed || (state.artist && state.album))) { this.finish(); return; }
+    const names = claimed
+      ? { track: clean(claimed.track), artist: clean(claimed.artist), albumArtist: '', album: clean(claimed.album) }
+      : { track: clean(state.title), artist: clean(state.artist), albumArtist: clean(state.albumArtist), album: clean(state.album) };
     const position = (Number(state.positionMs) || 0) + (state.playing ? Math.max(0, now - (Number(state.receivedAt) || now)) : 0);
     // The same track starting over (repeat, or a second listen) is a new play.
     const restarted = cur && cur.key === state.trackKey && cur.ms >= MIN_PLAY_MS && position < 10_000 && cur.position > position + 20_000;
     if (!cur || cur.key !== state.trackKey || restarted) {
       this.finish();
       this.cur = {
-        key: state.trackKey, t: now, at: now, ms: 0, playing: Boolean(state.playing), position,
-        track: clean(state.title), artist: clean(state.artist), albumArtist: clean(state.albumArtist), album: clean(state.album),
+        key: state.trackKey, t: now, at: now, ms: 0, playing: Boolean(state.playing), position, ...names,
         app: clean(state.appName, 60) || 'Other', dur: Number(state.durationMs) || 0,
       };
       return;
     }
+    Object.assign(cur, names); // the song may have been added to the library while it played
     cur.playing = Boolean(state.playing);
     cur.position = position;
     if (state.durationMs) cur.dur = Number(state.durationMs);
