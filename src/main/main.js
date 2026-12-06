@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { MediaService } = require('./media');
 const { loadConfig, configPath } = require('./config');
-const { Store } = require('./store');
+const { Store, isUnreleased } = require('./store');
 const mb = require('./musicbrainz');
 const { getTopAlbums } = require('./lastfm');
 const { parseFile } = require('./importers');
@@ -301,11 +301,27 @@ function discordInfo() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Unreleased singles: a playing track that is one in the library. The window
+// gets its id with the player's state (`singleId`), and the play log files the
+// play under the library's names for the song.
+// ---------------------------------------------------------------------------
+function playingSingle(s) {
+  return s && s.status === 'active' && s.title ? store.claimUnreleased({ track: s.title, artist: s.artist, album: s.album }) : null;
+}
+
+let sentSingle = null;
+function mediaForWindow(s) {
+  const single = playingSingle(s);
+  sentSingle = single ? single.id : null;
+  return single ? { ...s, singleId: single.id } : s;
+}
+
 function updatePresence() {
   const p = prefs.get('discord');
   if (!p.enabled) return;
   const m = media.state;
-  const album = m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null;
+  const album = playingSingle(m) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
   presence.setActivity(buildActivity({ media: m, album, view: presenceView, prefs: p, since: presenceSince, rated }));
@@ -335,6 +351,17 @@ async function runEnrichment() {
       const target = store.nextPending();
       if (!target) break;
       sendEnrich();
+      // An unreleased single isn't on MusicBrainz, but its artist usually is.
+      if (target.kind === 'album' && isUnreleased(target.album)) {
+        try {
+          store.applyArtistGenres(target.id, await mb.artistGenres(target.album.artist));
+        } catch (err) {
+          console.error(`[eclipse] genre tagging paused: ${err.message}`);
+          enrichRetry = setTimeout(runEnrichment, 60_000);
+          break;
+        }
+        continue;
+      }
       const known = store.known(target.album.key);
       if (known) {
         const image = typeof known.autoImage === 'string' ? known.autoImage : known.image;
@@ -566,6 +593,9 @@ function registerIpc() {
   handle('library:get', () => store.snapshot());
   store.on('change', () => {
     send('library:changed', store.snapshot());
+    // A song added (or removed) while it plays changes what the player's state means.
+    const single = playingSingle(media.state);
+    if ((single ? single.id : null) !== sentSingle) { send('media:state', mediaForWindow(media.state)); plays.observe(media.state); }
     updatePresence();
     if (!enrichRunning && store.pendingCount()) runEnrichment();
     if (!coverRunning && !coverRetry && store.coverPendingCount(coverProvider())) runCovers();
@@ -582,6 +612,37 @@ function registerIpc() {
   });
   handle('albums:from-link', (text) => links.resolve(String(text || '').slice(0, 2000), { spotify: spotifySync }));
   handle('albums:add', (album) => ({ ok: true, id: store.add(album || {}, 'search') }));
+  // An unreleased single, from what's playing or a SoundCloud or YouTube link:
+  // { title, artist, image, link, heard (the player's names for it), art (the
+  // player's picture, a data: URL) }.
+  handle('albums:add-unreleased', (raw) => {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const res = store.addUnreleased(r, r.heard ? 'now-playing' : 'link');
+    if (!res) return { ok: false, error: 'An unreleased single needs an artist and a title.' };
+    if (!res.existing && typeof r.art === 'string' && r.art && !store.data.albums[res.id].image) {
+      try { store.setCustomCover(res.id, covers.saveLocal(coversDir, r.art), true); } catch { /* it goes without a cover */ }
+    }
+    return { ok: true, ...res };
+  });
+  // The artist and song a player's or a page's title most likely names.
+  handle('albums:guess-song', (title, artist, tagged) => links.guessSong(String(title || '').slice(0, 500), String(artist || '').slice(0, 300), Boolean(tagged)));
+  // An unreleased single that came out: its single and the album it's on, as MusicBrainz lists them now.
+  handle('albums:find-release', async (id) => {
+    const a = store.data.albums[String(id)];
+    if (!a || !isUnreleased(a)) return { ok: false, error: 'That isn’t an unreleased single.' };
+    try {
+      const found = await mb.findSong(a.artist, a.title);
+      return { ok: true, single: found.single, album: found.album };
+    } catch (err) {
+      return { ok: false, error: err.name === 'TimeoutError' ? 'MusicBrainz didn’t respond in time.' : `Couldn’t search MusicBrainz (${err.message}).` };
+    }
+  });
+  // Make it that release, or with none just stop marking it unreleased.
+  handle('albums:release', (id, found) => {
+    const now = store.release(String(id), found && typeof found === 'object' ? found : null);
+    sweepCovers();
+    return now ? { ok: true, id: now } : { ok: false, error: 'That isn’t an unreleased single.' };
+  });
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
   handle('albums:genres', (id, names) => ({ ok: store.setGenres(String(id), Array.isArray(names) ? names : []) }));
@@ -873,7 +934,7 @@ function registerIpc() {
   wrapped.on('change', () => send('wrapped:changed', wrapped.status()));
   wrapped.on('progress', () => send('wrapped:changed', wrapped.status()));
 
-  handle('media:get', () => ({ state: media.hasPolled ? media.state : null, artwork: media.artwork }));
+  handle('media:get', () => ({ state: media.hasPolled ? mediaForWindow(media.state) : null, artwork: media.artwork }));
   handle('media:command', (action) => media.command(action));
   handle('spotify:open-search', (query) => openSearch(query));
   handle('share:image', (url) => {
@@ -933,7 +994,7 @@ function registerIpc() {
     return { ok: true };
   });
   presence.on('status', (s) => send('discord:status', s));
-  media.on('state', (s) => { send('media:state', s); updatePresence(); plays.observe(s); });
+  media.on('state', (s) => { send('media:state', mediaForWindow(s)); updatePresence(); plays.observe(s); });
   // Between changes, look again every few seconds so listening time adds up.
   // If the player couldn't be read lately, the time isn't counted.
   setInterval(() => {
@@ -952,6 +1013,10 @@ app.whenReady().then(async () => {
   plays = new Plays(app.getPath('userData'));
   plays.load();
   plays.setEnabled(prefs.get('listening').log);
+  plays.claim = (state) => {
+    const a = playingSingle(state);
+    return a ? { track: a.title, artist: a.artist, album: a.title } : null;
+  };
   spotifySync = new SpotifySync({
     dir: app.getPath('userData'), prefs, plays, clientId: spotifyClientId, safeStorage,
     openExternal: (url) => shell.openExternal(url),

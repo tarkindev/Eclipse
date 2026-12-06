@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, h, $, toast, starRow */
+/* global eclipse, App, Drawer, Unreleased, h, $, toast, starRow */
 
 // On Home the record and its orbits show what's playing, so this strip is
 // hidden there; everywhere else it is the way back to it.
@@ -16,19 +16,31 @@
   let busy = false;
   let art = ''; // what the player itself sent for this song
 
+  /** The library entry that's playing: an unreleased single by its song, anything else by its album. */
+  function playing() {
+    if (current.status !== 'active') return null;
+    const single = current.singleId ? App.byId.get(current.singleId) : null;
+    return single || (current.album ? App.findByKey(current.artist, current.album) : null);
+  }
+
   /** The little record's label: the player's own picture, or your cover for the album when it sent none. */
   function renderArt() {
-    const mine = current.status === 'active' && current.album ? App.findByKey(current.artist, current.album) : null;
+    const mine = playing();
     const src = current.status === 'active' ? art || (mine && mine.image) || '' : '';
     if (src) { if (img.getAttribute('src') !== src) img.src = src; img.classList.add('is-visible'); } else { img.classList.remove('is-visible'); img.removeAttribute('src'); }
   }
 
   function renderRate() {
-    if (current.status !== 'active' || !current.album) { rateSlot.replaceChildren(); return; }
-    const mine = App.findByKey(current.artist, current.album);
+    if (current.status !== 'active') { rateSlot.replaceChildren(); return; }
+    const mine = playing();
     if (mine) {
       rateSlot.replaceChildren(h('button', { class: 'player-rate-btn', onclick: () => Drawer.open(mine.id), title: `${mine.title}: open` },
-        mine.rating ? starRow(mine.rating, 'stars-sm') : 'Rate album'));
+        mine.rating ? starRow(mine.rating, 'stars-sm') : Unreleased.is(mine) ? 'Rate single' : 'Rate album'));
+      return;
+    }
+    // No album came with it: a song that never came out can still be rated, as an unreleased single.
+    if (!current.album) {
+      rateSlot.replaceChildren(h('button', { class: 'player-rate-btn', title: 'Add it as an unreleased single', onclick: () => Unreleased.fromPlaying(current, art) }, 'Rate this song'));
       return;
     }
     rateSlot.replaceChildren(h('button', {

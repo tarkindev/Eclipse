@@ -255,6 +255,25 @@ async function recordingSong(mbid, priority = true) {
 }
 
 /**
+ * An artist's genres, for a song MusicBrainz doesn't list (an unreleased
+ * single). A credit of several acts ("A & B", "A feat. B") falls back to the
+ * first. Returns [] when the artist isn't on MusicBrainz or has no genres.
+ */
+async function artistGenres(name, priority = false) {
+  const full = String(name || '').trim();
+  const lead = full.split(/\s+[([]?(?:feat\.?|ft\.?|featuring)\s+|\s*,\s+|\s+(?:&|x|×)\s+/i)[0].trim();
+  for (const who of [...new Set([full, lead])].filter(Boolean)) {
+    const body = await get('artist/', { query: `artist:${quote(who)}`, limit: '5' }, priority);
+    const want = normalize(who);
+    const hit = ((body && body.artists) || []).find((a) => (a.score || 0) >= 85 && normalize(a.name) === want);
+    if (!hit) continue;
+    const artist = await get(`artist/${encodeURIComponent(hit.id)}`, { inc: 'genres tags' }, priority);
+    return artist ? toGenres(artist.genres && artist.genres.length ? artist.genres : artist.tags, 0.6) : [];
+  }
+  return [];
+}
+
+/**
  * What MusicBrainz links to a web page, such as a release's Bandcamp page:
  * { releaseGroup, release, recording } ids, each '' when none.
  */
@@ -334,4 +353,4 @@ async function trackList(mbid, priority = false) {
   return sameDay.find((e) => e.tracks.length === length);
 }
 
-module.exports = { searchAlbums, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };
+module.exports = { searchAlbums, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, artistGenres, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };

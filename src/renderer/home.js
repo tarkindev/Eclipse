@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Taste, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
+/* global eclipse, App, Drawer, Taste, Unreleased, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
 
 // Home: what's playing, drawn as a record with one orbit per song and a moon
 // travelling the song that's on. Beside it, what's left to rate; under it, what
@@ -61,9 +61,11 @@
   };
 
   const active = () => media.status === 'active';
-  /** The library album that's playing, if it is one. */
+  /** The library album that's playing, if it is one. An unreleased single is known by its song, not by an album name. */
   function playingAlbum() {
-    if (!active() || !media.album) return null;
+    if (!active()) return null;
+    const single = media.singleId ? App.byId.get(media.singleId) : null;
+    if (single || !media.album) return single || null;
     return App.findByKey(media.artist, media.album) || (media.albumArtist ? App.findByKey(media.albumArtist, media.album) : null);
   }
   function position() {
@@ -146,6 +148,8 @@
     const want = songKey(media.title);
     playingAt = orbits.findIndex((o) => songKey(o.title) === want);
     if (playingAt === -1 && want) playingAt = orbits.findIndex((o) => { const k = songKey(o.title); return k.length > 3 && (k.startsWith(want) || want.startsWith(k)); });
+    // An unreleased single is its one song, whatever the player calls it.
+    if (playingAt === -1 && a && a.id === media.singleId && orbits.length === 1) playingAt = 0;
     if (pinned !== null && pinned >= orbits.length) pinned = null;
     if (hovered !== null && hovered >= orbits.length) hovered = null;
 
@@ -272,7 +276,7 @@
     // A video or a radio stream names no album: its title is already the heading, so only the clock goes here.
     if (!a && !media.album) {
       return h('div', { class: 'now-track' },
-        h('div', { class: 'nt-head' }, h('span', { class: 'nt-plain', text: 'No album came with this, so there’s nothing to rate.' }), time));
+        h('div', { class: 'nt-head' }, h('span', { class: 'nt-plain', text: 'No album came with this. If it’s a song that never came out, rate it as an unreleased single.' }), time));
     }
     const rate = (n) => eclipse.albums.rateTrack(a.id, title, n === own ? null : n);
     const rings = canScore && h('div', { class: 'rings', role: 'radiogroup', 'aria-label': `Score ${title} out of 10` },
@@ -318,10 +322,13 @@
       fill(nowEl,
         h('p', { class: 'now-source', text: `${media.playing ? 'Playing' : 'Paused'}${media.appName ? ` in ${media.appName}` : ''}` }),
         h('h2', { class: `now-album${name.length > 14 ? ' is-long' : ''}`, text: a ? a.title : name, title: a ? a.title : name }),
-        h('p', { class: 'now-artist' }, (a && a.artist) || media.artist || '', a && a.year && h('span', { text: String(a.year) })),
-        (a || media.album) && h('div', { class: 'now-rating' },
-          a ? [stars, word]
-            : h('button', { class: 'button', 'data-fk': 'add', disabled: Boolean(adding), onclick: addPlaying }, adding === 'playing' ? 'Finding the album' : 'Add and rate this album')),
+        h('p', { class: 'now-artist' }, (a && a.artist) || media.artist || '',
+          a && (a.year || Unreleased.is(a)) && h('span', { text: Unreleased.is(a) ? 'Unreleased' : String(a.year) })),
+        h('div', { class: 'now-rating' },
+          a ? [stars, word] : [
+            media.album && h('button', { class: 'button', 'data-fk': 'add', disabled: Boolean(adding), onclick: addPlaying }, adding === 'playing' ? 'Finding the album' : 'Add and rate this album'),
+            // A song that never came out has no album to add: it goes in as a single of its own.
+            h('button', { class: media.album ? 'link' : 'button', 'data-fk': 'song', onclick: () => Unreleased.fromPlaying(media, artwork) }, media.album ? 'It’s an unreleased song' : 'Rate this song')]),
         trackBlock(a),
         h('div', { class: 'now-actions' },
           transport(),

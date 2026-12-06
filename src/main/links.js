@@ -2,12 +2,19 @@
 
 // Add to the library from a link: paste an Apple Music, Spotify, Deezer,
 // Bandcamp or MusicBrainz link to an album, single or song into the search box.
+// A SoundCloud or YouTube link adds a song: its release when it has one, or
+// an unreleased single (a leak, a loosie, a demo) when it never came out.
 //
 // Each service's link is read for its artist, title and (for a song) the
 // album it's on, then matched on MusicBrainz so it gets genres, a track list
 // and a cover like anything added from search. A song link offers both its
 // single and its album. When MusicBrainz has no match, the service's own
 // details are offered instead.
+//
+// SoundCloud and YouTube describe a page through oEmbed, with no key: a title,
+// the uploader and a picture. Those titles are a person's, not a catalog's
+// ("Artist - Song (Unreleased) [prod. X]"), so the artist and song are a
+// guess, and the window asks before adding an unreleased single.
 //
 // Apple (iTunes lookup) and Deezer have public APIs. Spotify's Web API is used
 // when Spotify sync is connected; otherwise its public page is read. Bandcamp
@@ -18,7 +25,11 @@ const mb = require('./musicbrainz');
 const PAGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Short links that redirect to a full one.
-const SHORT_HOSTS = /^(spotify\.link|link\.deezer\.com|deezer\.page\.link)$/i;
+const SHORT_HOSTS = /^(spotify\.link|link\.deezer\.com|deezer\.page\.link|on\.soundcloud\.com|soundcloud\.app\.goo\.gl)$/i;
+const UNRELEASED_TYPE = 'Single · Unreleased';
+// SoundCloud's own pages, which sit where an uploader's name would.
+const SOUNDCLOUD_PAGES = /^(discover|search|stream|upload|you|charts|settings|pages|people|feed|notifications|messages|terms-of-use|imprint|popular|stations|tags|mobile|pro|jobs)$/i;
+const YOUTUBE_ID = /^[\w-]{11}$/;
 
 const yearOf = (d) => parseInt(String(d || '').slice(0, 4), 10) || null;
 const TYPE_NAMES = { single: 'Single', ep: 'EP', album: 'Album', compilation: 'Album · Compilation' };
@@ -76,6 +87,23 @@ function parseLink(text) {
   if (/\.bandcamp\.com$/.test(host)) {
     if (parts[0] !== 'album' && parts[0] !== 'track') return null;
     return { service: 'bandcamp', kind: parts[0] === 'track' ? 'song' : 'album', id: `https://${host}/${parts[0]}/${encodeURIComponent(parts[1] || '')}` };
+  }
+
+  if (host === 'soundcloud.com' || host === 'm.soundcloud.com') {
+    // /{uploader}/{track}, with /s-… after it for a private link. A set is a playlist, not a song.
+    const [user, track, secret] = parts;
+    if (!user || !track || parts.length > 3 || SOUNDCLOUD_PAGES.test(user)) return null;
+    if (/^(sets|tracks|albums|likes|reposts|popular-tracks|followers|following|comments)$/i.test(track)) return null;
+    if (secret && !/^s-\w+$/.test(secret)) return null;
+    return { service: 'soundcloud', kind: 'song', id: `https://soundcloud.com/${[user, track, secret].filter(Boolean).map(encodeURIComponent).join('/')}` };
+  }
+
+  if (host === 'youtu.be' || /^(m\.|music\.)?youtube\.com$/.test(host)) {
+    const id = host === 'youtu.be' ? parts[0]
+      : parts[0] === 'watch' ? u.searchParams.get('v')
+        : /^(shorts|live|embed)$/.test(parts[0] || '') ? parts[1] : '';
+    if (!id || !YOUTUBE_ID.test(id)) return null;
+    return { service: 'youtube', kind: 'song', id };
   }
 
   if (host === 'musicbrainz.org' || /\.musicbrainz\.org$/.test(host)) {
@@ -203,6 +231,63 @@ function bandcampGuess(link) {
 }
 
 // ---------------------------------------------------------------------------
+// SoundCloud and YouTube
+// ---------------------------------------------------------------------------
+
+// What uploaders add to a title that isn't its name. Version marks ("OG",
+// "V2", "snippet") stay: with unreleased songs they tell recordings apart.
+const TITLE_NOISE = /\s*[([{][^)\]}]*\b(official|video|audio|lyrics?|visuali[sz]er|unreleased|leak(ed)?|prod|produced|hq|hd|4k|free)\b[^)\]}]*[)\]}]/gi;
+const TITLE_TAIL = /\s*(?:[-–—|*]\s*)?\*?\b(unreleased|leak(ed)?|official (music )?video|official audio|lyrics?)\b\*?\s*$/i;
+const unquote = (s) => String(s || '').trim().replace(/^["“”'‘’]+|["“”'‘’]+$/g, '').trim();
+
+/**
+ * The artist and song a title most likely names: { artist, song }. `uploader`
+ * is the account or channel, used when the title names no artist. `tagged`
+ * says the names come from a file's or a service's own tags, so the artist is
+ * the artist and a dash in the title is part of it.
+ */
+function guessSong(title, uploader = '', tagged = false) {
+  let t = String(title || '').replace(/[\r\n\t]+/g, ' ').replace(TITLE_NOISE, '').trim();
+  for (let i = 0; i < 3 && TITLE_TAIL.test(t); i++) t = t.replace(TITLE_TAIL, '').trim();
+  if (tagged) return { artist: String(uploader || '').trim().slice(0, 300), song: (t || String(title || '').trim()).slice(0, 300) };
+  const by = String(uploader || '').replace(/\s+-\s+Topic$/i, '').replace(/\s*VEVO$/i, '').replace(/\s+Official$/i, '').trim();
+  // "Artist - Song", or Artist "Song".
+  const dash = /^(.+?)\s+[-–—]\s+(.+)$/.exec(t);
+  const quoted = !dash && /^(.+?)\s+["“]([^"”]+)["”]\s*(.*)$/.exec(t);
+  const clean = (s) => unquote(s).slice(0, 300);
+  if (dash && clean(dash[1]) && clean(dash[2])) return { artist: clean(dash[1]), song: clean(dash[2]) };
+  if (quoted && clean(quoted[1])) return { artist: clean(quoted[1]), song: clean(`${quoted[2]} ${quoted[3]}`) };
+  return { artist: clean(by), song: clean(t) || clean(title) };
+}
+
+/** The best picture YouTube has of a video that crops to a square without bars. */
+async function youtubeImage(id) {
+  const base = `https://i.ytimg.com/vi/${id}/`;
+  try {
+    const res = await fetch(`${base}maxresdefault.jpg`, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    if (res.ok) return `${base}maxresdefault.jpg`;
+  } catch { /* the small one always exists */ }
+  return `${base}mqdefault.jpg`;
+}
+
+async function fromYoutube(link) {
+  const url = `https://www.youtube.com/watch?v=${link.id}`;
+  const e = await getJSON(`https://www.youtube.com/oembed?${new URLSearchParams({ format: 'json', url })}`);
+  if (!e || !e.title) return null;
+  return { ...guessSong(e.title, e.author_name), image: await youtubeImage(link.id), url, kind: 'song' };
+}
+
+async function fromSoundcloud(link) {
+  const e = await getJSON(`https://soundcloud.com/oembed?${new URLSearchParams({ format: 'json', url: link.id })}`);
+  if (!e || !e.title) return null;
+  // oEmbed titles read "Song by Uploader".
+  const by = String(e.author_name || '');
+  const title = by && e.title.endsWith(` by ${by}`) ? e.title.slice(0, -(by.length + 4)) : e.title;
+  const image = /^https:/.test(e.thumbnail_url || '') && !/placeholder/i.test(e.thumbnail_url) ? e.thumbnail_url : '';
+  return { ...guessSong(title, by), image, url: link.id, kind: 'song' };
+}
+
+// ---------------------------------------------------------------------------
 
 /** A MusicBrainz match as a choice: already looked up in full, so nothing to tag later. */
 const choice = (album, role) => album && { ...album, enriched: Boolean(album.mbid), role };
@@ -217,7 +302,8 @@ function fromService(info, role) {
 /**
  * Resolve a link to the albums it could add.
  * @returns {Promise<{ ok: true, kind: 'album' | 'song', song?: string, service: string, results: object[] } | { ok: false, error: string }>}
- *   results carry `role`: 'album' for an album link, else 'single' or 'album'.
+ *   results carry `role`: 'album' for an album link, else 'single' or 'album'; a
+ *   SoundCloud or YouTube link also offers the song as an 'unreleased' single.
  */
 async function resolve(text, { spotify } = {}) {
   let link = parseLink(text);
@@ -227,10 +313,20 @@ async function resolve(text, { spotify } = {}) {
       link = parseLink(res.url) || parseLink((/https:\/\/open\.spotify\.com\/[^"'\s<>]+/.exec(await res.text()) || [])[0]);
     } catch { link = null; }
   }
-  if (!link) return { ok: false, error: 'Eclipse can’t read that link. Paste a link to an album, single or song on Apple Music, Spotify, Deezer, Bandcamp or MusicBrainz.' };
-  const service = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', bandcamp: 'Bandcamp', musicbrainz: 'MusicBrainz' }[link.service];
+  if (!link) return { ok: false, error: 'Eclipse can’t read that link. Paste a link to an album, single or song on Apple Music, Spotify, Deezer, Bandcamp or MusicBrainz, or to a song on SoundCloud or YouTube.' };
+  const service = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', bandcamp: 'Bandcamp', musicbrainz: 'MusicBrainz', soundcloud: 'SoundCloud', youtube: 'YouTube' }[link.service];
 
   try {
+    if (link.service === 'soundcloud' || link.service === 'youtube') {
+      const info = await (link.service === 'youtube' ? fromYoutube : fromSoundcloud)(link);
+      if (!info || !info.song) return { ok: false, error: `Couldn’t find that on ${service}. Check the link is to a song, and that it isn’t private.` };
+      // It may be out after all: offer its release first, then the song as it is.
+      let found = { single: null, album: null };
+      if (info.artist) { try { found = await mb.findSong(info.artist, info.song); } catch { /* offer it as unreleased */ } }
+      const unreleased = { title: info.song, artist: info.artist, year: null, type: UNRELEASED_TYPE, image: info.image, genres: [], role: 'unreleased', link: info.url };
+      return { ok: true, kind: 'song', song: info.song, service, results: [choice(found.single, 'single'), choice(found.album, 'album'), unreleased].filter(Boolean) };
+    }
+
     if (link.service === 'musicbrainz') {
       if (link.kind === 'recording') {
         const found = await mb.recordingSong(link.id);
@@ -300,4 +396,4 @@ async function resolve(text, { spotify } = {}) {
   }
 }
 
-module.exports = { looksLikeLink, parseLink, resolve };
+module.exports = { looksLikeLink, parseLink, resolve, guessSong };
