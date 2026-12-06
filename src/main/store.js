@@ -62,6 +62,7 @@ function upgrade(a) {
   if (typeof a.trackState !== 'string') a.trackState = 'pending';
   if (typeof a.tracksEdited !== 'boolean') a.tracksEdited = false;
   if (!a.trackRatings || typeof a.trackRatings !== 'object') a.trackRatings = {};
+  if (!a.files || typeof a.files !== 'object' || Array.isArray(a.files)) a.files = {};
   syncImage(a);
 }
 
@@ -105,6 +106,20 @@ function cleanHeard(h) {
   return track ? { track, artist: cleanText(h.artist), album: cleanText(h.album) } : null;
 }
 const MAX_TRACKS = 400;
+
+// Where an album's songs play from. `files` is { [trackKey]: path }: the music
+// files on this computer that are its songs, remembered when you add files or
+// attach them. An unreleased single also keeps `link`, the SoundCloud or
+// YouTube page it came from, which Eclipse can play in its embedded player.
+// Neither leaves this computer: the window gets only what kind of source each
+// track has, and profile files carry none of it.
+const cleanPath = (p) => { const s = typeof p === 'string' ? p.trim() : ''; return s && s.length < 1000 && path.isAbsolute(s) ? path.normalize(s) : ''; };
+const linkService = (url) => {
+  try {
+    const host = new URL(String(url || '')).hostname.toLowerCase().replace(/^(www|m|music)./, '');
+    return host === 'youtube.com' || host === 'youtu.be' ? 'youtube' : host === 'soundcloud.com' ? 'soundcloud' : '';
+  } catch { return ''; }
+};
 // Your ratings of an album's songs, 1–10, by trackKey (so they outlive a new
 // track list): `trackRatings` is { [key]: { r, title, at } }.
 // A track that names its own artist keeps it (`artist`).
@@ -181,7 +196,81 @@ class Store extends EventEmitter {
   snapshot() {
     const albums = Object.values(this.data.albums);
     const scores = trackScores(albums);
-    return { albums: albums.map((a) => ({ ...a, trackScores: scores.get(a.id) || [] })), profiles: Object.values(this.data.profiles) };
+    const index = this.sourceIndex();
+    return {
+      albums: albums.map((a) => ({ ...a, files: undefined, trackScores: scores.get(a.id) || [], sources: a.tracks.map((t) => { const src = this.sourceOf(a, t, index); return src ? src.kind : ''; }) })),
+      profiles: Object.values(this.data.profiles),
+    };
+  }
+
+  /**
+   * Every song in the library that has something to play from, by artist and
+   * song: { files, links }. A song on one album plays from the file or link
+   * another entry has for it (an unreleased single on an album you created).
+   */
+  sourceIndex() {
+    const files = new Map();
+    const links = new Map();
+    for (const a of Object.values(this.data.albums)) {
+      for (const [k, file] of Object.entries(a.files || {})) {
+        const t = a.tracks.find((x) => trackKey(x.title) === k);
+        const who = nameKey((t && t.artist) || a.artist);
+        if (!files.has(`${who}|${k}`)) files.set(`${who}|${k}`, file);
+      }
+      if (isUnreleased(a) && a.link && linkService(a.link)) links.set(`${nameKey(a.artist)}|${trackKey(a.title)}`, a.link);
+    }
+    return { files, links };
+  }
+
+  /** What one of an album's tracks plays from: { kind: 'file', file } or { kind: 'youtube' | 'soundcloud', link }, or null. */
+  sourceOf(a, t, index = this.sourceIndex()) {
+    if (!a || !t) return null;
+    const k = trackKey(t.title);
+    const who = `${nameKey(t.artist || a.artist)}|${k}`;
+    const file = (a.files && a.files[k]) || index.files.get(who);
+    if (file) return { kind: 'file', file };
+    // An unreleased single is its one song, whatever its track is called.
+    const link = (isUnreleased(a) && a.link) || index.links.get(who);
+    const service = link ? linkService(link) : '';
+    return service ? { kind: service, link } : null;
+  }
+
+  /** Remember where songs' files are: [{ title, file }]. Returns how many were kept. */
+  setFiles(id, pairs) {
+    const a = this.data.albums[id];
+    if (!a || !Array.isArray(pairs)) return 0;
+    if (!a.files) a.files = {};
+    let n = 0;
+    for (const p of pairs) {
+      const k = trackKey(cleanText(p && p.title));
+      const file = cleanPath(p && p.file);
+      if (!k || !file) continue;
+      a.files[k] = file;
+      n++;
+    }
+    if (n) this.changed();
+    return n;
+  }
+
+  /** Forget an album's files (all of them, or one song's). The files themselves are left alone. */
+  clearFiles(id, title = '') {
+    const a = this.data.albums[id];
+    if (!a || !a.files) return false;
+    if (title) delete a.files[trackKey(cleanText(title))]; else a.files = {};
+    this.changed();
+    return true;
+  }
+
+  /** The SoundCloud or YouTube page an unreleased single plays from ('' for none). */
+  setLink(id, url) {
+    const a = this.data.albums[id];
+    if (!a || !isUnreleased(a)) return false;
+    let link = '';
+    try { const u = new URL(String(url || '')); if (u.protocol === 'https:' && linkService(u.toString())) link = u.toString().slice(0, 500); } catch { /* no link */ }
+    if (url && !link) return false;
+    a.link = link;
+    this.changed();
+    return true;
   }
 
   changed() {
@@ -255,7 +344,7 @@ class Store extends EventEmitter {
     try { const u = new URL(String(raw.link || '')); if (u.protocol === 'https:') link = u.toString().slice(0, 500); } catch { /* no link */ }
     this.data.albums[id] = {
       id, ...a, ...coverFields(a.image), ...oneSong(a.title), trackRatings: {}, source, addedAt: Date.now(),
-      enrich: 'pending', heardAs: heard ? [heard] : [], link,
+      enrich: 'pending', heardAs: heard ? [heard] : [], link, files: {},
     };
     this.changed();
     return { id, existing: false };
@@ -448,6 +537,7 @@ class Store extends EventEmitter {
     dup.plays = Math.max(dup.plays || 0, a.plays || 0);
     if (!dup.customImage && a.customImage) { dup.customImage = a.customImage; syncImage(dup); }
     dup.trackRatings = { ...(a.trackRatings || {}), ...(dup.trackRatings || {}) };
+    dup.files = { ...(a.files || {}), ...(dup.files || {}) }; // its songs still play from the files you had for them
     if (!dup.tracksEdited && a.tracksEdited) Object.assign(dup, { tracks: a.tracks, trackState: a.trackState, tracksEdited: true });
     delete this.data.albums[a.id];
   }

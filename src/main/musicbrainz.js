@@ -327,6 +327,19 @@ async function urlLinks(url, priority = true) {
   return { releaseGroup: first('release_group'), release: first('release'), recording: first('recording') };
 }
 
+/**
+ * The pages MusicBrainz links an album's releases to: where it streams
+ * (Spotify, Apple Music, Deezer, YouTube Music) and where it's sold. One
+ * request for all the album's editions, the original first.
+ */
+async function streamingLinks(mbid, priority = true) {
+  const body = await get('release', { 'release-group': mbid, inc: 'url-rels', limit: '50' }, priority);
+  const releases = ((body && body.releases) || []).slice().sort((x, y) => String(x.date || '9999').localeCompare(String(y.date || '9999')));
+  const out = [];
+  for (const r of releases) for (const rel of r.relations || []) if (rel.url && rel.url.resource && !out.includes(rel.url.resource)) out.push(rel.url.resource);
+  return out;
+}
+
 /** The release group of a MusicBrainz release id. */
 async function releaseGroupOf(mbid, priority = true) {
   const rel = await get(`release/${encodeURIComponent(mbid)}`, { inc: 'release-groups' }, priority);
@@ -396,4 +409,4 @@ async function trackList(mbid, priority = false) {
   return sameDay.find((e) => e.tracks.length === length);
 }
 
-module.exports = { searchAlbums, searchSongs, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, artistGenres, releaseGroupOf, urlLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };
+module.exports = { searchAlbums, searchSongs, lookupAlbum, findAlbum, findSong, findSingle, recordingSong, artistGenres, releaseGroupOf, urlLinks, streamingLinks, stripKind, releaseCovers, trackList, normalize, coverUrl, toGenres };

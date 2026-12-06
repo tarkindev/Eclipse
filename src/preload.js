@@ -109,6 +109,20 @@ contextBridge.exposeInMainWorld('eclipse', {
     onState: (cb) => subscribe('media:state', cb),
     onArtwork: (cb) => subscribe('media:artwork', cb),
   },
+  // Playing music from Eclipse: files, embedded pages, and handing music that's out to the service you chose.
+  playback: {
+    resolve: (id) => invoke('playback:resolve', String(id || '')),
+    open: (id, track) => invoke('playback:open', String(id || ''), Number.isInteger(track) ? track : null),
+    report: (state) => invoke('playback:report', state || null),
+    embed: (action, value) => invoke('playback:embed', String(action || ''), Number(value) || 0),
+    prefs: () => invoke('playback:prefs'),
+    setPrefs: (changes) => invoke('playback:set-prefs', changes),
+    attachFiles: (id, kind) => invoke('playback:attach-files', String(id || ''), kind === 'folder' ? 'folder' : 'files'),
+    attachLink: (id, url) => invoke('playback:attach-link', String(id || ''), String(url || '')),
+    detach: (id, what) => invoke('playback:detach', String(id || ''), what === 'link' ? 'link' : 'files'),
+    onCommand: (cb) => subscribe('playback:command', cb),
+    onEmbed: (cb) => subscribe('playback:embed-state', cb),
+  },
   share: {
     image: (url) => invoke('share:image', String(url || '')),
     save: (dataUrl, name) => invoke('share:save', String(dataUrl || ''), String(name || '')),

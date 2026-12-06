@@ -23,6 +23,7 @@ const { readTags } = require('./tags');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
 const { PublicCovers } = require('./publiccovers');
+const playback = require('./playback');
 
 let pausedApp = ''; // the app whose playback the Wrapped story paused, to start again afterwards
 const { nameKey, trackKey } = require('./listening');
@@ -34,7 +35,13 @@ const eclipseShell = global.eclipseShell || null;
 if (process.env.ECLIPSE_DATA_DIR) app.setPath('userData', path.resolve(process.env.ECLIPSE_DATA_DIR));
 
 // Covers you add from a file are served to the window as eclipse-cover://local/<file>.
-protocol.registerSchemesAsPrivileged([{ scheme: covers.LOCAL_SCHEME, privileges: { standard: true, secure: true } }]);
+// Music files the library remembers play in the window as eclipse-audio://track/<album>/<track>.
+// The development check runs behind other windows; it still has to draw.
+if (process.env.ECLIPSE_CAPTURE) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+protocol.registerSchemesAsPrivileged([
+  { scheme: covers.LOCAL_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: playback.AUDIO_SCHEME, privileges: { standard: true, secure: true, stream: true } },
+]);
 
 const media = new MediaService();
 let store = null;
@@ -96,13 +103,15 @@ function createWindow() {
   for (const ev of ['show', 'restore', 'focus']) win.on(ev, () => media.setVisible(true));
   for (const ev of ['hide', 'minimize']) win.on(ev, () => media.setVisible(false));
   win.on('closed', () => { win = null; });
+  embeds.attach(win.webContents);
 
   maybeCapture();
 }
 
 // Development check: ECLIPSE_CAPTURE=<folder> saves a screenshot of each view,
 // then quits. With ECLIPSE_CAPTURE_WRAPPED set it photographs Wrapped instead,
-// and with ECLIPSE_CAPTURE_CREATED it creates an album and photographs that.
+// with ECLIPSE_CAPTURE_CREATED it creates an album and photographs that, and
+// with ECLIPSE_CAPTURE_PLAYER it drags records onto the player and plays them.
 // Used to verify the UI; never active in normal use.
 function maybeCapture() {
   const dir = process.env.ECLIPSE_CAPTURE;
@@ -120,6 +129,103 @@ function maybeCapture() {
     fs.writeFileSync(path.join(dir, `${name}.png`), Buffer.from(String(url).split(',')[1], 'base64'));
     console.log(`[eclipse] captured ${name}.png`);
   };
+  // The player: records dragged from the Library onto the dock and from Home
+  // onto the orbit system, a file album played through, Up next, the embedded
+  // players, and what the album panel says each plays from. It expects a test
+  // library (see the README) and plays with the sound off.
+  const playerShots = async () => {
+    // 'sessions' leaves the sound on (the test library's volume is next to nothing) to see how Windows lists Eclipse itself.
+    const listen = process.env.ECLIPSE_CAPTURE_PLAYER === 'sessions';
+    win.webContents.setAudioMuted(!listen);
+    const say = (label) => console.log(`[eclipse] ${label}:`, JSON.stringify({
+      now: internal ? { title: internal.title, album: internal.album, source: internal.source, playing: internal.playing, at: Math.round(internal.positionMs / 100) / 10, of: Math.round(internal.durationMs / 100) / 10, next: internal.canNext } : nowState().status,
+      log: plays.cur ? `${plays.cur.track} / ${plays.cur.artist} / ${plays.cur.album}` : null,
+    }));
+    const queue = () => js(`JSON.stringify({ queue: Playback.queue.map((q) => Playback.nameOf(q)), handoff: Playback.handoff && [Playback.handoff.title, Playback.handoff.provider], toast: document.getElementById('toast').textContent })`);
+    const idOf = (title) => (Object.values(store.data.albums).find((a) => a.title === title) || {}).id;
+    const at = (sel, dx = 0) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2 + r.width / 2 * ${dx}, y: r.top + r.height / 2 }; })()`);
+    const mouse = (type, p, held) => win.webContents.sendInputEvent({ type, x: Math.round(p.x), y: Math.round(p.y), button: 'left', clickCount: 1, modifiers: held ? ['leftButtonDown'] : [] });
+    /** Pick up what `from` matches and carry it to `to` (a selector, and how far from its middle toward its right edge). */
+    const drag = async (from, to, dx, name) => {
+      const a = await at(from);
+      if (!a) { console.log(`[eclipse] nothing to drag at ${from}`); return; }
+      mouse('mouseMove', a); mouse('mouseDown', a, true);
+      for (let i = 1; i <= 4; i++) { mouse('mouseMove', { x: a.x + i * 6, y: a.y + i * 4 }, true); await wait(30); }
+      await wait(500); // the dock rises
+      const b = await at(to, dx);
+      if (!b) { console.log(`[eclipse] nowhere to drop at ${to}`); mouse('mouseUp', a); return; }
+      for (let i = 1; i <= 8; i++) { mouse('mouseMove', { x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8 }, true); await wait(30); }
+      await wait(300);
+      await shot(name);
+      mouse('mouseUp', b);
+      await wait(1500);
+    };
+    const tape = idOf('Test Tape'); const zoo = idOf('Me at the zoo'); const flick = idOf('Flickermood'); const loosie = idOf('Loosie'); const out = idOf('In Rainbows');
+    await wait(1500);
+    await shot('player-home-empty');
+    await js(`document.querySelector('.nav [data-view="library"]').click()`);
+    await wait(1200);
+    await drag(`.album-card[data-rec="${tape}"]`, '.dock-orrery', 0, 'player-dock-now');
+    say('dropped a file album on the dock’s record');
+    await shot('player-library-playing');
+    await drag(`.album-card[data-rec="${zoo}"]`, '.dock-orrery', 0.85, 'player-dock-next');
+    console.log('[eclipse] dropped a single on the dock’s orbit:', await queue());
+    await js(`document.querySelector('.nav [data-view="home"]').click()`);
+    await wait(1500);
+    await shot('player-home-file');
+    if (media.wmc) console.log('[eclipse] media sessions while Eclipse plays:', JSON.stringify((await media.wmc.listSessions()).map((s) => `${s.appId} (${s.playbackStatus})`)), 'current:', media.state.appId, JSON.stringify(media.state.title), 'own:', isOwnSession(media.state), 'shown:', nowState().title);
+    if (listen) {
+      await wait(3000);
+      console.log('[eclipse] a little later:', JSON.stringify((await media.wmc.listSessions()).map((s) => `${s.appId} (${s.playbackStatus})`)), 'current:', media.state.appId, JSON.stringify(media.state.title), 'own:', isOwnSession(media.state));
+      await js('Playback.stop()'); await wait(2500);
+      console.log('[eclipse] after stopping:', JSON.stringify((await media.wmc.listSessions()).map((s) => `${s.appId} (${s.playbackStatus})`)), 'current:', media.state.appId, 'shown:', nowState().status, nowState().title);
+      return;
+    }
+    await drag(`.rise[data-rec="${flick}"]`, '.orrery', 0.93, 'player-home-drag-next');
+    console.log('[eclipse] dropped a single on the rim:', await queue());
+    await drag(`.rise[data-rec="${tape}"]`, '.orrery', 0, 'player-home-drag-now');
+    say('dropped the album on the record again');
+    await js('Playback.seek(4000)'); await wait(900); say('moved to 0:04');
+    await mediaCommand('next'); await wait(1200); say('next');
+    await mediaCommand('previous'); await wait(1200); say('previous');
+    await mediaCommand('playPause'); await wait(800); say('paused');
+    await mediaCommand('playPause'); await wait(800); say('resumed');
+    await mediaCommand('next'); await wait(800); await mediaCommand('next'); await wait(1200); say('the last song');
+    await js('Playback.seek(6500)'); await wait(4500); // it plays out; Up next takes over
+    for (let n = 0; n < 24 && !(internal && internal.source === 'youtube' && internal.positionMs > 0); n++) await wait(500);
+    await wait(2500);
+    say('the album ended, Up next went on');
+    console.log('[eclipse] up next now:', await queue());
+    await shot('player-home-youtube');
+    await mediaCommand('playPause'); await wait(1500); say('paused the embedded player');
+    await mediaCommand('playPause'); await wait(1500); say('resumed it');
+    await js('Playback.seek(12000)'); await wait(1500); say('moved it to 0:12');
+    await mediaCommand('next');
+    for (let n = 0; n < 30 && !(internal && internal.source === 'soundcloud' && internal.positionMs > 0); n++) await wait(500);
+    await wait(2000);
+    say('next: the SoundCloud single');
+    await shot('player-home-soundcloud');
+    await js(`document.querySelector('.nav [data-view="library"]').click()`);
+    await wait(1000);
+    say('on another screen, the embedded player hidden');
+    await js(`Drawer.open(${JSON.stringify(tape)})`); await wait(900); await shot('player-drawer-files');
+    await js(`Drawer.open(${JSON.stringify(zoo)})`); await wait(900); await shot('player-drawer-link');
+    await js(`Playback.play({ id: ${JSON.stringify(loosie)} })`); await wait(1200);
+    console.log('[eclipse] played a single with nothing to play from:', await queue());
+    await shot('player-drawer-nothing');
+    await js(`Playback.play({ id: ${JSON.stringify(out)} })`); await wait(2500);
+    say('played an album that’s out');
+    console.log('[eclipse] handed off:', await queue());
+    await js('Drawer.close()');
+    await js(`document.querySelector('.nav [data-view="home"]').click()`);
+    await wait(1200);
+    await shot('player-home-handoff');
+    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await wait(1500);
+    await js(`document.querySelector('[aria-label="Playing music"]').scrollIntoView({ block: 'start' })`);
+    await shot('player-settings');
+  };
+
   // Wrapped: the banner, every slide of the newest year, a few share cards,
   // then the tags and track lists it leaves in the library.
   const wrappedShots = async () => {
@@ -229,6 +335,7 @@ function maybeCapture() {
     await wait(Number(process.env.ECLIPSE_CAPTURE_DELAY) || 3000);
     if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_CREATED) { await createdShots().catch((err) => console.log('[eclipse] created capture failed:', err.message)); app.quit(); return; }
+    if (process.env.ECLIPSE_CAPTURE_PLAYER) { await playerShots().catch((err) => console.log('[eclipse] player capture failed:', err.stack || err.message)); app.quit(); return; }
     for (const view of ['home', 'library', 'map', 'taste', 'import']) {
       await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="${view}"]').click()`);
       await wait(1500);
@@ -308,7 +415,7 @@ function registerShortcuts(shortcuts) {
     let registered = false;
     try {
       registered = globalShortcut.register(accelerator, () => {
-        media.command(action).then((r) => {
+        mediaCommand(action).then((r) => {
           if (!r.ok) console.error(`[eclipse] ${action} failed: ${r.error}`);
         });
       });
@@ -401,21 +508,161 @@ function playingClaim(s) {
   return created ? { key: `a:${created.album.id}`, albumId: created.album.id, entry: created.album } : null;
 }
 
+// ---------------------------------------------------------------------------
+// What Eclipse plays itself: a music file, or an unreleased single's page in
+// its embedded player. The window does the playing and reports it here
+// (`playback:report`); while it has something loaded, that is what's playing,
+// to the window, the play log and Discord alike, in the same shape as what
+// Windows media controls report. Controls go back to the window.
+// ---------------------------------------------------------------------------
+const EMPTY_MEDIA = Object.freeze({ status: 'empty' });
+let internal = null;
+let internalAt = 0;        // when Eclipse's own playback last started something
+let lastOutside = EMPTY_MEDIA;
+const embeds = new playback.Embeds((state) => send('playback:embed-state', state));
+const INTERNAL_PAUSED = 'eclipse:own'; // what the Wrapped story remembers pausing, when it was Eclipse itself
+
+/**
+ * Whether a Windows media session is Eclipse's own audio. Windows names it
+ * after the app; failing that, it is the one carrying the song Eclipse has on,
+ * and the name it went by is remembered from then on.
+ */
+let ownAppId = '';
+function isOwnSession(s) {
+  if (!s || !s.appId) return false;
+  if (s.appId === ownAppId || /eclipse|electron/i.test(s.appId)) return true;
+  const same = (x, y) => Boolean(x) && String(x).trim().toLowerCase() === String(y || '').trim().toLowerCase();
+  if (internal && same(internal.title, s.title) && same(internal.artist, s.artist)) { ownAppId = s.appId; return true; }
+  return false;
+}
+
+/** What's playing: Eclipse's own playback when it has some, otherwise what Windows media controls report from other apps. */
+function nowState() {
+  if (internal) return internal;
+  const s = media.state;
+  return s.status === 'active' && isOwnSession(s) ? EMPTY_MEDIA : s;
+}
+
+/** The window's report of its own playback, checked against the library: { id, track, turn, source, playing, positionMs, durationMs, canNext, ad }. */
+function cleanInternal(raw) {
+  const r = raw && typeof raw === 'object' ? raw : null;
+  const a = r ? store.data.albums[String(r.id)] : null;
+  const i = r ? Number(r.track) : -1;
+  const t = a ? a.tracks[i] : null;
+  if (!a || !t) return null;
+  const single = isUnreleased(a);
+  const artist = t.artist || a.artist;
+  const durationMs = Math.max(0, Math.round(Number(r.durationMs) || 0));
+  const positionMs = Math.max(0, Math.round(Number(r.positionMs) || 0));
+  return {
+    status: 'active', internal: true, source: ['file', 'youtube', 'soundcloud'].includes(r.source) ? r.source : 'file',
+    trackKey: ['eclipse', a.id, i, String(r.turn || '').slice(0, 20)].join('\u0001'),
+    appId: 'eclipse', appName: 'Eclipse',
+    title: single ? a.title : t.title, artist, albumArtist: a.artist, album: single ? '' : a.title,
+    playing: Boolean(r.playing), positionMs: durationMs ? Math.min(durationMs, positionMs) : positionMs, durationMs, receivedAt: Date.now(),
+    canPlayPause: true, canNext: Boolean(r.canNext), canPrevious: true, canSeek: durationMs > 0, ad: Boolean(r.ad),
+    ...(single ? { singleId: a.id } : { albumId: a.id }), trackIndex: i,
+    // The play log files it under the library's own names.
+    log: { track: single ? a.title : t.title, artist, album: a.title },
+  };
+}
+
+/** Pause another app's music when Eclipse starts its own. */
+function quietOthers() {
+  const s = media.state;
+  internalAt = Date.now();
+  if (s.status === 'active' && s.playing && s.appId && !isOwnSession(s)) media.setPlaying(s.appId, false);
+}
+
+/** Send what's playing to the window, Discord and the play log. */
+function pushNow() {
+  const s = nowState();
+  send('media:state', mediaForWindow(s));
+  updatePresence();
+  plays.observe(s);
+}
+
+/** Play/pause, next and previous go to Eclipse's own playback when that's what's on, otherwise to the app Windows names. */
+async function mediaCommand(action) {
+  if (internal) { send('playback:command', { action }); return { ok: true }; }
+  return media.command(action);
+}
+
+const playerPrefs = () => {
+  const p = prefs.get('player');
+  return { provider: playback.PROVIDERS[p.provider] ? p.provider : 'spotify', volume: Math.min(1, Math.max(0, p.volume)) };
+};
+
+// The files behind the tracks last read for an album you're creating, by song,
+// so the album can play them once it's made: the window only ever sees names.
+const recentFileTracks = new Map();
+function rememberFileTracks(tracks) {
+  for (const t of tracks) if (t && t.title && t.file) recentFileTracks.set(trackKey(t.title), t.file);
+  while (recentFileTracks.size > 2000) recentFileTracks.delete(recentFileTracks.keys().next().value);
+}
+function attachRecentFiles(id) {
+  const a = store.data.albums[id];
+  if (!a || !recentFileTracks.size) return;
+  store.setFiles(id, a.tracks.filter((t) => recentFileTracks.has(trackKey(t.title)) && !store.sourceOf(a, t)).map((t) => ({ title: t.title, file: recentFileTracks.get(trackKey(t.title)) })));
+}
+
+/**
+ * Remember music files as an album's songs. A one-song entry takes the first
+ * file whatever it's called; an album's files are matched to its tracks by
+ * title, then by track number. An album with no track list takes the files as
+ * its list. Returns { ok, matched, total, files }.
+ */
+async function attachFiles(a, paths) {
+  const { files: found } = await musicFiles.collect((Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p).slice(0, 2000));
+  if (!found.length) return { ok: false, error: 'There are no music files there.' };
+  if (a.tracks.length === 1) {
+    store.setFiles(a.id, [{ title: a.tracks[0].title, file: found[0] }]);
+    return { ok: true, matched: 1, total: 1, files: found.length };
+  }
+  const list = found.slice(0, 400);
+  const described = new Array(list.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (next < list.length) { const i = next++; described[i] = await musicFiles.describe(list[i]); }
+  }));
+  if (!a.tracks.length) {
+    const sorted = [...described].sort((x, y) => (x.disc || 1) - (y.disc || 1) || (x.track || 1e6) - (y.track || 1e6) || x.file.localeCompare(y.file, undefined, { numeric: true }));
+    store.editTracks(a.id, sorted.map((t) => ({ title: t.title, ms: t.ms || 0, own: true })));
+    const n = store.setFiles(a.id, sorted.map((t) => ({ title: t.title, file: t.file })));
+    return { ok: true, matched: n, total: store.data.albums[a.id].tracks.length, files: found.length };
+  }
+  const pairs = new Map(); // track index -> file
+  const left = [];
+  for (const d of described) {
+    const k = trackKey(d.title);
+    let i = a.tracks.findIndex((t, j) => !pairs.has(j) && trackKey(t.title) === k);
+    if (i === -1) i = a.tracks.findIndex((t, j) => !pairs.has(j) && k.length > 3 && (trackKey(t.title).startsWith(k) || k.startsWith(trackKey(t.title))) && trackKey(t.title).length > 3);
+    if (i === -1) left.push(d); else pairs.set(i, d.file);
+  }
+  // What the titles didn't place goes by track number, when the album has that many tracks.
+  for (const d of left) if (d.track > 0 && a.tracks[d.track - 1] && !pairs.has(d.track - 1)) pairs.set(d.track - 1, d.file);
+  if (!pairs.size) return { ok: false, error: `None of those files are songs on ${a.title}. Eclipse matches them by the titles in their tags.` };
+  store.setFiles(a.id, [...pairs].map(([i, file]) => ({ title: a.tracks[i].title, file })));
+  return { ok: true, matched: pairs.size, total: a.tracks.length, files: found.length };
+}
+
 // The window gets the claimed entry's id with the player's state: `singleId`, or `albumId`.
 let sentClaim = '';
 function mediaForWindow(s) {
+  if (s && s.internal) { sentClaim = ''; return s; } // Eclipse's own playback already says what it is
   const c = playingClaim(s);
   sentClaim = c ? c.key : '';
   return c ? { ...s, ...c.names, ...(c.singleId ? { singleId: c.singleId } : { albumId: c.albumId }) } : s;
 }
-const claimOf = (s) => { const c = playingClaim(s); return c ? c.key : ''; };
+const claimOf = (s) => { if (s && s.internal) return ''; const c = playingClaim(s); return c ? c.key : ''; };
 
 function updatePresence() {
   const p = prefs.get('discord');
   if (!p.enabled) return;
-  const m = media.state;
-  const claim = playingClaim(m);
-  const album = (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
+  const m = nowState();
+  const claim = m.internal ? null : playingClaim(m);
+  const album = m.internal ? store.data.albums[m.albumId || m.singleId] || null
+    : (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
   // A cover saved on this computer shows through its uploaded copy (the logo until that's ready).
@@ -540,6 +787,9 @@ async function addFileItem(it, c) {
   if (c.role === 'unreleased') {
     const res = store.addUnreleased({ title: c.title, artist: c.artist, heard: it.heard }, 'files');
     if (res && !res.existing) { const url = await cover(); if (url) store.setCustomCover(res.id, url, true); }
+    // The file is where the single plays from.
+    const single = res && store.data.albums[res.id];
+    if (single && single.tracks[0] && !store.sourceOf(single, single.tracks[0])) store.setFiles(res.id, [{ title: single.tracks[0].title, file: it.files[0] }]);
     return res;
   }
   // An album MusicBrainz doesn't list: as the files name it, with them as its track list.
@@ -551,10 +801,13 @@ async function addFileItem(it, c) {
       const url = await cover();
       if (url) store.setCustomCover(id, url);
     }
+    if (id) store.setFiles(id, it.tracks.map((t, i) => ({ title: t.title, file: it.files[i] })));
     return id ? { id, existing: Boolean(before) } : null;
   }
   const before = store.find(c);
   const id = store.add(c, 'files');
+  // The release's track list comes from MusicBrainz; the files are remembered by the songs their tags name.
+  if (id) store.setFiles(id, it.tracks.map((t, i) => ({ title: t.title, file: it.files[i] })));
   return id ? { id, existing: Boolean(before) } : null;
 }
 
@@ -834,7 +1087,9 @@ function registerIpc() {
   store.on('change', () => {
     send('library:changed', store.snapshot());
     // A song added (or removed) while it plays changes what the player's state means.
-    if (claimOf(media.state) !== sentClaim) { send('media:state', mediaForWindow(media.state)); plays.observe(media.state); }
+    // Something Eclipse was playing itself may be gone from the library.
+    if (internal && !store.data.albums[internal.albumId || internal.singleId]) { internal = null; send('playback:command', { action: 'stop' }); pushNow(); }
+    if (!internal && claimOf(nowState()) !== sentClaim) { const s = nowState(); send('media:state', mediaForWindow(s)); plays.observe(s); }
     updatePresence();
     if (!enrichRunning && store.pendingCount()) runEnrichment();
     if (!coverRunning && !coverRetry && store.coverPendingCount(coverProvider())) runCovers();
@@ -961,12 +1216,14 @@ function registerIpc() {
     const res = store.createAlbum({ title: r.title, artist: r.artist, year: r.year, type: r.type, tracks: createdTracks(r.tracks), genres: blended.length ? blended : r.genres });
     if (res.error) return { ok: false, error: res.error };
     if (!res.existing) { try { await setCreatedCover(res.id, r.cover); } catch { /* it goes without a cover */ } }
+    attachRecentFiles(res.id);
     return { ok: true, ...res };
   });
   handle('created:update', async (id, raw) => {
     const r = raw && typeof raw === 'object' ? raw : {};
     const res = store.updateAlbum(String(id), { title: r.title, artist: r.artist, year: r.year, type: r.type, tracks: Array.isArray(r.tracks) ? createdTracks(r.tracks) : null });
     if (res.error) return { ok: false, error: res.error };
+    attachRecentFiles(res.id);
     if (r.cover) { try { await setCreatedCover(res.id, r.cover); sweepCovers(); } catch (err) { return { ok: true, id: res.id, note: `The cover couldn’t be saved (${err.message}).` }; } }
     return { ok: true, id: res.id };
   });
@@ -1012,6 +1269,7 @@ function registerIpc() {
     const sorted = numbered ? [...tracks].sort((a, b) => (a.disc || 1) - (b.disc || 1) || a.track - b.track) : tracks;
     const most = (key) => { const n = new Map(); for (const t of sorted) if (t[key]) n.set(t[key], (n.get(t[key]) || 0) + 1); return ([...n].sort((a, b) => b[1] - a[1])[0] || [''])[0]; };
     const withArt = sorted.find((t) => t.hasArt);
+    rememberFileTracks(sorted);
     return {
       ok: true, capped: found.length > list.length,
       album: most('album'), artist: most('albumArtist') || most('artist'), year: most('year') || null,
@@ -1290,6 +1548,7 @@ function registerIpc() {
   handle('wrapped:player', async (pause) => {
     if (process.env.ECLIPSE_CAPTURE) return false; // the development check leaves the player alone
     if (pause) {
+      if (!pausedApp && internal && internal.playing) { send('playback:command', { action: 'pause' }); pausedApp = INTERNAL_PAUSED; return true; }
       const s = media.state;
       if (pausedApp || s.status !== 'active' || !s.playing || !s.appId) return Boolean(pausedApp);
       if (await media.setPlaying(s.appId, false)) pausedApp = s.appId;
@@ -1298,8 +1557,9 @@ function registerIpc() {
     const app = pausedApp;
     pausedApp = '';
     if (!app) return false;
-    const s = media.state;
+    const s = nowState();
     if (s.status === 'active' && s.playing) return false; // something is playing again already
+    if (app === INTERNAL_PAUSED) { if (internal) send('playback:command', { action: 'play' }); return Boolean(internal); }
     return media.setPlaying(app, true);
   });
   handle('wrapped:capture', (year, scene) => captureCard(Number(year), String(scene || '')));
@@ -1325,8 +1585,100 @@ function registerIpc() {
   wrapped.on('change', () => send('wrapped:changed', wrapped.status()));
   wrapped.on('progress', () => send('wrapped:changed', wrapped.status()));
 
-  handle('media:get', () => ({ state: media.hasPolled ? mediaForWindow(media.state) : null, artwork: media.artwork }));
-  handle('media:command', (action) => media.command(action));
+  handle('media:get', () => ({
+    state: internal || (media.hasPolled ? mediaForWindow(nowState()) : null),
+    artwork: internal ? { trackKey: internal.trackKey, dataUrl: '' } : media.artwork,
+  }));
+  handle('media:command', (action) => mediaCommand(action));
+
+  // Playing music from Eclipse. How a record plays, track by track: a file, an embedded page, or nothing Eclipse can play itself.
+  handle('playback:resolve', (id) => {
+    const a = store.data.albums[String(id)];
+    if (!a) return { ok: false, error: 'That isn’t in your library any more.' };
+    const index = store.sourceIndex();
+    const tracks = a.tracks.map((t, i) => {
+      const base = { i, n: t.n, title: t.title, artist: t.artist || a.artist, ms: t.ms || 0, kind: '' };
+      const src = store.sourceOf(a, t, index);
+      if (!src) return base;
+      if (src.kind === 'file') return { ...base, kind: 'file', url: `${playback.AUDIO_SCHEME}://track/${a.id}/${i}` };
+      const e = playback.embedOf(src.link);
+      return e ? { ...base, kind: e.service, src: e.src, link: src.link } : base;
+    });
+    return {
+      ok: true, id: a.id, title: a.title, artist: a.artist, tracks,
+      released: !(isUnreleased(a) || isUnreleasedAlbum(a)),
+      provider: playback.PROVIDERS[playerPrefs().provider],
+    };
+  });
+  // Music that's out opens in the service you chose: the album, or one song of it.
+  handle('playback:open', async (id, track) => {
+    const a = store.data.albums[String(id)];
+    if (!a) return { ok: false, error: 'That isn’t in your library any more.' };
+    const t = Number.isInteger(track) ? a.tracks[track] : null;
+    const provider = playerPrefs().provider;
+    const name = playback.PROVIDERS[provider];
+    const found = await playback.target(provider, a, t ? { title: t.title, artist: t.artist || a.artist } : null, { spotify: spotifySync });
+    // The development check finds the record but leaves the other app alone.
+    if (process.env.ECLIPSE_CAPTURE) { console.log(`[eclipse] would open ${found.url} (${found.exact ? 'exact' : 'a search'})`); return { ok: true, provider: name, exact: found.exact }; }
+    try {
+      await shell.openExternal(found.url);
+    } catch (err) {
+      if (!found.web) return { ok: false, error: `Couldn’t open ${name} (${err.message})` };
+      await shell.openExternal(found.web);
+    }
+    return { ok: true, provider: name, exact: found.exact };
+  });
+  handle('playback:report', (raw) => {
+    const was = internal;
+    internal = cleanInternal(raw);
+    const changed = Boolean(internal) && (!was || was.trackKey !== internal.trackKey);
+    if (changed) internalAt = Date.now();
+    if (internal && internal.playing && !(was && was.playing)) quietOthers();
+    pushNow();
+    if (changed) send('media:artwork', { trackKey: internal.trackKey, dataUrl: '' });
+    if (!internal && was) send('media:artwork', media.artwork);
+    return { ok: true };
+  });
+  handle('playback:embed', (action, value) => embeds.command(String(action || ''), Number(value) || 0));
+  const playbackInfo = () => ({ ok: true, ...playerPrefs(), providers: playback.PROVIDERS });
+  handle('playback:prefs', () => playbackInfo());
+  handle('playback:set-prefs', (changes) => {
+    const c = changes && typeof changes === 'object' ? changes : {};
+    const next = {};
+    if (typeof c.provider === 'string' && playback.PROVIDERS[c.provider]) next.provider = c.provider;
+    if (typeof c.volume === 'number' && Number.isFinite(c.volume)) next.volume = Math.min(1, Math.max(0, c.volume));
+    prefs.set('player', next);
+    return playbackInfo();
+  });
+  // Where a record plays from: music files for its songs, or a SoundCloud or YouTube page for an unreleased single.
+  handle('playback:attach-files', async (id, kind) => {
+    const a = store.data.albums[String(id)];
+    if (!a) return { ok: false, error: 'That isn’t in your library any more.' };
+    const one = a.tracks.length === 1;
+    const pick = await dialog.showOpenDialog(win, {
+      title: one ? `The file for ${a.title}` : `The files for ${a.title}`,
+      properties: kind === 'folder' && !one ? ['openDirectory'] : one ? ['openFile'] : ['openFile', 'multiSelections'],
+      filters: kind === 'folder' && !one ? undefined : [{ name: 'Music files', extensions: musicFiles.EXTENSIONS }, { name: 'All files', extensions: ['*'] }],
+    });
+    if (pick.canceled || !pick.filePaths.length) return { ok: false, cancelled: true };
+    return attachFiles(a, pick.filePaths);
+  });
+  handle('playback:attach-link', async (id, text) => {
+    const a = store.data.albums[String(id)];
+    if (!a || !isUnreleased(a)) return { ok: false, error: 'Only an unreleased single plays from a link.' };
+    let link = links.parseLink(String(text || '').trim().slice(0, 2000));
+    if (link && link.short) {
+      try { link = links.parseLink((await fetch(link.short, { redirect: 'follow', signal: AbortSignal.timeout(15_000) })).url); } catch { link = null; }
+    }
+    const url = link && link.service === 'youtube' ? `https://www.youtube.com/watch?v=${link.id}` : link && link.service === 'soundcloud' ? link.id : '';
+    if (!url || !store.setLink(a.id, url)) return { ok: false, error: 'Paste a link to the song on SoundCloud or YouTube.' };
+    return { ok: true };
+  });
+  handle('playback:detach', (id, what) => {
+    const a = store.data.albums[String(id)];
+    if (!a) return { ok: false };
+    return { ok: what === 'link' ? store.setLink(a.id, '') : store.clearFiles(a.id) };
+  });
   handle('spotify:open-search', (query) => openSearch(query));
   handle('share:image', (url) => {
     if (!covers.isLocal(url)) return share.fetchImage(url);
@@ -1385,14 +1737,24 @@ function registerIpc() {
     return { ok: true };
   });
   presence.on('status', (s) => send('discord:status', s));
-  media.on('state', (s) => { send('media:state', mediaForWindow(s)); updatePresence(); plays.observe(s); });
+  media.on('state', (s) => {
+    const was = lastOutside;
+    lastOutside = s;
+    if (internal) {
+      // Another app started playing while Eclipse had something on: Eclipse gives way to it.
+      const started = s.status === 'active' && s.playing && !isOwnSession(s) && (!(was.status === 'active' && was.playing) || was.trackKey !== s.trackKey);
+      if (started && Date.now() - internalAt > 4000) send('playback:command', { action: 'yield' });
+      return;
+    }
+    pushNow();
+  });
   // Between changes, look again every few seconds so listening time adds up.
   // If the player couldn't be read lately, the time isn't counted.
   setInterval(() => {
     const fresh = Boolean(media.polledAt) && Date.now() - media.polledAt < 15_000;
-    plays.observe(media.state, Date.now(), !fresh);
+    plays.observe(nowState(), Date.now(), internal ? false : !fresh);
   }, 5000);
-  media.on('artwork', (a) => send('media:artwork', a));
+  media.on('artwork', (a) => { if (!internal) send('media:artwork', a); });
 }
 
 app.whenReady().then(async () => {
@@ -1405,6 +1767,7 @@ app.whenReady().then(async () => {
   plays.load();
   plays.setEnabled(prefs.get('listening').log);
   plays.claim = (state) => {
+    if (state && state.internal) return state.log; // what Eclipse plays itself is already named by the library
     const a = playingSingle(state);
     if (a) return { track: a.title, artist: a.artist, album: a.title };
     // A song of an album you created, playing somewhere that names no album: logged as that album's track.
@@ -1422,6 +1785,7 @@ app.whenReady().then(async () => {
     if (!file) return new Response(null, { status: 404 });
     return new Response(file.data, { headers: { 'Content-Type': file.type, 'Cache-Control': 'max-age=31536000, immutable' } });
   });
+  protocol.handle(playback.AUDIO_SCHEME, (request) => playback.handleAudio(store, request));
   covers.sweep(coversDir, store.localCoversInUse());
   publicCovers = new PublicCovers({ file: path.join(app.getPath('userData'), 'discord-covers.json'), read: smallCover });
   publicCovers.on('ready', () => updatePresence());

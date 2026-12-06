@@ -8,10 +8,11 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify or Apple Music data exports, or Last.fm. Apple Music's export (from privacy.apple.com) brings in your library's albums, and its play activity feeds play counts and Wrapped, the same as Spotify's streaming history. Export your own taste as a file a friend can import to compare.
 - **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
-- **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
+- **Playing music.** Drag a record onto the orbit player to play it. Music that's out opens in the service you choose (Spotify, Apple Music, Deezer or YouTube Music); songs you have files for, and unreleased singles from SoundCloud or YouTube, play inside Eclipse. Drop a record on the orbits instead to line it up in Up next.
+- **Now playing.** Home shows what's playing as a record with a song on every orbit, whether Eclipse is playing it or another app is (Spotify, a browser, Media Player). A bar along the bottom of the other screens shows the same, with playback controls and a **Rate this album** button.
 - **Unreleased singles.** Rate songs that never came out officially (leaks, loosies, demos) from what's playing or from a SoundCloud or YouTube link. Each is a single of its own, marked Unreleased, until it comes out.
 - **Albums you create.** Make an album MusicBrainz doesn't have the way you do: an unreleased album, a deluxe edition, a compilation, a mixtape. You choose its title, cover and songs, and rate it like any other.
-- **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it.
+- **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it. It remembers where the files are, so those songs play in Eclipse.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
 
 Built with Electron and plain HTML, CSS and JavaScript.
@@ -74,7 +75,7 @@ Changing `eclipse.updates.github` changes what's built into the exe, so copies t
 
 Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as you go and never leaves your computer. In the same folder:
 
-- `prefs.json`: preferences such as the Discord status switches, the cover source and whether the play log is on.
+- `prefs.json`: preferences such as the Discord status switches, the cover source, whether the play log is on, and the service and volume music plays at.
 - `covers`: covers you added from your computer.
 - `discord-covers.json`: the public links of those covers, once uploaded for the Discord status.
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
@@ -88,6 +89,29 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 Ratings are stored on a 1–10 scale and shown as half stars. In the album panel, click a star (click the left half for a half star), or use the arrow keys. Press 0–5 for whole stars and Delete to clear.
 
 Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The title bar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
+
+## Playing music
+
+Eclipse plays your library three ways, depending on what a record is:
+
+- **Music that's out** opens in the service you choose under **Import & share → Playing music**: Spotify (the default), Apple Music, Deezer or YouTube Music. Eclipse opens the album, or the one song, in that app or its web player, then follows it through Windows media controls like anything else you play. With [Spotify sync](#listening-history) connected, Eclipse finds the exact album on Spotify; otherwise it uses the link MusicBrainz has for the release, and a search when there is none. Some apps open the album without starting it: press play there.
+- **Songs you have files for** play inside Eclipse, from the files where they are. Files are remembered when you add them with **Add files**, from the **Files** tab when creating an album, or with **Choose files** under **Plays from** in an album's panel. An album that's out plays from your files when Eclipse has at least half its songs; otherwise the whole album goes to your service. MP3, FLAC, M4A (AAC), Ogg, Opus and WAV play. WMA, AIFF and Apple Lossless files can be added but not played.
+- **An unreleased single from a link** plays from its SoundCloud or YouTube page, in that site's own embedded player on Home, driven by Eclipse's controls. It keeps playing when you go to another screen. An upload that refuses to play inside other apps opens in your browser instead. Give any unreleased single a link, or a file, under **Plays from** in its panel.
+
+A song with neither a file nor a link has nothing to play from; Eclipse says so and opens its panel.
+
+**Dragging.** Pick up any record: a cover in the Library, on Home, in the lists of what's left to rate, the cover in an album's panel, or one song from a panel's track list.
+
+- On Home, the orbit system is the player. Drop on the record in the middle to play it now. Drop anywhere from there out to the rim, or on the Up next list, to play it next.
+- On the other screens, the strip at the bottom rises into a small player while you hold a record: its record plays now, its orbits play next.
+
+**Esc** puts the record back. Without dragging, an album's panel has **Play** and **Play next**, and each track's number plays the album from that song.
+
+**Up next** is the list at the top of Home's side column, and a count on the strip. Eclipse works through it as each record ends, whichever way that record plays; a record handed to another app counts as ended when its last song plays out. If you put something else on in that app midway, Up next waits. The list lasts until you close Eclipse.
+
+**Controls.** Play, pause, next and previous work on whatever is on, from Home, the strip and the [global shortcuts](#keyboard-shortcuts). For music Eclipse plays itself there is also a volume slider, and you can drag the moon along its orbit to move through the song. Starting a record in Eclipse pauses the app that was playing, and Eclipse stops its own music when you start something in another app.
+
+What Eclipse plays is logged in your [listening history](#listening-history) like any other play. The embedded player talks to youtube-nocookie.com or soundcloud.com while a single plays from there; file paths stay in your library file and are never part of a shared profile.
 
 ## Unreleased singles
 
@@ -139,7 +163,7 @@ Files that share an album become one album; every other file is a song. Each is 
 
 Untick anything you don't want, pick another choice where there are several, and use the pencil to fix names Eclipse read wrong; it looks the item up again under the new names. If MusicBrainz doesn't answer, the item is left unticked with a **Try again** button, since Eclipse can't tell whether it's out.
 
-Eclipse takes only the names and the cover. The files stay where they are, Eclipse keeps no link to them and doesn't play them: keep playing them in your own player. It reads up to 1,000 files at a time.
+Eclipse takes the names and the cover, and remembers where each file is so the song can [play in Eclipse](#playing-music). The files stay where they are and are never copied. If you move or rename one, Eclipse says it can't play that song; choose the file again under **Plays from** in the album's panel, where **Forget files** also drops the link. It reads up to 1,000 files at a time.
 
 ## Track lists
 
@@ -301,6 +325,8 @@ In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to t
 
 Eclipse uses [`win-media-control-enhanced`](https://www.npmjs.com/package/win-media-control-enhanced) (MIT) to read the current Windows media session and send play/pause, next and previous to it, through PowerShell scripts, so there's nothing native to compile. Artwork is read by `src/main/smtc-artwork.ps1`, one long-running PowerShell process that compiles a few lines of C# against Windows metadata already on the system. These processes run with `-ExecutionPolicy Bypass` for that process only. No system setting is changed.
 
+Music Eclipse plays itself (files and the embedded player) is played by the window and takes the place of the Windows session wherever what's playing is shown or logged; Windows lists it as a session of Eclipse's own, which Eclipse leaves out. Files reach the window as `eclipse-audio://track/<album>/<track>`, and only files the library remembers are served.
+
 **Rate this album** matches the playing track's artist and album name on MusicBrainz. Some apps (many browser tabs) don't report an album name. For those, search for the album in the Library instead, or use **Rate this song** if it's a song that never came out (see [Unreleased singles](#unreleased-singles)).
 
 ## Project layout
@@ -333,6 +359,7 @@ src/                   the app code; ships as code updates
     media.js           Windows media session state and controls
     smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
     spotify.js         opens searches in the Spotify app or web player
+    playback.js        playing music: serves remembered files, drives the embedded SoundCloud and YouTube players, finds a record in your service
     spotifysync.js     Spotify sync: sign-in (PKCE) and recently played tracks
     share.js           share cards: artwork fetching and saving PNGs
     discord.js         Discord status over Discord's local IPC pipe
@@ -349,7 +376,9 @@ src/                   the app code; ships as code updates
     unreleased.js      the sheet that adds an unreleased single, from what's playing or a link
     create.js          the sheet that creates and edits an album of your own, and where its songs come from
     files.js           the sheet that adds music files, and dropping them on the window
-    home.js            Home: what's playing as a record with a song on every orbit, recently rated, what's left to rate
+    engine.js          Eclipse's own playback: files, the embedded player, records handed to another app, Up next
+    drag.js            picking up a record and dropping it on the player, and the dock the strip rises into
+    home.js            Home: what's playing as a record with a song on every orbit (the player you drop records on), Up next, recently rated, what's left to rate
     library.js, map.js, taste.js, import.js   one file per view
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     wrapped.js         Wrapped in the app: the banner, the story window, tags
@@ -373,6 +402,7 @@ Two environment variables help check the UI without clicking through it:
 - `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
 - `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
 - `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
+- `ECLIPSE_CAPTURE_PLAYER`, set together with `ECLIPSE_CAPTURE`, drags records onto the dock and onto Home's orbit player, plays a file album through into Up next and the embedded players, and photographs each step and the album panel, printing what is playing as it goes. It plays with the sound off and prints the link it would open instead of opening your service. It expects a test data folder holding an unreleased album with files, unreleased singles with a YouTube link, a SoundCloud link and neither, and one released album. Set it to `sessions` to keep the sound on and print how Windows lists Eclipse's own audio.
 - `ECLIPSE_CAPTURE_CREATED`, set together with `ECLIPSE_CAPTURE`, creates a compilation, photographs it in the Library, its panel and the creation sheet, edits it and looks for its release, printing what each step returned. Use it with a test data folder.
 
 ```powershell

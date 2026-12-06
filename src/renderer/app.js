@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created */
+/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH */
 
 // ---------------------------------------------------------------------------
@@ -229,7 +229,9 @@ const Drawer = (() => {
   let out = null;
 
   const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}\u0002${t.artist || ''}`).join('\u0001');
-  const sig = (a) => (a ? JSON.stringify([a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id)]) : '');
+  const sig = (a) => (a ? JSON.stringify([a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id), a.sources, a.link, Playback.provider]) : '');
+  // The link box under "Plays from", while it's open: { id, busy, error }.
+  let linking = null;
 
   function close() {
     if (saveReview) saveReview.flush();
@@ -267,7 +269,8 @@ const Drawer = (() => {
   /** The big cover. For your own albums: a Change cover button, and drop an image on it to use it. */
   function bigCover(a, editable) {
     if (!editable) return h('div', { class: 'drawer-cover' }, disc(), cover(a, 'cover-xl'));
-    const wrap = h('div', { class: 'drawer-cover' },
+    // The cover can be picked up and dropped on the player, like a card in the Library.
+    const wrap = h('div', { class: 'drawer-cover', 'data-rec': a.id },
       disc(),
       cover(a, 'cover-xl'),
       h('button', { class: 'cover-edit', onclick: () => Covers.open(a.id) },
@@ -297,7 +300,74 @@ const Drawer = (() => {
       h('p', { class: 'drawer-artist', text: a.artist }),
       // The release type, when it isn't a plain album: "Single", "EP", "Album, Live"…
       h('p', { class: 'drawer-meta', text: [a.type && a.type !== 'Album' ? a.type.replace(/\s*·\s*/g, ', ') : '', a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(', ') }),
+      editable && playRow(a),
     ];
+  }
+
+  const PLAY_ICON = 'M10 6.9c0-1.2 1.3-1.9 2.3-1.3l14.2 9.1c.9.6.9 2 0 2.6l-14.2 9.1c-1 .6-2.3-.1-2.3-1.3V6.9Z';
+  const playIcon = (size) => h('svg', { viewBox: '0 0 32 32', width: String(size), height: String(size), 'aria-hidden': 'true' }, h('path', { fill: 'currentColor', d: PLAY_ICON }));
+
+  /** Play the record, or put it in Up next: what dragging it onto the player does, for the keyboard and a click. */
+  function playRow(a) {
+    return h('div', { class: 'drawer-play' },
+      h('button', { class: 'button button-primary', onclick: () => Playback.play({ id: a.id }) }, playIcon(12), 'Play'),
+      h('button', { class: 'button', title: 'Add it to Up next', onclick: () => Playback.enqueue({ id: a.id }) }, 'Play next'),
+      h('span', { class: 'drawer-play-note', text: Playback.sourceNote(a) }));
+  }
+
+  /**
+   * Where a record plays from, and changing that. An unreleased single plays
+   * from a file or from the SoundCloud or YouTube page it's on; an album's
+   * songs play from files, matched to its track list by their tags.
+   */
+  function sourceSection(a) {
+    const single = Unreleased.is(a);
+    const sources = a.sources || [];
+    const here = sources.filter(Boolean).length;
+    const has = sources[0] || '';
+    const attach = async (kind) => {
+      const res = await eclipse.playback.attachFiles(a.id, kind);
+      if (!res || res.cancelled) return;
+      if (!res.ok) { toast(res.error || 'Those files couldn’t be used'); return; }
+      toast(res.total === 1 ? `${a.title} plays from that file now` : `Matched ${res.matched} of ${res.total} songs to your files`);
+    };
+    const forget = async (what) => { await eclipse.playback.detach(a.id, what); toast(what === 'link' ? 'Link removed' : 'Eclipse forgot the files. They’re still on your computer.'); };
+    const open = linking && linking.id === a.id ? linking : null;
+    const linkInput = open && h('input', { class: 'text-input source-link', type: 'url', placeholder: 'SoundCloud or YouTube link to the song', 'aria-label': 'SoundCloud or YouTube link to the song', maxlength: '2000', autocomplete: 'off', spellcheck: 'false' });
+    const saveLink = async () => {
+      if (!open || open.busy || !linkInput.value.trim()) return;
+      open.busy = true;
+      const res = await eclipse.playback.attachLink(a.id, linkInput.value.trim());
+      open.busy = false;
+      if (res && res.ok) { linking = null; toast(`${a.title} plays from that page now`); redrawSource(a.id); return; }
+      const status = el.querySelector('.source-status');
+      if (status) status.textContent = (res && res.error) || 'That link couldn’t be used.';
+    };
+    if (linkInput) linkInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveLink(); } else if (e.key === 'Escape') { e.stopPropagation(); linking = null; redrawSource(a.id); } });
+    const text = single
+      ? (has === 'file' ? 'A file on this computer, played in Eclipse.'
+        : has ? `Its page on ${has === 'youtube' ? 'YouTube' : 'SoundCloud'}, in a small player inside Eclipse.`
+          : 'Nothing yet. Give it the song’s file, or the SoundCloud or YouTube page it’s on, and it can be played from here.')
+      : here === 0 ? (Created.unreleased(a) ? 'Nothing yet. Choose the music files for its songs and Eclipse plays them itself.' : `${Playback.provider}, where Eclipse opens it. If you have its music files, Eclipse can play those itself.`)
+        : here === a.tracks.length ? 'Your music files, played in Eclipse.'
+          : `Your music files for ${here} of its ${a.tracks.length} songs.${Created.unreleased(a) ? '' : here * 2 >= a.tracks.length ? ' The rest are skipped.' : ` The whole album still opens in ${Playback.provider}; a song with a file plays from it.`}`;
+    return h('div', { class: 'drawer-section drawer-source' },
+      h('h3', { class: 'label', text: 'Plays from' }),
+      h('p', { class: 'muted', text }),
+      open && h('div', { class: 'inline-form' }, linkInput, h('button', { class: 'button', onclick: saveLink }, 'Use link')),
+      open && h('p', { class: 'source-status cover-status', role: 'status', 'aria-live': 'polite' }),
+      h('div', { class: 'drawer-actions' },
+        h('button', { class: 'button', onclick: () => attach('files') }, single ? (has === 'file' ? 'Choose another file…' : 'Choose its file…') : here ? 'Choose files again…' : 'Choose its files…'),
+        !single && h('button', { class: 'button', onclick: () => attach('folder') }, 'Choose a folder…'),
+        single && !open && h('button', { class: 'button', onclick: () => { linking = { id: a.id, busy: false }; redrawSource(a.id); const input = el.querySelector('.source-link'); if (input) input.focus(); } }, a.link ? 'Change its link…' : 'Use a link…'),
+        single && a.link && h('button', { class: 'button button-quiet', onclick: () => forget('link') }, 'Remove link'),
+        here > 0 && (!single || has === 'file') && h('button', { class: 'button button-quiet', title: 'Eclipse forgets where the files are. The files themselves stay.', onclick: () => forget('files') }, 'Forget files')));
+  }
+
+  function redrawSource(id) {
+    const a = App.byId.get(id);
+    const old = el.querySelector('.drawer-source');
+    if (a && old && openId === id) old.replaceWith(sourceSection(a));
   }
 
   function genreChips(a, editable) {
@@ -403,8 +473,10 @@ const Drawer = (() => {
     const rows = a.tracks.map((t, i) => {
       const n = heardAny ? d.tracks[i] || 0 : 0;
       const sc = scores[i] || null;
-      return [h('li', { class: heardAny && !n ? 'track is-unheard' : 'track' },
-        h('span', { class: 'track-n', text: String(t.n) }),
+      return [h('li', { class: heardAny && !n ? 'track is-unheard' : 'track', 'data-rec': a.id, 'data-rec-track': String(i) },
+        // The number is the play button: the album from this song on. The row itself can be dragged to the player, as the one song.
+        h('button', { class: 'track-n track-play', title: `Play from ${t.title}`, 'aria-label': `Play ${a.title} from ${t.title}`, onclick: () => Playback.play({ id: a.id, from: i }) },
+          h('span', { text: String(t.n) }), playIcon(11)),
         // A song by someone other than the album's artist (a compilation you made) names them.
         h('span', { class: 'track-title', title: t.artist ? `${t.title}, by ${t.artist}` : t.title }, t.title, t.artist && h('span', { class: 'track-by', text: t.artist })),
         n > 0 && h('span', { class: 'track-plays', text: playsText(n) }),
@@ -742,6 +814,7 @@ const Drawer = (() => {
         genreChips(a, true)),
       wrappedSection(a),
       tracksSection(a),
+      sourceSection(a),
       // An unreleased single that has come out: what MusicBrainz lists for it now.
       (unreleased || notOut) && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),
       h('div', { class: 'drawer-actions' },
@@ -764,6 +837,8 @@ const Drawer = (() => {
     const a = App.byId.get(openId);
     if (!a) { close(); return; }
     if (sig(a) === renderedSig) return;
+    // Nor the link box under "Plays from".
+    if (el.contains(document.activeElement) && document.activeElement.classList.contains('source-link')) return;
     // Don't yank the review box out from under someone typing.
     const typing = el.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     if (typing && document.activeElement.classList.contains('review')) return;

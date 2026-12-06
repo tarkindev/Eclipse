@@ -1,11 +1,16 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Taste, Unreleased, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
+/* global eclipse, App, Drawer, Taste, Unreleased, Created, Playback, Drag, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
 
 // Home: what's playing, drawn as a record with one orbit per song and a moon
 // travelling the song that's on. Beside it, what's left to rate; under it, what
 // you rated lately; and your taste as a small sky. On this screen it stands in
 // for the now-playing strip the other screens have.
+//
+// The system is also the player. Drop a record on the one in the middle and
+// it plays; drop it on the orbits and it waits its turn, parked on the rim
+// with the others that are up next. When Eclipse is playing the song itself,
+// the moon can be dragged along its orbit to move through it.
 (() => {
   const view = $('view-home');
 
@@ -16,6 +21,8 @@
   const R_FIRST = 112;
   const R_LAST = 208;
   const R_STRAY = 99;
+  const R_WAIT = 220;        // where records that are up next wait, just outside the last orbit
+  const WAIT_SHOWN = 9;
   const TODO_SHORT = 2;
   const TODO_LONG = 8;
 
@@ -60,7 +67,7 @@
     pause: 'M9.6 6h2.3a1.6 1.6 0 0 1 1.6 1.6v16.8a1.6 1.6 0 0 1-1.6 1.6H9.6A1.6 1.6 0 0 1 8 24.4V7.6A1.6 1.6 0 0 1 9.6 6Zm10.5 0h2.3A1.6 1.6 0 0 1 24 7.6v16.8a1.6 1.6 0 0 1-1.6 1.6h-2.3a1.6 1.6 0 0 1-1.6-1.6V7.6A1.6 1.6 0 0 1 20.1 6Z',
   };
 
-  const active = () => media.status === 'active';
+  const active = () => media.status === 'active' && !Playback.waiting(media);
   /** The library album that's playing, if it is one. An unreleased single is known by its song, not by an album name. */
   function playingAlbum() {
     if (!active()) return null;
@@ -87,11 +94,16 @@
         h('stop', { offset: '0', 'stop-color': '#fff', 'stop-opacity': '0' }),
         h('stop', { offset: '.5', 'stop-color': '#fff', 'stop-opacity': '.07' }),
         h('stop', { offset: '1', 'stop-color': '#fff', 'stop-opacity': '0' }))),
-    h('g', { class: 'void', 'aria-hidden': 'true' }, [70, 130, 190].map((r) => h('circle', { cx: String(C), cy: String(C), r: String(r) }))));
+    h('g', { class: 'void', 'aria-hidden': 'true' }, [70, 130, 190].map((r) => h('circle', { cx: String(C), cy: String(C), r: String(r) }))),
+    // Where a record you're holding can go: the middle to play now, the rim to play next.
+    h('circle', { class: 'drop-well', cx: String(C), cy: String(C), r: '96', 'aria-hidden': 'true' }),
+    h('circle', { class: 'drop-ring', cx: String(C), cy: String(C), r: String(R_WAIT), 'aria-hidden': 'true' }));
   const orbitsEl = h('g', { class: 'orbits', tabindex: '0', role: 'slider', 'aria-label': 'Song on this album', 'aria-orientation': 'vertical' });
   const arcEl = h('circle', { class: 'arc', cx: String(C), cy: String(C), r: '0', transform: `rotate(-90 ${C} ${C})` });
   const moonDot = h('circle', { cx: String(C), cy: '0', r: '5.5' });
-  const moonEl = h('g', { class: 'moon' }, moonDot);
+  // A wider, invisible moon to take hold of, when the song can be moved through.
+  const moonHit = h('circle', { class: 'moon-hit', cx: String(C), cy: '0', r: '14' });
+  const moonEl = h('g', { class: 'moon' }, moonDot, moonHit);
   const bodyLayer = h('g', { class: 'body-layer' },
     h('circle', { cx: String(C), cy: String(C), r: '150', fill: 'url(#home-glow)' }),
     h('circle', { class: 'vinyl', cx: String(C), cy: String(C), r: '88' }),
@@ -102,6 +114,13 @@
   svgEl.append(bodyLayer);
   const labelArt = h('span', { class: 'disc-label-art' });
   const nowEl = h('div', { class: 'now' });
+  const queueEl = h('aside', { class: 'upnext', 'aria-label': 'Up next', hidden: true });
+  const waitingEl = h('div', { class: 'waiting' });
+  const orreryEl = h('div', { class: 'orrery' }, svgEl,
+    h('div', { class: 'disc-label', 'aria-hidden': 'true' }, labelArt, h('i')),
+    h('div', { class: 'shade', 'aria-hidden': 'true' }),
+    waitingEl,
+    h('div', { class: 'drop-hint', 'aria-hidden': 'true' }, h('span', { class: 'drop-now', text: 'Play now' }), h('span', { class: 'drop-next', text: 'Play next' })));
   const todoEl = h('aside', { class: 'todo', 'aria-label': 'Left to rate' });
   const tasteEl = h('aside', { class: 'home-taste', 'aria-label': 'Your taste' });
   const ratedEl = h('section', { class: 'home-rated', 'aria-label': 'Recently rated' });
@@ -109,11 +128,10 @@
   view.append(
     h('h1', { class: 'sr-only', text: 'Home' }),
     h('section', { class: 'system', 'aria-label': 'Now playing' },
-      h('div', { class: 'orrery' }, svgEl,
-        h('div', { class: 'disc-label', 'aria-hidden': 'true' }, labelArt, h('i')),
-        h('div', { class: 'shade', 'aria-hidden': 'true' })),
-      nowEl),
-    h('div', { class: 'home-side' }, todoEl, tasteEl),
+      orreryEl,
+      // The embedded player's tile sits under what's playing. It is never moved: taking a frame out of the page stops it.
+      h('div', { class: 'now-col' }, nowEl, Playback.embedEl)),
+    h('div', { class: 'home-side' }, queueEl, todoEl, tasteEl),
     ratedEl);
 
   /** Redraw part of the screen without losing the keyboard's place in it. */
@@ -148,7 +166,7 @@
       return { title: t.title, n: t.n || i + 1, ms: t.ms || 0, r: tracks.length === 1 ? (R_FIRST + R_LAST) / 2 : R_FIRST + (R_LAST - R_FIRST) * mid, plays: counts[i] || 0, heat: (counts[i] || 0) / max, score: scores[i] || null };
     });
     const want = songKey(media.title);
-    playingAt = orbits.findIndex((o) => songKey(o.title) === want);
+    playingAt = media.internal && a && a.id === media.albumId && orbits[media.trackIndex] ? media.trackIndex : orbits.findIndex((o) => songKey(o.title) === want);
     if (playingAt === -1 && want) playingAt = orbits.findIndex((o) => { const k = songKey(o.title); return k.length > 3 && (k.startsWith(want) || want.startsWith(k)); });
     // An unreleased single is its one song, whatever the player calls it.
     if (playingAt === -1 && a && a.id === media.singleId && orbits.length === 1) playingAt = 0;
@@ -197,22 +215,67 @@
 
   /** Put the moon where the song is: the lit arc runs from the top of the orbit to it. */
   function placeMoon(jump = false) {
-    if (!active()) return;
-    const r = playingAt >= 0 ? orbits[playingAt].r : R_STRAY;
+    if (!active() || seeking) return;
     const p = media.durationMs ? position() / media.durationMs : 0;
     if (jump || p < lastP - 0.02 || Math.abs(p - lastP) > 0.05) {
       svgEl.classList.add('is-jumping');
       requestAnimationFrame(() => requestAnimationFrame(() => svgEl.classList.remove('is-jumping')));
     }
     lastP = p;
+    drawMoon(p);
+    const time = nowEl.querySelector('.nt-time[data-live]');
+    if (time) time.textContent = media.durationMs ? `${clock(position())} / ${clock(media.durationMs)}` : clock(position());
+  }
+
+  function drawMoon(p) {
+    const r = playingAt >= 0 ? orbits[playingAt].r : R_STRAY;
     const round = 2 * Math.PI * r;
     arcEl.setAttribute('r', r.toFixed(2));
     arcEl.style.strokeDasharray = `${(p * round).toFixed(2)} ${round.toFixed(2)}`;
     moonDot.setAttribute('cy', (C - r).toFixed(2));
+    moonHit.setAttribute('cy', (C - r).toFixed(2));
     moonEl.style.transform = `rotate(${(p * 360).toFixed(3)}deg)`;
-    const time = nowEl.querySelector('.nt-time[data-live]');
-    if (time) time.textContent = media.durationMs ? `${clock(position())} / ${clock(media.durationMs)}` : clock(position());
   }
+
+  // Dragging the moon along its orbit moves through the song, when Eclipse is the one playing it.
+  let seeking = null; // { p }
+  const turnAt = (e) => {
+    const r = svgEl.getBoundingClientRect();
+    const angle = Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
+    return (angle < 0 ? angle + 2 * Math.PI : angle) / (2 * Math.PI);
+  };
+  moonHit.addEventListener('pointerdown', (e) => {
+    if (!active() || !media.canSeek || !media.durationMs || e.button !== 0) return;
+    e.preventDefault();
+    moonHit.setPointerCapture(e.pointerId);
+    seeking = { p: lastP };
+    svgEl.classList.add('is-seeking');
+  });
+  moonHit.addEventListener('pointermove', (e) => {
+    if (!seeking) return;
+    let p = turnAt(e);
+    // The top of the orbit is both the start and the end: the moon stops there instead of jumping across.
+    if (Math.abs(p - seeking.p) > 0.5) p = seeking.p > 0.5 ? 1 : 0;
+    seeking.p = p;
+    drawMoon(p);
+    const time = nowEl.querySelector('.nt-time[data-live]');
+    if (time) time.textContent = `${clock(p * media.durationMs)} / ${clock(media.durationMs)}`;
+  });
+  const endSeek = (e, go) => {
+    if (!seeking) return;
+    const p = Math.min(0.999, seeking.p);
+    seeking = null;
+    svgEl.classList.remove('is-seeking');
+    try { moonHit.releasePointerCapture(e.pointerId); } catch { /* already let go */ }
+    if (go && active() && media.durationMs) {
+      media = { ...media, positionMs: p * media.durationMs, receivedAt: Date.now() };
+      lastP = p;
+      Playback.seek(p * media.durationMs);
+    }
+    placeMoon(true);
+  };
+  moonHit.addEventListener('pointerup', (e) => endSeek(e, true));
+  moonHit.addEventListener('pointercancel', (e) => endSeek(e, false));
 
   function renderLabel() {
     const a = playingAlbum();
@@ -299,14 +362,18 @@
       h('div', { class: 'nt-meta', style: o ? null : { marginLeft: '0' } },
         h('span', { text: playsNote }),
         !live && pinned !== null && hovered === null
-          ? h('button', { class: 'link', 'data-fk': 'unpin', onclick: () => { pinned = null; paintOrbits(); renderNow(true); } }, 'Back to what’s playing')
+          ? h('span', { class: 'nt-links' },
+            a && o && h('button', { class: 'link', 'data-fk': 'play-song', title: `Play ${a.title} from this song`, onclick: () => Playback.play({ id: a.id, from: shown }) }, 'Play it'),
+            h('button', { class: 'link', 'data-fk': 'unpin', onclick: () => { pinned = null; paintOrbits(); renderNow(true); } }, 'Back to what’s playing'))
           : h('span', { text: scoreNote })),
       rings);
   }
 
   function renderNow(force = false) {
     const a = playingAlbum();
+    const wait = Playback.handoff;
     const sig = JSON.stringify([media.status, media.trackKey, media.playing, media.canNext, media.canPrevious, media.canPlayPause, media.appName,
+      media.internal, media.source, media.ad, media.canSeek, wait && [wait.id, wait.seen, wait.title],
       a && [a.id, a.rating, a.year, Boolean(a.review), a.trackScores, a.tracks.length], listen.id, listen.data && listen.data.tracks, pinned, hovered, adding,
       !active() && info && info.last]);
     if (!force && sig === nowSig) return;
@@ -322,7 +389,7 @@
         stars.addEventListener('preview', (e) => { word.textContent = e.detail ? `${formatRating(e.detail)}, ${RATING_WORDS[e.detail]}` : 'Pick a star'; });
       }
       fill(nowEl,
-        h('p', { class: 'now-source', text: `${media.playing ? 'Playing' : 'Paused'}${media.appName ? ` in ${media.appName}` : ''}` }),
+        h('p', { class: 'now-source', text: `${media.ad ? 'An ad is playing' : media.playing ? 'Playing' : 'Paused'}${whereFrom()}` }),
         h('h2', { class: `now-album${name.length > 14 ? ' is-long' : ''}`, text: a ? a.title : name, title: a ? a.title : name }),
         h('p', { class: 'now-artist' }, (a && a.artist) || media.artist || '',
           a && (a.year || Unreleased.is(a) || Created.unreleased(a)) && h('span', { text: Unreleased.is(a) || Created.unreleased(a) ? 'Unreleased' : String(a.year) })),
@@ -334,6 +401,7 @@
         trackBlock(a),
         h('div', { class: 'now-actions' },
           transport(),
+          media.internal && volumeControl(),
           a && h('button', { class: 'button', 'data-fk': 'review', onclick: () => Drawer.open(a.id, { focus: 'review' }) }, a.review ? 'Edit review' : 'Write a review'),
           a && h('button', { class: 'button', 'data-fk': 'open', onclick: () => Drawer.open(a.id) }, 'Open album')),
         orbits.length > 1
@@ -342,7 +410,31 @@
     });
   }
 
+  /** Where the music is coming from: another app, or Eclipse's own playback of a file or a page. */
+  function whereFrom() {
+    if (media.internal) return { file: ' from your files', youtube: ' from YouTube', soundcloud: ' from SoundCloud' }[media.source] || ' in Eclipse';
+    return media.appName ? ` in ${media.appName}` : '';
+  }
+
+  /** How loud Eclipse's own playback is. Other apps keep their own volume. */
+  function volumeControl() {
+    const input = h('input', { type: 'range', class: 'volume-range', min: '0', max: '100', step: '1', value: String(Math.round(Playback.volume * 100)), 'aria-label': 'Volume', 'data-fk': 'volume' });
+    const paint = () => input.style.setProperty('--fill', `${input.value}%`);
+    input.addEventListener('input', () => { Playback.setVolume(Number(input.value) / 100); paint(); });
+    paint();
+    return h('label', { class: 'volume', title: 'Volume' },
+      h('svg', { viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' }, h('path', { fill: 'currentColor', d: 'M4 9.5h3.2L12 5.6c.5-.4 1.2 0 1.2.6v11.6c0 .6-.7 1-1.2.6l-4.8-3.9H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Zm12.2-1.3a.9.9 0 0 1 1.3 0 5.4 5.4 0 0 1 0 7.6.9.9 0 1 1-1.3-1.3 3.6 3.6 0 0 0 0-5 .9.9 0 0 1 0-1.3Z' })),
+      input);
+  }
+
   function emptyNow() {
+    const wait = Playback.handoff;
+    // A record Eclipse just opened in another app, which hasn't started there yet.
+    if (wait && !wait.seen) {
+      return h('div', { class: 'now-empty' },
+        h('h2', { text: `Over to ${wait.provider}` }),
+        h('p', { text: `Eclipse opened ${wait.title} there. It takes its place here once it’s playing; if it hasn’t started, press play in ${wait.provider}.` }));
+    }
     const last = info && info.last;
     const mine = last && last.id ? App.byId.get(last.id) : null;
     const lastRow = last && h(mine ? 'button' : 'div', { class: 'now-last', 'data-fk': 'last', onclick: mine ? () => Drawer.open(mine.id) : null },
@@ -351,17 +443,58 @@
         h('strong', { text: last.track }), [last.artist, last.album].filter(Boolean).join(', ')));
     return h('div', { class: 'now-empty' },
       h('h2', { text: media.status === 'loading' ? 'Listening for music' : 'Nothing playing' }),
-      h('p', { text: 'Play something in Spotify, a browser or Media Player and it takes its place here, with a song on every orbit.' }),
+      h('p', { text: 'Drag a record here to play it. Or play something in Spotify, a browser or Media Player and it takes its place, with a song on every orbit.' }),
       lastRow);
   }
 
   function setState() {
     view.dataset.state = !active() ? 'empty' : media.playing ? 'playing' : 'paused';
+    view.toggleAttribute('data-seek', active() && Boolean(media.canSeek));
+  }
+
+  // ---------------------------------------------------------------- Up next
+  /** The records waiting their turn: a list beside the system, and each one parked on its rim. */
+  function renderQueue() {
+    const q = Playback.queue;
+    const entry = (item) => {
+      const a = App.byId.get(item.id);
+      const t = a && item.track !== null ? a.tracks[item.track] : null;
+      return a ? { a, title: t ? t.title : a.title, sub: t ? `${t.artist || a.artist}, a song on ${a.title}` : a.artist } : null;
+    };
+    const rows = q.map((item, i) => {
+      const e = entry(item);
+      return e && h('li', { class: 'todo-row upnext-row', 'data-rec': e.a.id, 'data-rec-track': item.track !== null ? String(item.track) : null },
+        cover(e.a),
+        h('span', { class: 'todo-text' }, h('span', { class: 'todo-title', text: e.title, title: e.title }), h('span', { class: 'todo-sub', text: i === 0 ? `Next. ${e.sub}` : e.sub })),
+        h('button', { class: 'button button-sm', 'data-fk': `q-play-${item.qid}`, onclick: () => Playback.jump(item.qid) }, 'Play'),
+        h('button', { class: 'upnext-remove', 'data-fk': `q-remove-${item.qid}`, 'aria-label': `Take ${e.title} out of Up next`, title: 'Take it out of Up next', onclick: () => Playback.remove(item.qid) },
+          h('svg', { viewBox: '0 0 24 24', width: '14', height: '14', 'aria-hidden': 'true' }, h('path', { d: 'M6 6l12 12M18 6L6 18', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }))));
+    }).filter(Boolean);
+    queueEl.hidden = !rows.length;
+    keepFocus(queueEl, () => fill(queueEl,
+      h('div', { class: 'home-head' }, h('h2', { text: 'Up next' }),
+        h('button', { class: 'link', 'data-fk': 'q-clear', onclick: () => Playback.clear() }, 'Clear')),
+      h('ul', {}, rows.slice(0, TODO_LONG)),
+      rows.length > TODO_LONG && h('p', { class: 'todo-sub', text: `And ${(rows.length - TODO_LONG).toLocaleString()} more after these.` })));
+    // Parked on the rim, clockwise from the top right, in the order they'll play.
+    fill(waitingEl, q.slice(0, WAIT_SHOWN).map((item, i) => {
+      const e = entry(item);
+      if (!e) return null;
+      const angle = ((-62 + i * 13.5) * Math.PI) / 180;
+      const img = e.a.image && h('img', { src: e.a.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+      if (img) img.addEventListener('error', () => img.remove());
+      return h('button', {
+        class: 'waiting-rec', title: `${i === 0 ? 'Next' : 'Up next'}: ${e.title}. Click to play it now.`, 'aria-label': `Play ${e.title} now`,
+        style: { left: `${(50 + (R_WAIT / 460) * 100 * Math.cos(angle)).toFixed(2)}%`, top: `${(50 + (R_WAIT / 460) * 100 * Math.sin(angle)).toFixed(2)}%` },
+        onclick: () => Playback.jump(item.qid),
+      }, img, h('i'));
+    }), q.length > WAIT_SHOWN && h('span', { class: 'waiting-more', text: `+${q.length - WAIT_SHOWN}` }));
+    view.toggleAttribute('data-queued', q.length > 0);
   }
 
   // ----------------------------------------------------------- left to rate
   function todoRow({ album, title, sub, action, fk, onAct, busy }) {
-    return h('li', { class: 'todo-row' },
+    return h('li', { class: 'todo-row', 'data-rec': album.id || null },
       cover(album),
       h('span', { class: 'todo-text' }, h('span', { class: 'todo-title', text: title, title }), h('span', { class: 'todo-sub', text: sub })),
       h('button', { class: 'button button-sm', 'data-fk': fk, disabled: Boolean(busy), onclick: onAct }, action));
@@ -436,7 +569,7 @@
     }
     const wrap = h('div', { class: 'rises-wrap' },
       h('div', { class: 'rises' }, recent.map((a) => h('button', {
-        class: `rise${isSingle(a) ? ' is-single' : ''}`, 'data-fk': `rise-${a.id}`, title: `${a.title}, by ${a.artist}`,
+        class: `rise${isSingle(a) ? ' is-single' : ''}`, 'data-fk': `rise-${a.id}`, 'data-rec': a.id, title: `${a.title}, by ${a.artist}`,
         style: { '--up': (0.04 + (a.rating / 10) * 0.42).toFixed(3) }, onclick: () => Drawer.open(a.id),
       },
       h('span', { class: 'rise-art' }, disc(), cover(a)),
@@ -546,7 +679,7 @@
   let systemSig = '';
   function renderSystem(force = false) {
     const a = playingAlbum();
-    const sig = JSON.stringify([media.status, media.trackKey, a && [a.id, a.tracks.map((t) => [t.title, t.ms]), a.trackScores], listen.id, listen.data && listen.data.tracks]);
+    const sig = JSON.stringify([active(), media.status, media.trackKey, a && [a.id, a.tracks.map((t) => [t.title, t.ms]), a.trackScores], listen.id, listen.data && listen.data.tracks]);
     if (force || sig !== systemSig) { systemSig = sig; layoutSystem(); } else placeMoon();
     renderLabel();
     setState();
@@ -574,6 +707,7 @@
 
   function update() {
     renderSystem();
+    renderQueue();
     renderTodo();
     renderRated();
     renderTaste();
@@ -620,6 +754,11 @@
     onMedia(state || { status: 'empty' });
   });
   eclipse.listening.onChange(() => { loadInfo(); loadListening(); });
+  // Up next changed, or a record went over to another app.
+  document.addEventListener('eclipse:queue', () => { if (App.active === 'home') { renderQueue(); renderSystem(); } });
+  // The middle of the system plays a record now; out to the rim, it plays next. So does dropping it on the list.
+  Drag.zone(orreryEl, Drag.radial(orreryEl, 100 / C, 228 / C));
+  Drag.zone(queueEl, Drag.box(queueEl, 'next'));
   eclipse.library.onChange(() => loadInfo());
   document.fonts.ready.then(measureRises);
   new ResizeObserver(measureRises).observe(ratedEl);
