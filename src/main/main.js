@@ -22,6 +22,7 @@ const musicFiles = require('./files');
 const { readTags } = require('./tags');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
+const { PublicCovers } = require('./publiccovers');
 
 let pausedApp = ''; // the app whose playback the Wrapped story paused, to start again afterwards
 const { nameKey, trackKey } = require('./listening');
@@ -333,6 +334,18 @@ function discordApp() {
 }
 
 const presence = new DiscordPresence({ clientId: () => discordApp().clientId });
+let publicCovers = null; // links for local covers, which Discord can't show otherwise
+
+/** A local cover as a JPEG at most 512 px wide or tall, for uploading. */
+function smallCover(url) {
+  const file = covers.readLocal(coversDir, url);
+  const img = file ? nativeImage.createFromBuffer(file.data) : null;
+  if (!img || img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, 512 / Math.max(width, height));
+  const sized = scale < 1 ? img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'best' }) : img;
+  return sized.toJPEG(90);
+}
 const presenceSince = Date.now();
 let presenceView = { name: 'library', comparing: false };
 
@@ -405,7 +418,9 @@ function updatePresence() {
   const album = (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
-  presence.setActivity(buildActivity({ media: claim && claim.names ? { ...m, ...claim.names } : m, album, view: presenceView, prefs: p, since: presenceSince, rated }));
+  // A cover saved on this computer shows through its uploaded copy (the logo until that's ready).
+  const shown = album && covers.isLocal(album.image) && p.showListening && publicCovers ? { ...album, image: publicCovers.get(album.image) } : album;
+  presence.setActivity(buildActivity({ media: claim && claim.names ? { ...m, ...claim.names } : m, album: shown, view: presenceView, prefs: p, since: presenceSince, rated }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,6 +1423,8 @@ app.whenReady().then(async () => {
     return new Response(file.data, { headers: { 'Content-Type': file.type, 'Cache-Control': 'max-age=31536000, immutable' } });
   });
   covers.sweep(coversDir, store.localCoversInUse());
+  publicCovers = new PublicCovers({ file: path.join(app.getPath('userData'), 'discord-covers.json'), read: smallCover });
+  publicCovers.on('ready', () => updatePresence());
   registerShortcuts(config.shortcuts);
   registerIpc();
   createWindow();

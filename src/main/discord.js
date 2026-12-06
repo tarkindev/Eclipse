@@ -1,8 +1,9 @@
 'use strict';
 
 // Discord Rich Presence. Eclipse talks to the Discord desktop app through its
-// local IPC pipe (no dependency, nothing sent over the network by Eclipse), and
-// Discord shows the activity on your profile. Off until you turn it on.
+// local IPC pipe (no dependency), and Discord shows the activity on your
+// profile. Off until you turn it on. Covers saved on this computer reach it as
+// uploaded copies (publiccovers.js); everything else stays on the pipe.
 // The application ID decides the name and art Discord shows. Eclipse has its
 // own; you can use yours instead under Import & share (or in config.local.json).
 
@@ -67,7 +68,7 @@ function buildActivity({ media, album, view, prefs, since, rated }) {
       details: text(media.title),
       state: text(state),
       assets: {
-        // Covers saved on this computer can't be shown on Discord.
+        // Discord only shows https links; main.js swaps a local cover for its uploaded copy.
         large_image: (/^https:/.test(album.image || '') && album.image) || FALLBACK_IMAGE,
         large_text: text(media.album || album.title || 'Eclipse'),
       },

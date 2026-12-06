@@ -208,7 +208,7 @@ const Covers = (() => {
       h('label', { class: 'share-field' },
         h('span', { class: 'label', text: 'Or use an image link' }),
         h('div', { class: 'inline-form' }, urlInput, h('button', { class: 'button', onclick: useLink }, 'Use link'))),
-      h('p', { class: 'share-hint', text: 'Images you choose are saved on this computer. They show in Eclipse and on share cards, but not on Discord or in exported profiles.' }),
+      h('p', { class: 'share-hint', text: 'Images you choose are saved on this computer. They show in Eclipse, on share cards and, once uploaded to catbox.moe, in your Discord status. Exported profiles can’t use them.' }),
     ];
   }
 
