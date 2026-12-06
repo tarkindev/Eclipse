@@ -1,6 +1,6 @@
 'use strict';
 
-/* global App, Drawer, Taste, Share, Wrapped, h, $, fill, starRow, cover, formatRating, RATING_WORDS */
+/* global App, Drawer, Taste, Share, Wrapped, h, $, fill, starRow, cover, sleeve, formatRating, RATING_WORDS */
 
 // Taste profile: what your ratings say about you, and how you compare.
 (() => {
@@ -41,7 +41,7 @@
         h('div', { class: 'hist-bar-wrap' },
           h('div', { class: 'hist-bar', style: { height: `${c ? Math.max(2, (c / max) * 100) : 0}%` } })),
         h('span', { class: 'hist-label', text: (i + 1) % 2 === 0 ? `${(i + 1) / 2}★` : '' })),
-      [`${formatRating(i + 1)} stars · ${RATING_WORDS[i + 1]}`, `${c.toLocaleString()} album${c === 1 ? '' : 's'}`, `${Math.round((c / rated.length) * 100)}% of your ratings`])));
+      [`${formatRating(i + 1)} stars, ${RATING_WORDS[i + 1]}`, `${c.toLocaleString()} album${c === 1 ? '' : 's'}`, `${Math.round((c / rated.length) * 100)}% of your ratings`])));
   }
 
   /** Horizontal bars: length is how many albums, the number on the right is your average. */
@@ -99,7 +99,7 @@
       disagreements.length > 0 && h('div', {},
         h('h3', { class: 'label', text: 'Where you disagree' }),
         h('ul', { class: 'mini-list' }, disagreements.map(({ t, m }) => miniAlbum(m,
-          h('span', { class: 'versus' }, `You ${formatRating(m.rating)}★`, h('span', { class: 'muted', text: ` · ${prof.name.split(' ')[0]} ${formatRating(t.rating)}★` })),
+          h('span', { class: 'versus' }, `You ${formatRating(m.rating)}★`, h('span', { class: 'muted', text: `, ${prof.name.split(' ')[0]} ${formatRating(t.rating)}★` })),
           () => Drawer.open(m.id))))),
       recs.length > 0 && h('div', {},
         h('h3', { class: 'label', text: `From ${prof.name}’s favorites` }),
@@ -112,7 +112,7 @@
     tooltip.hidden = true;
     const rated = App.albums.filter((a) => a.rating);
     const header = h('div', { class: 'view-header' }, h('div', {},
-      h('h1', { class: 'view-title', text: 'Taste profile' }),
+      h('h1', { class: 'view-title', text: 'Your taste' }),
       h('p', { class: 'view-subtitle', text: rated.length ? `Based on ${rated.length.toLocaleString()} rated album${rated.length === 1 ? '' : 's'}` : '' })),
     rated.length >= 3 && Share.button('profile', {}));
 
@@ -149,13 +149,13 @@
         tile('Most loved genre', loved ? loved.name : '–', loved ? `${stars(loved.avg)} across ${loved.count} albums` : 'Needs 3 rated albums in one genre'),
         tile('Home family', families[0] ? families[0].name : '–', families[0] ? `${Math.round((families[0].count / Math.max(1, tagged.length)) * 100)}% of tagged ratings` : 'Waiting for genre tags'),
         tile('Rated this year', thisYear.toLocaleString(), `${App.albums.length.toLocaleString()} albums in your library`)),
+      card('Favorites', 'Your six highest rated', h('div', { class: 'fav-row' }, favorites.map((a) => h('button', { class: 'fav', title: `${a.title}, by ${a.artist}`, onclick: () => Drawer.open(a.id) },
+        sleeve(a), h('span', { class: 'card-title', text: a.title }), h('span', { class: 'card-artist', text: a.artist }), starRow(a.rating, 'stars-sm'))))),
       h('div', { class: 'cards' },
         card('How you rate', p.note, histogram(rated)),
-        card('Favorites', null, h('div', { class: 'fav-row' }, favorites.map((a) => h('button', { class: 'fav', title: `${a.title} — ${a.artist}`, onclick: () => Drawer.open(a.id) },
-          cover(a), h('span', { class: 'card-title', text: a.title }), starRow(a.rating, 'stars-sm'))))),
-        genres.length ? card('Genres', 'Bar = albums rated · number = your average', barList(genres, 'album'))
+        genres.length ? card('Genres', 'The line is how many you’ve rated, the number is your average', barList(genres, 'album'))
           : card('Genres', null, h('p', { class: 'muted', text: 'Genre tags are still being looked up.' })),
-        families.length > 0 && card('Genre families', 'Bar = albums rated · number = your average', barList(families.slice(0, 10), 'album')),
+        families.length > 0 && card('Genre families', 'The line is how many you’ve rated, the number is your average', barList(families.slice(0, 10), 'album')),
         decades.length > 0 && card('Decades', 'Albums rated per decade', h('div', { class: 'histogram histogram-decades' },
           decades.map((d) => hoverTip(h('div', { class: 'hist-col' },
             h('div', { class: 'hist-bar-wrap' }, h('div', { class: 'hist-bar', style: { height: `${Math.max(2, (d.count / decadeMax) * 100)}%` } })),

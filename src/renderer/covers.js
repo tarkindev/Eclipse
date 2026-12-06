@@ -151,7 +151,7 @@ const Covers = (() => {
     thumb.append(img);
     const button = h('button', {
       class: 'cover-tile', 'aria-pressed': current ? 'true' : 'false',
-      title: [item.label, item.sub].filter(Boolean).join(' · '),
+      title: [item.label, item.sub].filter(Boolean).join(', '),
       onclick: async () => {
         if (state && state.busy) return;
         state.busy = true;
@@ -242,7 +242,7 @@ const Covers = (() => {
         cover(a, 'cover-sm'),
         h('div', { class: 'result-text' },
           h('span', { class: 'result-title', text: a.title }),
-          h('span', { class: 'result-sub', text: a.customImage ? `${a.artist} · Your cover` : a.artist })),
+          h('span', { class: 'result-sub', text: a.customImage ? `${a.artist}, your cover` : a.artist })),
         a.customImage && h('button', {
           class: 'button button-quiet',
           onclick: async () => {

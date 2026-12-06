@@ -22,7 +22,10 @@
   let hover = null;
   let dirty = false;
   // Room kept clear for the controls along the top and the legend along the bottom.
-  let frame = { padX: 120, padY: 170, offY: 18, star: 1, text: 1 };
+  // `bg` is painted behind a snapshot; on screen the canvas is clear and the page shows through.
+  let frame = { padX: 120, padY: 170, offY: 18, star: 1, text: 1, bg: '' };
+  const TEXT_FONT = '"Jost", "Segoe UI Variable Text", "Segoe UI", sans-serif';
+  const NAME_FONT = '"Eclipse Display", ' + TEXT_FONT;
 
   // ---- DOM -----------------------------------------------------------------
   const canvas = h('canvas', { class: 'map-canvas', role: 'img', 'aria-label': 'Map of your rated albums by genre' });
@@ -292,7 +295,7 @@
     if (placed) placed.push(box);
     ctx.textAlign = align;
     ctx.lineWidth = 4 * frame.text;
-    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.strokeStyle = frame.bg ? 'rgba(0,0,0,0.85)' : 'rgba(13,13,13,0.85)';
     ctx.strokeText(text, x, y);
     ctx.fillStyle = color;
     ctx.fillText(text, x, y);
@@ -324,14 +327,14 @@
   function draw() {
     const { w, h: hgt, dpr } = size;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, w, hgt);
+    ctx.clearRect(0, 0, w, hgt);
+    if (frame.bg) { ctx.fillStyle = frame.bg; ctx.fillRect(0, 0, w, hgt); }
     if (!layout || !layout.points.length) return;
     const s = scale();
     const [ox, oy] = toScreen(0, 0);
 
     // Orbits
-    ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
     for (const r of [0.35, 0.7, 1.05]) { ctx.beginPath(); ctx.arc(ox, oy, r * s, 0, Math.PI * 2); ctx.stroke(); }
     if (layout.uncharted.length) {
@@ -391,13 +394,13 @@
     }
     for (const f of layout.families) {
       const [x, y] = layout.single ? toScreen(0, -1.06) : toScreen(f.lx, f.ly);
-      label(f.name.toUpperCase(), x, y + 4, `600 ${fpx(11)}px "Segoe UI Variable Text", "Segoe UI", sans-serif`, 'rgba(255,255,255,0.42)', placed);
+      label(f.name, x, y + 4, `400 ${fpx(15)}px ${NAME_FONT}`, 'rgba(255,255,255,0.55)', placed);
     }
     const genreLimit = cam.k > 2.2 ? layout.top.length : cam.k > 1.3 ? 22 : 14;
     layout.top.slice(0, genreLimit).forEach((g, i) => {
       const [x, y] = toScreen(g.x, g.y);
       const strong = i < 6;
-      label(g.name, x, y + 4, `${strong ? 600 : 400} ${fpx(strong ? 13 : 12)}px "Segoe UI Variable Text", "Segoe UI", sans-serif`,
+      label(g.name, x, y + 4, `${strong ? 500 : 400} ${fpx(strong ? 14 : 13)}px ${TEXT_FONT}`,
         strong ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.62)', placed);
     });
 
@@ -410,12 +413,12 @@
       ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
       ctx.restore();
       eclipseGlyph(bx, by, 9, false);
-      label(profileName(), bx, by + fpx(26), `600 ${fpx(12)}px "Segoe UI Variable Text", "Segoe UI", sans-serif`, 'rgba(255,255,255,0.85)', null);
+      label(profileName(), bx, by + fpx(26), `500 ${fpx(13)}px ${TEXT_FONT}`, 'rgba(255,255,255,0.85)', null);
     }
     if (me) {
       const [x, y] = toScreen(me.x, me.y);
       eclipseGlyph(x, y, 9, true);
-      label('You', x, y + fpx(28), `600 ${fpx(12)}px "Segoe UI Variable Text", "Segoe UI", sans-serif`, '#fff', null);
+      label('You', x, y + fpx(28), `500 ${fpx(13)}px ${TEXT_FONT}`, '#fff', null);
     }
 
     // Hover ring
@@ -452,13 +455,13 @@
         cover(p, 'cover-sm'),
         h('div', { class: 'tip-text' },
           h('strong', { text: p.title }),
-          h('span', { text: [p.artist, p.year].filter(Boolean).join(' · ') }))),
+          h('span', { text: [p.artist, p.year].filter(Boolean).join(', ') }))),
       mine && h('div', { class: 'tip-row' }, h('span', { class: 'tip-label', text: 'You' }),
         mine.rating ? [starRow(mine.rating, 'stars-sm'), h('span', { class: 'tip-score', text: formatRating(mine.rating) })] : h('span', { class: 'muted', text: 'Unrated' })),
       theirs && compareId && h('div', { class: 'tip-row' }, h('span', { class: 'tip-label', text: profileName() }),
         theirs.rating ? [starRow(theirs.rating, 'stars-sm'), h('span', { class: 'tip-score', text: formatRating(theirs.rating) })]
           : h('span', { class: 'muted', text: theirs.plays ? `${theirs.plays.toLocaleString()} plays` : 'In their library' })),
-      p.genres.length > 0 && h('div', { class: 'tip-genres', text: p.genres.slice(0, 3).map((g) => g.name).join(' · ') }),
+      p.genres.length > 0 && h('div', { class: 'tip-genres', text: p.genres.slice(0, 3).map((g) => g.name).join(', ') }),
       p.uncharted && h('div', { class: 'tip-genres', text: 'No genres yet' }));
     tooltip.hidden = false;
     const r = wrap.getBoundingClientRect();
@@ -535,7 +538,7 @@
         class: 'seg-item', role: 'radio', 'aria-checked': String(mode === k),
         onclick: () => { mode = k; renderControls(); requestDraw(); },
       }, t)));
-    const parts = [h('h1', { class: 'view-title', text: 'Taste map' }), seg];
+    const parts = [h('h1', { class: 'sr-only', text: 'Taste map' }), seg];
     if (App.profiles.length) {
       const select = h('select', { class: 'select', 'aria-label': 'Compare with' },
         h('option', { value: '', text: 'Compare with…' }),
@@ -576,19 +579,19 @@
     const dot = (r, a) => h('svg', { viewBox: '0 0 20 20', width: '20', height: '20', 'aria-hidden': 'true' },
       h('circle', { cx: '10', cy: '10', r: String(r), fill: `rgba(255,255,255,${a})` }));
     const items = [
-      h('div', { class: 'legend-row' }, h('span', { class: 'legend-dots' }, dot(3, 0.45), dot(5, 0.7), dot(8.5, 1)), 'Bigger, brighter star = higher rating'),
+      h('div', { class: 'legend-row' }, h('span', { class: 'legend-dots' }, dot(3, 0.45), dot(5, 0.7), dot(8.5, 1)), 'A bigger, brighter star is a higher rating'),
       h('div', { class: 'legend-row' },
         h('svg', { viewBox: '0 0 20 20', width: '20', height: '20', 'aria-hidden': 'true' },
           h('circle', { cx: '10', cy: '10', r: '5', fill: '#000', stroke: '#fff', 'stroke-width': '1.5' })),
-        'Your taste center (weighted to your top ratings)'),
+        'The center of your taste, pulled toward your top ratings'),
     ];
     if (compareId) {
       items.push(h('div', { class: 'legend-row' },
         h('svg', { viewBox: '0 0 20 20', width: '20', height: '20', 'aria-hidden': 'true' },
           h('circle', { cx: '10', cy: '10', r: '5.5', fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': '1.25' })),
-        `${profileName()}’s albums (ringed star = you both have it)`));
+        `${profileName()}’s albums. A ringed star is one you both have`));
     }
-    items.push(h('div', { class: 'legend-row legend-hint', text: 'Scroll to zoom · drag to pan · click a star to open it' }));
+    items.push(h('div', { class: 'legend-row legend-hint', text: 'Scroll to zoom, drag to move, click a star to open it' }));
     legend.replaceChildren(...items);
   }
 
@@ -632,7 +635,7 @@
     // orbiting at 1.22), and draw stars a little smaller than on screen so a
     // small map doesn't read as one blob.
     const pad = Math.ceil(size.w * 0.17);
-    frame = { padX: pad, padY: pad, offY: 0, star: 0.85, text: 1.3 };
+    frame = { padX: pad, padY: pad, offY: 0, star: 0.85, text: 1.3, bg: '#000' };
     mode = 'all';
     if (!withGlow) glow = null;
     try { draw(); } finally { ({ ctx, size, cam, hover, frame, mode, glow } = saved); }
@@ -660,6 +663,9 @@
     }
     requestDraw();
   }
+
+  // The labels are drawn with the app's own fonts: draw again once they've loaded.
+  document.fonts.ready.then(() => requestDraw());
 
   App.register('map', {
     update,

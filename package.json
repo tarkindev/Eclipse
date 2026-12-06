@@ -10,6 +10,7 @@
   "scripts": {
     "start": "electron .",
     "keygen": "node scripts/keygen.js",
+    "font": "node scripts/build-font.js",
     "build:win": "node scripts/release.js --build-only",
     "release": "node scripts/release.js"
   },

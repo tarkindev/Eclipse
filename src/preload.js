@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('eclipse', {
     clearImport: (source) => invoke('listening:clear-import', String(source || '')),
     setRemind: (on) => invoke('listening:remind', Boolean(on)),
     hideReminder: () => invoke('listening:hide-reminder'),
+    home: () => invoke('listening:home'),
     spotifyClientId: (id) => invoke('spotify:client-id', String(id || '')),
     spotifyConnect: () => invoke('spotify:connect'),
     spotifyDisconnect: (removePlays) => invoke('spotify:disconnect', Boolean(removePlays)),

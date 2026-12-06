@@ -16,7 +16,7 @@ const { DiscordPresence, buildActivity, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN } =
 const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
 const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
-const { albumPlays } = require('./listening');
+const { albumPlays, Resolver } = require('./listening');
 const links = require('./links');
 const { Wrapped } = require('./wrapped');
 const previews = require('./previews');
@@ -52,11 +52,11 @@ function createWindow() {
     height: 800,
     minWidth: 900,
     minHeight: 620,
-    backgroundColor: '#000000',
+    backgroundColor: '#0d0d0d',
     show: false,
     title: 'Eclipse',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#000000', symbolColor: '#a1a1a6', height: 40 },
+    titleBarOverlay: { color: '#0d0d0d', symbolColor: '#a6a6a6', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -125,7 +125,7 @@ function maybeCapture() {
       if (!year) await wait(1000);
     }
     if (!year) { console.log('[eclipse] no Wrapped to capture:', JSON.stringify(await js('Wrapped.status'))); return; }
-    await js(`document.querySelector('[data-view="library"]').click()`);
+    await js(`document.querySelector('.nav [data-view="library"]').click()`);
     await wait(1500);
     await shot('wrapped-banner');
     await js(`Wrapped.open(${year})`);
@@ -170,10 +170,10 @@ function maybeCapture() {
     await js(`{ const d = document.querySelector('#drawer'); d.scrollTop = 520; }`);
     await wait(400);
     await shot('wrapped-drawer-tracks');
-    await js(`Drawer.close(); document.querySelector('[data-view="taste"]').click()`);
+    await js(`Drawer.close(); document.querySelector('.nav [data-view="taste"]').click()`);
     await wait(1200);
     await shot('wrapped-taste');
-    await js(`document.querySelector('[data-view="import"]').click()`);
+    await js(`document.querySelector('.nav [data-view="import"]').click()`);
     await wait(1500);
     await js(`{ const c = document.querySelector('[aria-label="Listening history"]'); if (c) c.scrollIntoView({ block: 'center' }); }`);
     await wait(400);
@@ -182,8 +182,8 @@ function maybeCapture() {
   win.webContents.once('did-finish-load', async () => {
     await wait(Number(process.env.ECLIPSE_CAPTURE_DELAY) || 3000);
     if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
-    for (const view of ['library', 'map', 'taste', 'import']) {
-      await win.webContents.executeJavaScript(`document.querySelector('[data-view="${view}"]').click()`);
+    for (const view of ['home', 'library', 'map', 'taste', 'import']) {
+      await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="${view}"]').click()`);
       await wait(1500);
       await shot(view);
       if (view === 'map') {
@@ -194,7 +194,7 @@ function maybeCapture() {
         if (compared) { await wait(800); await shot('map-compare'); }
       }
     }
-    await win.webContents.executeJavaScript(`document.querySelector('[data-view="library"]').click(); document.querySelector('.album-card') && document.querySelector('.album-card').click()`);
+    await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="library"]').click(); document.querySelector('.album-card') && document.querySelector('.album-card').click()`);
     await wait(1200);
     await shot('drawer');
     // The cover picker: Apple Music results, then adding your own image.
@@ -238,7 +238,7 @@ function maybeCapture() {
     // Search MusicBrainz, add the top result and rate it 4.5 stars.
     await win.webContents.executeJavaScript(
       `document.querySelector('#drawer .icon-button')?.click();
-       { const i = document.querySelector('.search-input'); i.value = 'kid a radiohead'; i.dispatchEvent(new Event('input')); }`);
+       { const i = document.getElementById('find'); i.value = 'kid a radiohead'; i.dispatchEvent(new Event('input')); }`);
     await wait(4500);
     await shot('search');
     await win.webContents.executeJavaScript(`document.querySelector('.result') && document.querySelector('.result').click()`);
@@ -613,6 +613,31 @@ function registerIpc() {
     return { ok: true, id: store.add(found ? { ...found, enriched: true } : { artist, title }, 'now-playing') };
   });
 
+  // What Home is built from besides the library: how often each album has been
+  // played, the albums you've played that aren't in the library, and the last play.
+  handle('listening:home', () => {
+    const all = plays.all();
+    const resolver = new Resolver(Object.values(store.data.albums), all);
+    const lib = {};            // album id -> [plays, last played]
+    const outside = new Map(); // key -> { artist, title, plays, last }
+    let last = null;
+    for (const p of all) {
+      const hit = resolver.resolve(p);
+      if (hit.lib) {
+        const e = lib[hit.lib.id] || (lib[hit.lib.id] = [0, 0]);
+        e[0]++; e[1] = p.t;
+      } else {
+        const e = outside.get(hit.key) || { artist: hit.artist, title: hit.title, plays: 0, last: 0 };
+        e.plays++; e.last = p.t;
+        outside.set(hit.key, e);
+      }
+      last = { track: p.track, artist: p.artist, album: p.album, t: p.t, id: hit.lib ? hit.lib.id : null };
+    }
+    // Two plays or more: one play of an album is usually a single song from a playlist.
+    const strangers = [...outside.values()].filter((e) => e.plays >= 2).sort((a, b) => b.last - a.last);
+    return { ok: true, lib, strangers: strangers.slice(0, 40), strangerCount: strangers.length, last };
+  });
+
   // An album's plays per track, for its panel. Also hurries its track list along.
   handle('albums:listening', (id) => {
     const a = store.data.albums[String(id)];
@@ -833,13 +858,13 @@ function registerIpc() {
     return true;
   });
   // The story fills the window, so the native window buttons sit on the haze:
-  // while it is open they take the haze's night color instead of the app's black.
+  // while it is open they take the haze's night color instead of the app's own.
   handle('wrapped:chrome', (open) => {
     if (!win || win.isDestroyed()) return false;
     try {
       win.setTitleBarOverlay(open
         ? { color: '#07060d', symbolColor: '#f5f2ff', height: 40 }
-        : { color: '#000000', symbolColor: '#a1a1a6', height: 40 });
+        : { color: '#0d0d0d', symbolColor: '#a6a6a6', height: 40 });
     } catch (err) {
       console.error('[eclipse] title bar overlay:', err.message);
     }
