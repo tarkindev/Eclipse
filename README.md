@@ -10,6 +10,7 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Now playing.** A bar along the bottom shows what's playing in Windows media controls (Spotify, a browser, Media Player), with playback controls and a **Rate this album** button.
 - **Unreleased singles.** Rate songs that never came out officially (leaks, loosies, demos) from what's playing or from a SoundCloud or YouTube link. Each is a single of its own, marked Unreleased, until it comes out.
+- **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
 
 Built with Electron and plain HTML, CSS and JavaScript.
@@ -101,6 +102,20 @@ An unreleased single is a library entry like any single, marked **Unreleased** o
 - **Cover.** It keeps the picture it came with (the link's, or the player's). The automatic cover finder leaves it alone; change it in the cover picker as usual.
 - **Plays.** The play log normally skips tracks with no album name. An unreleased single in your library is the exception: Eclipse remembers what the player called it and logs its plays under the name you gave it. Plays count from when you add it.
 - **It's out now.** When the song is released, click **It's out now** in its panel. Eclipse looks for the release on MusicBrainz. **Use this release** turns the entry into the official single: your rating, review and score stay, and its year, cover, genres and track list come in. If the song came out on an album instead, you can add the album; the single's rating shows as that track's score until you score the track yourself. **Just unmark it** only drops the mark. Adding the official single from search does the same as **Use this release**.
+
+## Music files
+
+**Add files** in the Library (or dropping music files or a folder anywhere on the window) brings in music you have on your computer: MP3, FLAC, M4A, Ogg, Opus, WAV, AIFF and WMA. Eclipse reads each file's tags for the song, artist, album, track number, year and cover. A file without tags is read by its name (`03 - Artist - Song.mp3`); WMA files always are.
+
+Files that share an album become one album; every other file is a song. Each is then looked up on MusicBrainz, and a sheet shows what it would be added as before anything goes in:
+
+- **Music that's out** is added as its real release, with its cover, year, genres and track list. A song offers its single and the album it's on; the album comes first when the file itself names it.
+- **A song that isn't out** becomes an [unreleased single](#unreleased-singles). Eclipse remembers the names in the file's tags, so its plays are counted when you play the file.
+- **An album that isn't out** goes in as your files name it, with the files as its track list, the cover from the files and its artist's genres.
+
+Untick anything you don't want, pick another choice where there are several, and use the pencil to fix names Eclipse read wrong; it looks the item up again under the new names. If MusicBrainz doesn't answer, the item is left unticked with a **Try again** button, since Eclipse can't tell whether it's out.
+
+Eclipse takes only the names and the cover. The files stay where they are, Eclipse keeps no link to them and doesn't play them: keep playing them in your own player. It reads up to 1,000 files at a time.
 
 ## Track lists
 
@@ -281,6 +296,8 @@ src/                   the app code; ships as code updates
     plays.js           listening history: the play log and imported Spotify and Apple Music history
     listening.js       matches plays to albums and tracks
     links.js           adds from a pasted link: Apple Music, Spotify, Deezer, Bandcamp, MusicBrainz, SoundCloud, YouTube
+    tags.js            reads a music file's tags: MP3, FLAC, Ogg, Opus, M4A, WAV, AIFF
+    files.js           music files as things to add: grouped into albums and songs, looked up on MusicBrainz
     wrapped.js         a year's Wrapped: the numbers, when it's out, the tags it leaves
     covers.js          cover providers, automatic covers and covers you add
     previews.js        song previews for Wrapped, from Apple Music and Deezer
@@ -303,6 +320,7 @@ src/                   the app code; ships as code updates
     share.js           share cards (canvas renderer) and the share sheet
     covers.js          the cover picker
     unreleased.js      the sheet that adds an unreleased single, from what's playing or a link
+    files.js           the sheet that adds music files, and dropping them on the window
     home.js            Home: what's playing as a record with a song on every orbit, recently rated, what's left to rate
     library.js, map.js, taste.js, import.js   one file per view
     player.js          the strip at the bottom that shows what's playing on every screen but Home

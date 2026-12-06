@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function subscribe(channel, callback) {
   const listener = (_event, payload) => callback(payload);
@@ -33,6 +33,17 @@ contextBridge.exposeInMainWorld('eclipse', {
     remove: (id) => invoke('albums:remove', id),
     fromPlaying: (track) => invoke('albums:from-playing', track),
     listening: (id) => invoke('albums:listening', id),
+  },
+  // Music files from this computer, to add to the library.
+  files: {
+    choose: (kind) => invoke('files:choose', kind === 'folder' ? 'folder' : 'files'),
+    open: (paths) => invoke('files:open', (Array.isArray(paths) ? paths : []).map(String)),
+    /** Where a dropped file or folder is on this computer, or ''. */
+    pathOf: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
+    rename: (batch, id, names) => invoke('files:rename', String(batch), String(id), { title: String((names && names.title) || ''), artist: String((names && names.artist) || '') }),
+    add: (batch, picks) => invoke('files:add', String(batch), picks),
+    close: (batch) => invoke('files:close', String(batch)),
+    onItem: (cb) => subscribe('files:item', cb),
   },
   covers: {
     search: (provider, album, query) => invoke('covers:search', String(provider || ''), album, String(query || '')),

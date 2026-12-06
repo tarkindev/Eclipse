@@ -1,12 +1,13 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Wrapped, Unreleased, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, Unreleased, MusicFiles, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
 
 // Library: your albums, plus search (MusicBrainz) to add albums, EPs and
 // singles. The search box is the one in the title bar: typing in it from any
 // screen brings you here. Paste a link to an album, single or song from Apple Music, Spotify,
 // Deezer, Bandcamp or MusicBrainz to add it from there instead, or a SoundCloud or YouTube
-// link to a song, which can also go in as an unreleased single.
+// link to a song, which can also go in as an unreleased single. Add files brings in music
+// files from this computer (files.js).
 (() => {
   const view = $('view-library');
   const PAGE = 120;
@@ -113,7 +114,8 @@
   function renderToolbar() {
     toolbar.replaceChildren(
       segmented([['all', 'All'], ['rated', 'Rated'], ['unrated', 'Unrated']], filter, (k) => { filter = k; shown = PAGE; renderToolbar(); renderBody(); }, 'Filter'),
-      sortSelect);
+      sortSelect,
+      h('button', { class: 'button', title: 'Add music files from this computer', onclick: () => MusicFiles.open() }, 'Add files'));
   }
 
   function matches(a, q) {
@@ -185,9 +187,10 @@
     return h('div', { class: 'empty-state' },
       h('div', { class: 'empty-orbit', 'aria-hidden': 'true' }),
       h('h2', { text: 'Start your collection' }),
-      h('p', { text: 'Search for any album or single in the bar at the top, or paste a link to one, and give it a rating. Or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
+      h('p', { text: 'Search for any album or single in the bar at the top, or paste a link to one, and give it a rating. Or add music files from this computer, or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
       h('div', { class: 'empty-actions' },
         h('button', { class: 'button button-primary', onclick: () => input.focus() }, 'Search albums'),
+        h('button', { class: 'button', onclick: () => MusicFiles.open() }, 'Add files'),
         h('button', { class: 'button', onclick: () => App.show('import') }, 'Import ratings')));
   }
 
