@@ -143,7 +143,7 @@
       h('p', { class: 'muted', text: 'Show what you’re listening to, or what you’re doing in Eclipse, on your Discord profile. Needs the Discord desktop app.' }),
       h('div', { class: 'check-list' },
         check('enabled', 'Show Eclipse on my Discord profile', 'Off until you turn it on. Turning it off clears your status.', !d.ready && !prefs.enabled),
-        check('showListening', 'Show what’s playing', 'The track from Windows media controls, from Spotify, a browser or Media Player. When nothing plays, your status shows the view you have open.', !prefs.enabled),
+        check('showListening', 'Show what’s playing', 'The track from Windows media controls, from Spotify, a browser or Media Player, when its album or the song is in your library. Otherwise your status shows the view you have open.', !prefs.enabled),
         check('showRatings', 'Show my rating', 'Your stars for the album that’s playing, if you’ve rated it.', !prefs.enabled || !prefs.showListening)),
       h('p', { class: 'muted', role: 'status', text: statusText }),
       discordAppField(d));

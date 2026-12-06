@@ -224,8 +224,8 @@ Cards use the app's palette: black, white and grays, with color only in the artw
 
 Eclipse can set your Discord status (Rich Presence) through the Discord desktop app running on the same computer. It's off until you turn it on under **Import & share → Discord status**.
 
-- **While music plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. When the album is in your library, its cover is shown (unless it's an image from your computer) and others see an **Album on MusicBrainz** button.
-- **Otherwise:** *Playing Eclipse*, with the view you have open (library, taste map, comparing tastes, taste profile or importing) and how many albums you've rated. The names of friends you compare with are never shown.
+- **While music from your library plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. Its cover is shown (unless it's an image from your computer) and others see an **Album on MusicBrainz** button. Music counts as yours when its album is in your library, or when the song is one of your unreleased singles.
+- **Otherwise:** *Playing Eclipse*, with the view you have open (library, taste map, comparing tastes, taste profile or importing) and how many albums you've rated. That includes music playing that isn't in your library: it never shows on your profile. The names of friends you compare with are never shown.
 
 Switches let you hide what's playing or your ratings. Turning the status off clears it. Discord also clears it when Eclipse closes.
 
