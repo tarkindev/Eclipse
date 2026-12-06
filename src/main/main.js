@@ -16,7 +16,7 @@ const { DiscordPresence, buildActivity, DEFAULT_CLIENT_ID, CLIENT_ID_PATTERN } =
 const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
 const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
-const { albumPlays, Resolver } = require('./listening');
+const { albumPlays, Resolver, isSingle } = require('./listening');
 const links = require('./links');
 const musicFiles = require('./files');
 const { readTags } = require('./tags');
@@ -366,23 +366,41 @@ function playingCreated(s) {
   return guess && guess.song ? store.claimCreated({ track: guess.song, artist: guess.artist || s.artist, album: '' }) : null;
 }
 
-// The window gets the id of the library entry a playing track belongs to when
-// only the main process can tell: `singleId`, or `albumId` for an album you created.
+// A playing single (one you added, or the release the player names) whose song
+// is on an album in the library: that album, which it shows as instead.
+function playingSingleOnAlbum(s, claimed) {
+  if (!s || s.status !== 'active' || !s.title) return null;
+  const named = (artist) => (artist && s.album ? store.find({ artist, title: s.album }) : null);
+  const single = claimed || named(s.artist) || named(s.albumArtist);
+  return single && isSingle(single) ? store.albumOfSingle(single, [s.title, single.title]) : null;
+}
+
+// What a playing track is in the library when only the main process can tell:
+// an album its single's song is on, an unreleased single, or an album you created.
+function playingClaim(s) {
+  const single = playingSingle(s);
+  const album = playingSingleOnAlbum(s, single);
+  if (album) return { key: `a:${album.id}`, albumId: album.id, entry: album };
+  if (single) return { key: `s:${single.id}`, singleId: single.id, entry: single };
+  const created = playingCreated(s);
+  return created ? { key: `a:${created.album.id}`, albumId: created.album.id, entry: created.album } : null;
+}
+
+// The window gets the claimed entry's id with the player's state: `singleId`, or `albumId`.
 let sentClaim = '';
 function mediaForWindow(s) {
-  const single = playingSingle(s);
-  const created = single ? null : playingCreated(s);
-  sentClaim = single ? `s:${single.id}` : created ? `a:${created.album.id}` : '';
-  return single ? { ...s, singleId: single.id } : created ? { ...s, albumId: created.album.id } : s;
+  const c = playingClaim(s);
+  sentClaim = c ? c.key : '';
+  return c ? { ...s, ...(c.singleId ? { singleId: c.singleId } : { albumId: c.albumId }) } : s;
 }
-const claimOf = (s) => { const single = playingSingle(s); if (single) return `s:${single.id}`; const c = playingCreated(s); return c ? `a:${c.album.id}` : ''; };
+const claimOf = (s) => { const c = playingClaim(s); return c ? c.key : ''; };
 
 function updatePresence() {
   const p = prefs.get('discord');
   if (!p.enabled) return;
   const m = media.state;
-  const created = playingCreated(m);
-  const album = playingSingle(m) || (created && created.album) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
+  const claim = playingClaim(m);
+  const album = (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? store.find({ artist: m.artist, title: m.album }) : null);
   let rated = 0;
   for (const a of Object.values(store.data.albums)) if (a.rating) rated++;
   presence.setActivity(buildActivity({ media: m, album, view: presenceView, prefs: p, since: presenceSince, rated }));

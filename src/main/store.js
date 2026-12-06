@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { normalize } = require('./musicbrainz');
 const covers = require('./covers');
-const { nameKey, trackKey, compatible, trackScores } = require('./listening');
+const { nameKey, trackKey, compatible, trackScores, isSingle } = require('./listening');
 
 const MAX_REVIEW = 5000;
 const MAX_GENRES = 10;
@@ -340,6 +340,19 @@ class Store extends EventEmitter {
       if (said && (compatible(by(a), who) || a.tracks.some((x) => compatible(by(a, x), who)))) return { album: a, track: null };
     }
     return null;
+  }
+
+  /**
+   * The library album a single's song is on, or null: what a playing single
+   * shows as. `songs` are the names to look for (the player's, the single's).
+   * A released album comes before one you created.
+   */
+  albumOfSingle(single, songs) {
+    const keys = new Set(songs.filter(Boolean).map(trackKey));
+    const who = nameKey(single.artist);
+    const on = Object.values(this.data.albums).filter((a) => a.id !== single.id && !isSingle(a) && !isUnreleased(a)
+      && (a.tracks || []).some((t) => keys.has(trackKey(t.title)) && compatible(nameKey(t.artist || a.artist), who)));
+    return on.find((a) => !isCustom(a)) || on[0] || null;
   }
 
   rememberHeard(a, heard) {
