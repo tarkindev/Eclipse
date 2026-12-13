@@ -12,6 +12,7 @@ const DEFAULTS = {
   listening: { log: true, remind: true, reminderHidden: 0 }, // reminderHidden: the year its banner was closed
   spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0, scope: '' }, // scope: what the sign-in was allowed to read
   player: { provider: 'spotify', volume: 1 }, // where music that's out plays, and how loud Eclipse's own playback is
+  discordShare: { draw: true }, // whether this device draws share cards for the /eclipse command in Discord
 };
 
 class Prefs {

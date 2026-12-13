@@ -10,6 +10,11 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/proxy"]
   },
+  // The key Discord signs the /eclipse command with: the application's Public Key, from General Information
+  // in the Discord Developer Portal. It isn't a secret. The application's ID and secret are (README).
+  "vars": {
+    "DISCORD_PUBLIC_KEY": "d89d9f87106d620a36ba7bc007055e8e25978975d2b989b375ecf273cc846379"
+  },
   "d1_databases": [
     { "binding": "DB", "database_name": "eclipse", "database_id": "17916f9d-ac2b-4571-8e4d-ba38a2273d89", "migrations_dir": "cloud/migrations" }
   ]

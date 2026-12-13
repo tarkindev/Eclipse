@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Share, h, $, fill, toast, starRow, WEB, HERE, TOUCH, Playback, Updates, Account */
+/* global eclipse, App, Share, h, $, fill, toast, starRow, WEB, HERE, TOUCH, Playback, Updates, Account, DiscordShare */
 
 // Import & share: bring in ratings and listening history from elsewhere,
 // keep friends' profiles for comparison, and export your own.
@@ -525,6 +525,8 @@
 
       coversCard(),
 
+      DiscordShare.card(),
+
       discordCard(),
 
       App.saved.length > 0 && h('section', { class: 'card' },
@@ -560,6 +562,7 @@
       [App.settings, discord, coverPrefs, status, listening, playerPrefs] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get(), eclipse.playback.prefs()]);
       coversLeft = (status && status.covers) || 0;
       update(true);
+      DiscordShare.look(); // the owner may have set Discord up meanwhile: its card redraws when the site answers
       if (revealListening) {
         revealListening = false;
         const card = view.querySelector('[aria-label="Listening history"]');
@@ -613,4 +616,5 @@
   Account.onChange(redrawCard('.account-card', () => Account.card()));
   // Friends come and go, and put songs on: only their card is redrawn.
   Friends.onChange(redrawCard('.friends-card', () => Friends.card()));
+  DiscordShare.onChange(redrawCard('.discord-share-card', () => DiscordShare.card()));
 })();

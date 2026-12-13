@@ -138,7 +138,7 @@ function desktopHost(extra) {
       cancel: () => signIn.cancel(),
     },
     // The account check signs in without opening the browser (capture.js).
-    account: desktopAccount({ secrets, openExternal: process.env.ECLIPSE_CAPTURE_ACCOUNT ? (url) => require('./capture').walk(url) : openExternal }),
+    account: desktopAccount({ secrets, openExternal: process.env.ECLIPSE_CAPTURE_ACCOUNT || process.env.ECLIPSE_CAPTURE_DISCORD ? (url) => require('./capture').walk(url) : openExternal }),
     openExternal,
     async pick({ title, folder = false, multiple = false, filters } = {}) {
       const pick = await dialog.showOpenDialog(extra.window(), {
