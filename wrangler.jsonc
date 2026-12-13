@@ -11,6 +11,6 @@
     "run_worker_first": ["/api/*", "/proxy"]
   },
   "d1_databases": [
-    { "binding": "DB", "database_name": "eclipse", "migrations_dir": "cloud/migrations" }
+    { "binding": "DB", "database_name": "eclipse", "database_id": "17916f9d-ac2b-4571-8e4d-ba38a2273d89", "migrations_dir": "cloud/migrations" }
   ]
 }
