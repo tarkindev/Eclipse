@@ -26,6 +26,7 @@ const { Wrapped } = require('./wrapped');
 const { Sync } = require('./sync');
 const { Account } = require('./account');
 const { Friends } = require('./friends');
+const { DiscordShare } = require('./discordshare');
 const { Elsewhere } = require('./elsewhere');
 const previews = require('./previews');
 const playback = require('./playback');
@@ -40,6 +41,7 @@ let spotifySync = null;
 let wrapped = null;
 let sync = null;
 let friends = null;
+let discordShare = null;
 let account = null;
 
 const send = (channel, payload) => host.send(channel, payload);
@@ -1127,7 +1129,7 @@ function registerHandlers() {
   handle('account:add-sign-in', (way) => account.addSignIn(String(way || '')));
   handle('account:decide', (choice) => account.decide(String(choice || '')));
   // The song this device has on stops showing on the account's other devices and to friends before the sign-in goes.
-  handle('account:sign-out', async (keep) => { await Promise.race([friends.bye(), new Promise((r) => setTimeout(r, 3000))]); return account.signOut(Boolean(keep)); });
+  handle('account:sign-out', async (keep) => { await Promise.race([Promise.all([friends.bye(), discordShare.bye()]), new Promise((r) => setTimeout(r, 3000))]); return account.signOut(Boolean(keep)); });
   handle('account:delete', () => account.remove());
   handle('account:rename', (name) => account.rename(String(name || '').slice(0, 200)));
   handle('account:invite', () => account.invite());
@@ -1155,7 +1157,18 @@ function registerHandlers() {
     friends.refresh();
     send('friends:changed', friends.info());
     if (now) { sayNow(); if (friends.pending && !friends.pending.who) friends.look(friends.pending.code).catch(() => {}); }
+    discordShare.refresh().catch(() => {});
   });
+
+  // Eclipse in Discord: the /eclipse command's cards are drawn by the window (discordshare.js).
+  handle('discord-share:get', () => { discordShare.look(); return discordShare.info(); });
+  handle('discord-share:draw', (on) => discordShare.setDraw(Boolean(on)));
+  handle('discord-share:added', () => discordShare.added());
+  handle('discord-share:setup', () => discordShare.setup());
+  handle('discord-share:answer', (id, bytes, type) => discordShare.answer(String(id || '').slice(0, 60), bytes, String(type || '')));
+  handle('discord-share:fail', (id) => discordShare.fail(String(id || '').slice(0, 60)));
+  discordShare.on('change', () => send('discord-share:changed', discordShare.info()));
+  discordShare.on('ask', (ask) => send('discord-share:ask', ask));
   store.on('change', () => sync.touch());
   plays.on('change', () => sync.touch());
   wrapped.on('change', () => sync.touch());
@@ -1317,6 +1330,7 @@ function init() {
   sync = new Sync({ store, plays, wrapped, prefs, fetch: (path, init) => host.account.fetch(path, init) });
   account = new Account({ sync, store, plays, wrapped });
   friends = new Friends({ account, sync, art: nowArt });
+  discordShare = new DiscordShare({ account, sync, prefs });
   // A page can't see what other apps play: there, "another player" is the Spotify account and your other devices.
   if (host.platform === 'web') media = new Elsewhere({ spotify: spotifySync, friends, me: () => (friends.me ? friends.me.id : '') });
   registerHandlers();
@@ -1333,6 +1347,7 @@ function start() {
   account.start()
     .then(() => {
       friends.refresh();
+      discordShare.refresh().catch(() => {});
       // Arrived by a friend link: see whose it is (or keep it until signed in).
       if (host.account && host.account.friend) return friends.look(host.account.friend);
       return null;
@@ -1353,6 +1368,7 @@ function stop() {
   if (store) store.flush();
   if (sync && sync.owner) sync.save();
   if (friends) friends.bye();
+  if (discordShare) discordShare.bye();
 }
 
 module.exports = {
@@ -1366,6 +1382,7 @@ module.exports = {
   get sync() { return sync; },
   get account() { return account; },
   get friends() { return friends; },
+  get discordShare() { return discordShare; },
   /** What Eclipse is playing itself, or null. */
   get internal() { return internal; },
   /** The app the Wrapped story paused ('' for none); taking it forgets it. */

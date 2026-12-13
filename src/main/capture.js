@@ -10,6 +10,9 @@ const core = require('../core/app');
 // with ECLIPSE_CAPTURE_CREATED it creates an album and photographs that, and
 // with ECLIPSE_CAPTURE_PLAYER it drags records onto the player and plays them,
 // and with ECLIPSE_CAPTURE_ACCOUNT it signs in to a site on this computer and syncs.
+// With ECLIPSE_CAPTURE_DISCORD=<a Discord account's number> it signs in there as
+// that number and stays open a while, drawing the cards the /eclipse command
+// asks for (cloud/checks/discord.js says how the site is run for that).
 // Used to verify the UI; never active in normal use.
 function maybeCapture(win, media, captureCard) {
   const { store, plays, wrapped, nowState, mediaCommand, isOwnSession } = core;
@@ -261,8 +264,27 @@ function maybeCapture(win, media, captureCard) {
     say('signed out', await brief());
     await shot('account-signed-out');
   };
+  // Eclipse in Discord: signed in, with the window behind others or minimized, a command still gets its card from here.
+  const discordShots = async () => {
+    const say = (what, value) => console.log(`[eclipse] ${what}: ${JSON.stringify(value)}`);
+    say('sign in', await js(`eclipse.account.signIn('dev')`));
+    await wait(1500);
+    if (await js(`eclipse.account.get().then((i) => Boolean(i.asking))`)) await js(`eclipse.account.decide('combine')`);
+    await wait(6000);
+    say('library', await js(`App.albums.length`));
+    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await wait(2500);
+    say('in Discord', await js(`eclipse.discordShare.get()`));
+    await js(`{ const c = document.querySelector('.discord-share-card'); if (c) c.scrollIntoView({ block: 'center' }); }`);
+    await shot('discord-card');
+    if (process.env.ECLIPSE_CAPTURE_DISCORD_MINIMIZED) win.minimize();
+    core.discordShare.on('ask', (ask) => say('asked for', { kind: ask.kind, opts: ask.opts }));
+    await wait((Number(process.env.ECLIPSE_CAPTURE_DISCORD_SECONDS) || 45) * 1000);
+    say('sign out, keeping the library', await js(`eclipse.account.signOut(true)`));
+  };
   win.webContents.once('did-finish-load', async () => {
     await wait(Number(process.env.ECLIPSE_CAPTURE_DELAY) || 3000);
+    if (process.env.ECLIPSE_CAPTURE_DISCORD) { await discordShots().catch((err) => console.log('[eclipse] Discord capture failed:', err.stack || err.message)); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_ACCOUNT) { await accountShots().catch((err) => console.log('[eclipse] account capture failed:', err.stack || err.message)); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_CREATED) { await createdShots().catch((err) => console.log('[eclipse] created capture failed:', err.message)); app.quit(); return; }
@@ -343,6 +365,8 @@ function maybeCapture(win, media, captureCard) {
  */
 async function walk(url) {
   const jar = new Map();
+  // The test sign-in signs in whoever is named: for Eclipse in Discord, a Discord account's number.
+  if (process.env.ECLIPSE_CAPTURE_DISCORD) url += `&name=${encodeURIComponent(process.env.ECLIPSE_CAPTURE_DISCORD)}`;
   for (let hop = 0; hop < 10 && url; hop++) {
     const res = await fetch(url, { redirect: 'manual', headers: { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') } });
     for (const c of res.headers.getSetCookie()) { const pair = c.split(';')[0]; jar.set(pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)); }

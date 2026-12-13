@@ -70,6 +70,12 @@ function pick(rows, now) {
   return best && { ...best.song, device: best.device, artKey: best.artKey };
 }
 
+/** What a person has on right now, on whichever of their devices: music that is playing, or null. For their own use (cloud/discord.mjs). */
+export async function playingNow(env, account) {
+  const rows = await env.DB.prepare(`SELECT device, t, v, ${ART_READY} FROM playing WHERE account = ?`).bind(account).all();
+  return pick(rows.results.filter((r) => { const s = parse(r.v); return s && s.playing && s.music; }), Date.now());
+}
+
 /** GET /api/live?device=…: what my other devices are playing, my friends, and what they are playing. */
 async function live(env, who, url) {
   const device = url.searchParams.get('device') || '';

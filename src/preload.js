@@ -160,6 +160,17 @@ contextBridge.exposeInMainWorld('eclipse', {
     remove: (id) => invoke('friends:remove', String(id || '')),
     onChange: (cb) => subscribe('friends:changed', cb),
   },
+  // Eclipse in Discord: the /eclipse command, whose cards this window draws.
+  discordShare: {
+    get: () => invoke('discord-share:get'),
+    setDraw: (on) => invoke('discord-share:draw', Boolean(on)),
+    added: () => invoke('discord-share:added'),
+    setup: () => invoke('discord-share:setup'),
+    answer: (id, bytes, type) => invoke('discord-share:answer', String(id || ''), bytes, String(type || '')),
+    fail: (id) => invoke('discord-share:fail', String(id || '')),
+    onChange: (cb) => subscribe('discord-share:changed', cb),
+    onAsk: (cb) => subscribe('discord-share:ask', cb),
+  },
   updates: {
     get: () => invoke('updates:get'),
     check: () => invoke('updates:check'),

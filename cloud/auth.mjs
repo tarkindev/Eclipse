@@ -9,6 +9,7 @@
 
 import { Refusal, json, redirect, random, sha256, cookie, setCookie, body, isLocal } from './http.mjs';
 import { friendsByInvite, forgetFriends } from './friends.mjs';
+import { forgetDiscord } from './discord.mjs';
 
 const SESSION = 'eclipse_session';
 const SIGNIN = 'eclipse_signin';
@@ -247,6 +248,7 @@ async function account(request, env, url) {
     await env.DB.batch([
       ...['items', 'covers', 'identities', 'sessions'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(id)),
       ...forgetFriends(env, id),
+      ...forgetDiscord(env, id),
       env.DB.prepare('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL').bind(id),
       env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
       // The owner leaving passes the invites on to whoever has been here longest.

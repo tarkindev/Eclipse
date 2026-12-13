@@ -14,6 +14,7 @@ An app for rating albums and seeing your music taste. It runs on Windows, in a b
 - **Albums you create.** Make an album MusicBrainz doesn't have the way you do: an unreleased album, a deluxe edition, a compilation, a mixtape. You choose its title, cover and songs, and rate it like any other.
 - **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it. It remembers where the files are, so those songs play in Eclipse.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
+- **Eclipse in Discord.** With an account, add Eclipse to your own Discord account and share from any server or chat with `/eclipse`: an album rating, your taste profile or map, a taste match with a friend, or what you're playing. You see each card first; nothing is posted until you press Post.
 - **Friends.** With an account, friends see each other's albums and ratings, kept up to date, and the song each has on: compare tastes, see what a friend gave the album you're looking at, and add albums from their library to yours.
 
 Built with Electron and plain HTML, CSS and JavaScript.
@@ -116,6 +117,7 @@ The site is one Cloudflare Worker (`cloud/`) that serves the web app, runs the a
 7. Open the site and sign in. The first account is the owner.
 8. For the Windows app, put the site's address in `src/site.json` as `"site"`, and publish a release: it reaches installed copies as an ordinary code update. With it empty, the Windows app has no accounts.
 9. If you use Spotify sync on the site, add `https://<site>/callback.html` to your Spotify app's redirect URIs.
+10. For the `/eclipse` command in Discord, see [Eclipse in Discord](#eclipse-in-discord): the application's Public Key goes in `wrangler.jsonc`, and two steps in the app finish it.
 
 ## Friends
 
@@ -411,6 +413,41 @@ Discord can only show a cover from a public link. The first time a cover you add
 
 Apart from those uploads, Eclipse talks to Discord only through Discord's local pipe on your computer. If Discord isn't open, Eclipse keeps trying every 15 seconds. Spotify sets its own Discord status, so with Spotify you may see both.
 
+## Eclipse in Discord
+
+With an Eclipse account that you sign in to with Discord, you can add Eclipse to your own Discord account and share from Discord itself, in any server or chat, whether or not Eclipse is in that server. Open **Import & share → Eclipse in Discord** and click **Add to Discord**; Discord asks you to confirm, and adds nothing but the command.
+
+Type `/eclipse` and choose:
+
+| Command | What it shares |
+| --- | --- |
+| `/eclipse album` | Your rating of an album. Start typing and pick from your rated albums. `review` adds your review. |
+| `/eclipse taste` | Your taste profile. |
+| `/eclipse map` | Your taste map. |
+| `/eclipse match` | How your taste matches a friend's. Pick someone who is your friend on Eclipse and signs in to it with Discord. |
+| `/eclipse playing` | The song you have on, with your rating of its album if it's in your library. |
+
+Each takes `format` (Wide unless you say, Square or Story) and `theme` (dark unless you say).
+
+**You see it first.** The answer comes as a preview only you can see, with a **Post** button. Nothing reaches the chat until you press it; the preview then goes away. A preview you leave alone is forgotten after 20 minutes.
+
+**Who draws the card.** Share cards are pictures Eclipse draws in its own window, so a command is handed to an Eclipse of yours that is open: the Windows app (minimized is fine), the website, or the app on your phone while it's on screen. It draws the same card the Share buttons make and sends it to your preview, usually within a few seconds. With no Eclipse open, or one that doesn't answer in time, the site answers instead with a shorter version in words (the cover, the title, your stars, your top genres) from what your account has synced. The taste map exists only as a picture, so in words it becomes your taste profile. **Draw the cards on this device** switches a device out of it.
+
+**What it knows.** A command is yours when it comes from the Discord account you sign in to Eclipse with (a Google-only account adds Discord as a second sign-in on the website first). It reads only your own account, plus, for a match, the albums and ratings a friend already shares with you; a match with someone who isn't your friend on Eclipse is refused. What's playing is what your open devices have told your account. A card is kept on the site only between your preview and your post. Your reviews stay out unless you ask for one with `review`.
+
+**How it reaches your devices.** Once you've added Eclipse to Discord, each open Eclipse keeps one question open with the site ("has Discord asked for anything?"), which the site answers the moment something has, or after about 20 seconds, and it is asked again. Before that, a device looks in once every five minutes.
+
+### Setting it up on your own site
+
+The command uses the same Discord application as signing in (and the Discord status, if you use the same one). Whoever runs the site does this once:
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open the application. Copy its **Public Key** from General Information into `wrangler.jsonc` as `DISCORD_PUBLIC_KEY` (it isn't a secret), and under **Installation** tick **User Install**.
+2. Make the new tables and deploy: `npx wrangler d1 migrations apply eclipse --remote`, `npm run build:web`, `npx wrangler deploy`.
+3. Sign in to Eclipse as the owner and open **Import & share → Eclipse in Discord**. Click **Register the command**: the site tells Discord about `/eclipse`, as the application itself, with the Client ID and secret it already has. Only that one command is touched.
+4. Copy the address shown there (`https://<site>/api/discord/interactions`) into the application's **Interactions Endpoint URL** under General Information and save. Discord checks the address as you save it; the card then says it's connected.
+
+Every request Discord sends is signed, and the site takes only those signed with the application's key (`cloud/discord.mjs`).
+
 ## Keyboard shortcuts
 
 Global media shortcuts work from any app:
@@ -469,6 +506,7 @@ src/                   the app code; ships as code updates
     sync.js            keeps this device and your account the same: what changed here, what changed elsewhere, newest wins
     account.js         signing in and out, what to do with a library that's already here, invites
     friends.js         friends: who they are, their albums as profiles, what they and your other devices are playing; says what this device plays
+    discordshare.js    Eclipse in Discord on this device: waits for a /eclipse command, hands it to the window, sends the card back
     elsewhere.js       the web app's stand-in for Windows' media controls: what the Spotify account and your other devices are playing, to show only
     emitter.js         a small event emitter
   main/                the Windows app: the window, and what only a desktop app can do
@@ -503,6 +541,7 @@ src/                   the app code; ships as code updates
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     account.js         Your account on Import & share, and the questions asked when signing in and out
     friends.js         friends: their card on Import & share, a friend link's question, their ratings in the album panel, the row on Home, a friend's albums
+    discordshare.js    Eclipse in Discord: draws the card a /eclipse command asks for, and its card on Import & share
     wrapped.js         Wrapped in the app: the banner, the story window, tags
     wrapped-story.js   the story engine (slides, counts, moon phases), in a shadow root
     wrapped-scenes.js  what each slide says and shows, from a year's numbers
@@ -535,10 +574,11 @@ cloud/                 Eclipse's site: the web app, accounts and sync, as one Cl
   auth.mjs             signing in with Discord or Google, signed-in devices, invites
   data.mjs             what an account holds: every part of the library with when it last changed, and cover pictures
   friends.mjs          friends and friend links, the parts of a library a friend may see, and what each device is playing
+  discord.mjs          the /eclipse command in Discord: what Discord sends, handing a card to an open device, the answer in words, Post
   http.mjs             small helpers: answers, cookies, random codes
   migrations/          the database's tables
   serve.js             runs all of it on this computer (npm run cloud)
-  checks/              checks of the account server (friends included), of sync between devices, and of what the web app shows playing elsewhere
+  checks/              checks of the account server (friends included), of sync between devices, of what the web app shows playing elsewhere, and of the /eclipse command
 wrangler.jsonc         what Cloudflare's tool needs to run and deploy the site
 ```
 
@@ -558,7 +598,7 @@ Two environment variables help check the UI without clicking through it:
 
 - `ECLIPSE_CAPTURE_ACCOUNT`, set together with `ECLIPSE_CAPTURE` and with `ECLIPSE_SITE` pointing at the site on this computer (`npm run cloud`), signs in with the test sign-in without opening a browser, answers the question about the library that's there, syncs, rates an album and signs out, photographing each step. Use it with a test data folder.
 
-The account server and sync have checks of their own, run against the site on this computer: `node cloud/checks/server.js` (with a database nobody has signed in to yet: delete `.wrangler/state` first) and then `node cloud/checks/sync.js <owner> <data folder>`, with the owner's name the first one prints and a copy of a data folder that has a library in it. `node cloud/checks/elsewhere.js` checks what the web app makes of Spotify's and other devices' word on what's playing; it needs no site.
+The account server and sync have checks of their own, run against the site on this computer: `node cloud/checks/server.js` (with a database nobody has signed in to yet: delete `.wrangler/state` first) and then `node cloud/checks/sync.js <owner> <data folder>`, with the owner's name the first one prints and a copy of a data folder that has a library in it. `node cloud/checks/elsewhere.js` checks what the web app makes of Spotify's and other devices' word on what's playing; it needs no site. `node cloud/checks/discord.js` checks the `/eclipse` command, playing Discord itself; run the site for it with `node cloud/serve.js --discord-check`, which gives it a database of its own.
 
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start

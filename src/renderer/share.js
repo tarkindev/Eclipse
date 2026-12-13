@@ -10,6 +10,8 @@
 // clipboard or saved as a PNG. Artwork is fetched by the main process (see
 // src/main/share.js) so the canvas can always be exported. A Wrapped slide is
 // the exception: it is shared as it looks in the story, colors and all.
+// The /eclipse command in Discord gets the same cards (discordshare.js), and
+// one more that only it asks for: what's playing right now.
 const Share = (() => {
   // ---------------------------------------------------------------------------
   // Formats, themes, type
@@ -462,6 +464,20 @@ const Share = (() => {
     return loaded.filter((x) => keep.has(x));
   }
 
+  /** This device's own picture of the song it is playing, when that is the song meant. */
+  async function playerArt(song) {
+    try {
+      const { state, artwork } = await eclipse.media.get();
+      if (!state || state.status !== 'active' || state.title !== song.title || !artwork || !artwork.dataUrl) return null;
+      const img = new Image();
+      img.src = artwork.dataUrl;
+      await img.decode();
+      return img;
+    } catch {
+      return null;
+    }
+  }
+
   const SUBJECTS = {
     album: {
       title: 'Share album',
@@ -615,6 +631,37 @@ const Share = (() => {
                 { value: s.genres.toLocaleString(), label: 'genres' },
               ], { k, mt: 44 * k, drop: 2 }),
               s.compareName && textBlock(`Rings are ${s.compareName}’s albums`, { size: 26 * k, color: 'fg3', mt: 28 * k, drop: 4 }),
+            ];
+          },
+        };
+      },
+    },
+
+    // The song you have on, for the /eclipse command in Discord: `song` is what the
+    // account says is playing (on this device or another), `id` its album here when the library has it.
+    playing: {
+      title: 'Share what’s playing',
+      unavailable(opts) { return opts.song && opts.song.title ? '' : 'Nothing is playing.'; },
+      head(opts) { return { title: opts.song.title, sub: opts.song.artist || 'Now playing' }; },
+      async prepare(opts) {
+        const s = opts.song;
+        if (!s || !s.title) return null;
+        const a = (opts.id && App.byId.get(opts.id)) || null;
+        // The player's own picture when this device is the one playing, then the album's cover, then the picture the song came with.
+        const img = (await playerArt(s)) || (a && await loadImage(a.image)) || await loadImage(s.image);
+        return {
+          fileName: `${s.artist ? `${s.artist} - ` : ''}${s.title}`,
+          eyebrow: 'Now playing',
+          backdrop: img,
+          hero: coverHero(img, a || { title: s.album || s.title }),
+          blocks: (t) => {
+            const k = t.k;
+            return [
+              textBlock(s.title, { size: 68 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
+              s.artist && textBlock(s.artist, { size: 40 * k, color: 'fg2', mt: 10 * k }),
+              s.album && textBlock(s.album, { size: 28 * k, color: 'fg3', mt: 12 * k, drop: 3 }),
+              a && a.rating && starsBlock(a.rating, { size: 64 * k, mt: 44 * k }),
+              a && a.rating && textBlock(`The album: ${RATING_WORDS[a.rating].toLowerCase()}, ${formatRating(a.rating)} out of 5`, { size: 32 * k, weight: 600, color: 'fg2', mt: 18 * k }),
             ];
           },
         };
@@ -935,5 +982,9 @@ const Share = (() => {
     return h('button', { class: 'button', onclick: () => open(kind, typeof opts === 'function' ? opts() : opts) }, icon(), label);
   }
 
-  return { open, button, icon, render, unavailable: (kind, opts = {}) => SUBJECTS[kind].unavailable(opts), FORMATS, THEMES };
+  return {
+    open, button, icon, render, unavailable: (kind, opts = {}) => SUBJECTS[kind].unavailable(opts), FORMATS, THEMES,
+    /** The name you put on your cards, or ''. */
+    name: () => String(prefs.name || '').trim(),
+  };
 })();
