@@ -4,7 +4,7 @@
 // connection and no key: the spotify: URI scheme works for Free accounts.
 // Once the user starts the song in Spotify, the controller picks it up via SMTC.
 
-const { shell } = require('electron');
+const host = require('./host');
 
 function cleanQuery(query) {
   return String(query || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -20,11 +20,11 @@ async function openSearch(query) {
   if (!q) return { ok: false, error: 'Nothing to search for' };
   const encoded = encodeURIComponent(q);
   try {
-    await shell.openExternal(`spotify:search:${encoded}`);
+    await host.openExternal(`spotify:search:${encoded}`);
     return { ok: true, target: 'app' };
   } catch {
     try {
-      await shell.openExternal(`https://open.spotify.com/search/${encoded}`);
+      await host.openExternal(`https://open.spotify.com/search/${encoded}`);
       return { ok: true, target: 'web' };
     } catch (err) {
       return { ok: false, error: `Couldn’t open Spotify (${err.message})` };

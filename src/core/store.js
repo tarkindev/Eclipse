@@ -4,10 +4,8 @@
 // kept for comparison. Stored as one JSON file in Electron's userData folder
 // (%APPDATA%\eclipse\library.json), written atomically and debounced.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
+const host = require('./host');
+const { EventEmitter } = require('./emitter');
 const { normalize } = require('./musicbrainz');
 const covers = require('./covers');
 const { nameKey, trackKey, compatible, trackScores, isSingle } = require('./listening');
@@ -16,7 +14,7 @@ const MAX_REVIEW = 5000;
 const MAX_GENRES = 10;
 
 const albumKey = (artist, title) => `${normalize(artist)}|${normalize(title)}`;
-const newId = () => crypto.randomBytes(6).toString('hex');
+const newId = () => host.random(6).toString('hex');
 const clampRating = (r) => (r == null || r === '' ? null : Math.min(10, Math.max(1, Math.round(Number(r)))) || null);
 const cleanText = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
 
@@ -113,7 +111,7 @@ const MAX_TRACKS = 400;
 // YouTube page it came from, which Eclipse can play in its embedded player.
 // Neither leaves this computer: the window gets only what kind of source each
 // track has, and profile files carry none of it.
-const cleanPath = (p) => { const s = typeof p === 'string' ? p.trim() : ''; return s && s.length < 1000 && path.isAbsolute(s) ? path.normalize(s) : ''; };
+const cleanPath = (p) => host.files.clean(p);
 const linkService = (url) => {
   try {
     const host = new URL(String(url || '')).hostname.toLowerCase().replace(/^(www|m|music)./, '');
@@ -166,9 +164,9 @@ function fillIn(existing, a) {
 }
 
 class Store extends EventEmitter {
-  constructor(dir) {
+  constructor() {
     super();
-    this.file = path.join(dir, 'library.json');
+    this.name = 'library.json';
     this.data = { version: 1, albums: {}, profiles: {} };
     this.saveTimer = null;
     this.changeTimer = null;
@@ -176,19 +174,18 @@ class Store extends EventEmitter {
 
   load() {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const text = host.data.read(this.name);
+      if (text == null) return; // a new library
+      const raw = JSON.parse(text);
       if (raw && typeof raw === 'object') {
         this.data.albums = raw.albums && typeof raw.albums === 'object' ? raw.albums : {};
         this.data.profiles = raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {};
         for (const a of Object.values(this.data.albums)) upgrade(a);
       }
     } catch (err) {
-      if (err.code !== 'ENOENT') {
-        // Keep the unreadable file instead of overwriting it.
-        const aside = `${this.file}.broken-${Date.now()}`;
-        try { fs.renameSync(this.file, aside); } catch { /* ignore */ }
-        console.error(`[eclipse] library.json could not be read (${err.message}); moved it to ${aside}`);
-      }
+      // Keep the unreadable file instead of overwriting it.
+      const aside = host.data.keepAside(this.name);
+      console.error(`[eclipse] library.json could not be read (${err.message}); moved it to ${aside}`);
     }
   }
 
@@ -283,10 +280,7 @@ class Store extends EventEmitter {
   flush() {
     clearTimeout(this.saveTimer);
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data));
-      fs.renameSync(tmp, this.file);
+      host.data.write(this.name, JSON.stringify(this.data));
     } catch (err) {
       console.error('[eclipse] could not save library:', err.message);
     }
@@ -737,6 +731,59 @@ class Store extends EventEmitter {
     delete this.data.albums[id];
     this.changed();
     return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // From your account (sync.js)
+  // -------------------------------------------------------------------------
+  /**
+   * An album as another device has it: `fields` replace what this one has
+   * (of `drop`, the fields that are gone there are removed). Makes the album
+   * when it isn't here yet. Where its music files are stays this device's own.
+   */
+  putSynced(id, fields, drop = []) {
+    let a = this.data.albums[id];
+    if (!a) {
+      a = this.data.albums[id] = {
+        id, key: '', mbid: '', title: '', artist: '', year: null, type: '', genres: [], rating: null, review: '', ratedAt: null, plays: 0,
+        ...coverFields(''), ...noTracks(), trackRatings: {}, source: 'sync', addedAt: Date.now(), enrich: 'pending', files: {},
+      };
+    }
+    for (const k of drop) if (!(k in fields)) delete a[k];
+    Object.assign(a, fields);
+    a.id = id;
+    a.title = cleanText(a.title);
+    a.artist = cleanText(a.artist);
+    a.rating = clampRating(a.rating);
+    a.review = String(a.review || '').slice(0, MAX_REVIEW);
+    a.genres = cleanGenres(a.genres);
+    for (const k of ['autoImage', 'customImage']) a[k] = covers.isLocal(a[k]) ? a[k] : cleanImage(a[k]);
+    if (!a.files || typeof a.files !== 'object') a.files = {};
+    upgrade(a);
+    this.changed();
+    return a;
+  }
+
+  removeSynced(id) {
+    if (!this.data.albums[id]) return;
+    delete this.data.albums[id];
+    this.changed();
+  }
+
+  /** A profile you imported, as another device has it (null: removed there). */
+  putProfileSynced(id, profile) {
+    if (profile && typeof profile === 'object' && Array.isArray(profile.albums)) {
+      this.data.profiles[id] = { ...profile, id, name: cleanText(profile.name, 80) || 'Imported profile', albums: profile.albums.map((x) => ({ ...cleanAlbum(x), enrich: ['pending', 'none'].includes(x.enrich) ? x.enrich : 'done' })).filter((x) => x.key) };
+    } else delete this.data.profiles[id];
+    this.changed();
+  }
+
+  /** Empty the library on this device (signing out without keeping it). */
+  forget() {
+    this.data.albums = {};
+    this.data.profiles = {};
+    this.changed();
+    this.flush();
   }
 
   /**

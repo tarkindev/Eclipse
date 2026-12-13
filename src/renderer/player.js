@@ -76,7 +76,7 @@
     $('player-sub').textContent = active
       ? [s.artist, s.album].filter(Boolean).join(', ')
       : wait ? `${wait.title} is open there. Press play if it hasn’t started.`
-        : 'Drag a record here to play it, or play something in another app.';
+        : TOUCH.matches ? 'Hold a record, then drop it here.' : WEB ? 'Drag a record here to play it.' : 'Drag a record here to play it, or play something in another app.';
     buttons.playPause.disabled = !active || !s.canPlayPause;
     buttons.playPause.setAttribute('aria-label', active && s.playing ? 'Pause' : 'Play');
     buttons.next.disabled = !active || !s.canNext;

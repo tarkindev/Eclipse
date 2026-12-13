@@ -124,6 +124,7 @@
   const todoEl = h('aside', { class: 'todo', 'aria-label': 'Left to rate' });
   const tasteEl = h('aside', { class: 'home-taste', 'aria-label': 'Your taste' });
   const ratedEl = h('section', { class: 'home-rated', 'aria-label': 'Recently rated' });
+  const friendsEl = h('section', { class: 'home-friends', 'aria-label': 'Friends', hidden: true });
 
   view.append(
     h('h1', { class: 'sr-only', text: 'Home' }),
@@ -132,7 +133,7 @@
       // The embedded player's tile sits under what's playing. It is never moved: taking a frame out of the page stops it.
       h('div', { class: 'now-col' }, nowEl, Playback.embedEl)),
     h('div', { class: 'home-side' }, queueEl, todoEl, tasteEl),
-    ratedEl);
+    h('div', { class: 'home-lower' }, ratedEl, friendsEl));
 
   /** Redraw part of the screen without losing the keyboard's place in it. */
   function keepFocus(el, draw) {
@@ -413,6 +414,9 @@
   /** Where the music is coming from: another app, or Eclipse's own playback of a file or a page. */
   function whereFrom() {
     if (media.internal) return { file: ' from your files', youtube: ' from YouTube', soundcloud: ' from SoundCloud' }[media.source] || ' in Eclipse';
+    // What the web app shows of your Spotify account or another device: it can't be paused or skipped from here.
+    if (media.remote === 'spotify') return ' on Spotify';
+    if (media.remote === 'device') return /^Eclipse/.test(media.appName) ? ' on another device' : ` in ${media.appName}`;
     return media.appName ? ` in ${media.appName}` : '';
   }
 
@@ -443,7 +447,7 @@
         h('strong', { text: last.track }), [last.artist, last.album].filter(Boolean).join(', ')));
     return h('div', { class: 'now-empty' },
       h('h2', { text: media.status === 'loading' ? 'Listening for music' : 'Nothing playing' }),
-      h('p', { text: 'Drag a record here to play it. Or play something in Spotify, a browser or Media Player and it takes its place, with a song on every orbit.' }),
+      h('p', { text: TOUCH.matches ? 'Hold a record, then drop it here to play it, with a song on every orbit.' : WEB ? 'Drag a record here to play it, with a song on every orbit.' : 'Drag a record here to play it. Or play something in Spotify, a browser or Media Player and it takes its place, with a song on every orbit.' }),
       lastRow);
   }
 
@@ -705,11 +709,19 @@
     if (App.active === 'home') { renderTodo(); renderNow(); }
   }, 200);
 
+  /** Your friends: the song each has on, and what they rated last. Not there until you have one. */
+  function renderFriends() {
+    const parts = Friends.home();
+    friendsEl.hidden = !parts;
+    keepFocus(friendsEl, () => fill(friendsEl, ...(parts || [])));
+  }
+
   function update() {
     renderSystem();
     renderQueue();
     renderTodo();
     renderRated();
+    renderFriends();
     renderTaste();
   }
 
@@ -760,6 +772,7 @@
   Drag.zone(orreryEl, Drag.radial(orreryEl, 100 / C, 228 / C));
   Drag.zone(queueEl, Drag.box(queueEl, 'next'));
   eclipse.library.onChange(() => loadInfo());
+  Friends.onChange(() => { if (App.active === 'home') renderFriends(); });
   document.fonts.ready.then(measureRises);
   new ResizeObserver(measureRises).observe(ratedEl);
 

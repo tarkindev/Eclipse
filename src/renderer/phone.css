@@ -1,0 +1,279 @@
+/* ==========================================================================
+   Eclipse on a phone, on top of styles.css. The Windows app's window is never
+   this narrow (its minimum is 900 wide), so this is for the web app.
+
+   The title bar keeps the wordmark and search. The sections move to tabs
+   along the bottom, in thumb reach, with the now-playing strip just above
+   them. The album panel covers the screen instead of its right edge.
+   ========================================================================== */
+
+/* Room for the notch and the home indicator once the app is on the home screen. */
+:root { --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px); }
+
+/* The tabs' icons and short names only show on a phone. */
+.nav-icon, .nav-short { display: none; }
+
+@media (max-width: 700px) {
+  :root {
+    --titlebar-height: 52px;
+    --tabs-height: 56px;
+    --player-height: 56px;
+    --gutter: 16px;
+    --caption-width: 0px;
+    --text-2xl: 34px;
+  }
+
+  html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
+  body {
+    grid-template-rows: calc(var(--titlebar-height) + var(--safe-top)) minmax(0, 1fr) auto;
+    padding-bottom: calc(var(--tabs-height) + var(--safe-bottom));
+  }
+  ::-webkit-scrollbar { width: 0; height: 0; }
+
+  /* Holding a finger on a record picks it up, so it mustn't select text or open the browser's own menu. */
+  .view, .drawer { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .view input, .view textarea, .drawer input, .drawer textarea { -webkit-user-select: text; user-select: text; }
+  .view { overscroll-behavior: contain; padding: var(--space-2) var(--gutter) var(--space-6); }
+
+  /* ------------------------------------------------------------------------
+     Top bar: wordmark and search
+     ------------------------------------------------------------------------ */
+  .bar { gap: 12px; padding: var(--safe-top) var(--gutter) 0; -webkit-app-region: no-drag; }
+  .wordmark { display: block; font-size: 20px; }
+  .brand .logo { width: 18px; height: 18px; }
+  .find { flex: 1 1 auto; min-width: 0; height: 36px; margin-left: 4px; padding: 0 14px; }
+  .find input { font-size: 16px; } /* smaller, and iPhones zoom the page when it's tapped */
+  .find kbd { display: none; }
+  .bar-status { flex: none; }
+  .update-status { display: none; }
+
+  /* ------------------------------------------------------------------------
+     Tabs
+     ------------------------------------------------------------------------ */
+  .nav {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: calc(var(--tabs-height) + var(--safe-bottom));
+    padding: 0 4px var(--safe-bottom);
+    overflow: visible;
+    border-top: 1px solid var(--color-separator);
+    background: var(--color-bg);
+  }
+  .nav button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 0 0 6px;
+    font-size: 11px;
+    letter-spacing: 0.01em;
+    color: var(--color-text-tertiary);
+  }
+  .nav button[aria-current="page"] { font-weight: 500; }
+  .nav button[aria-current="page"]::after { bottom: 5px; width: 3px; height: 3px; margin-left: -1.5px; }
+  .nav-icon { display: block; width: 24px; height: 24px; }
+  .nav-short { display: block; }
+  .nav-long { display: none; }
+  .nav-icon .lit { fill: currentColor; stroke: none; }
+
+  /* ------------------------------------------------------------------------
+     Now-playing strip: the record, the song, rate it, play or pause
+     ------------------------------------------------------------------------ */
+  /* Above the album panel, so the panel comes up from behind it. */
+  .player { position: relative; z-index: 16; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; padding: 0 12px 0 var(--gutter); background: var(--color-bg); }
+  .player-art { width: 38px; height: 38px; }
+  .player-art img { inset: 9.5px; width: 19px; height: 19px; }
+  .player-rate { display: flex; order: 2; }
+  .player-controls { order: 3; }
+  .player-next, #btn-previous, #btn-next { display: none; }
+  .player .icon-button-primary { width: 40px; height: 40px; }
+  .player-rate-btn { height: 32px; }
+  .player[data-state="empty"] .player-sub { display: none; }
+
+  .toast { bottom: calc(var(--tabs-height) + var(--safe-bottom) + var(--player-height) + 12px); max-width: calc(100vw - 32px); }
+  body[data-view="home"] .toast { bottom: calc(var(--tabs-height) + var(--safe-bottom) + 12px); }
+  .dock { height: calc(196px + var(--safe-bottom)); padding-bottom: var(--safe-bottom); gap: var(--space-4); }
+  .dock-orrery { width: 150px; height: 150px; }
+  .dock-title { font-size: 24px; }
+
+  /* ------------------------------------------------------------------------
+     Controls: big enough for a thumb
+     ------------------------------------------------------------------------ */
+  .button { height: 38px; padding: 0 16px; }
+  .seg-item { min-height: 34px; }
+  .select, .text-input { height: 38px; font-size: 16px; }
+  .stars-input { gap: 6px; }
+  .stars-input .star, .stars-input .star-fill svg { width: 32px; height: 32px; }
+  .section-title { font-size: 20px; }
+
+  /* ------------------------------------------------------------------------
+     Home: the system on top, what's in orbit under it
+     ------------------------------------------------------------------------ */
+  .view-home { gap: 28px 0; padding: 4px var(--gutter) 28px; }
+  .system { gap: 14px; }
+  .orrery { width: min(74vw, 33dvh); margin: -6px auto; }
+  .now { max-width: none; }
+  .now-album { font-size: 36px; }
+  .now-album.is-long { font-size: 30px; }
+  .now-artist { margin-top: 6px; font-size: 18px; }
+  .now-rating { margin-top: 10px; }
+  .now-track { margin-top: 14px; padding-top: 12px; }
+  .rings { gap: 4px; }
+  .rings button { flex: 1 1 0; width: auto; height: auto; max-width: 34px; aspect-ratio: 1; font-size: 13px; }
+  /* The transport sits in the middle, where either thumb reaches it. */
+  .now-actions { gap: 10px; margin-top: 14px; }
+  .transport { width: 100%; justify-content: center; gap: 22px; margin: 0 0 6px; }
+  .transport .icon-button { width: 44px; height: 44px; }
+  .transport .icon-button-primary { width: 54px; height: 54px; }
+  .transport .icon-button-primary svg { width: 22px; height: 22px; }
+  .now-actions > .button { flex: 1 1 0; }
+  .now-legend { display: none; }
+  .now-empty h2 { font-size: 34px; }
+  .embed { max-width: none; }
+
+  /* Recently rated runs off the edge and scrolls sideways. */
+  .rises { overflow-x: auto; margin-right: calc(-1 * var(--gutter)); padding-right: var(--gutter); scroll-snap-type: x proximity; }
+  .rise { width: 128px; scroll-snap-align: start; }
+  .rise { --w: 96px; }
+  .rise.is-single { --w: 70px; }
+  .home-side { gap: 26px; padding-top: 22px; }
+  .todo-row { padding: 7px 0; }
+  .todo-row .cover { width: 40px; }
+
+  /* ------------------------------------------------------------------------
+     Library: three sleeves across
+     ------------------------------------------------------------------------ */
+  .library-head { margin-bottom: var(--space-4); gap: var(--space-3); }
+  .library-head .toolbar { flex-wrap: wrap; width: 100%; gap: var(--space-2) 6px; }
+  .library-head .seg { display: flex; width: 100%; }
+  .library-head .seg-item { flex: 1 1 0; }
+  .library-head .select { flex: 1 1 0; min-width: 0; padding-left: 12px; font-size: 15px; }
+  .library-head .toolbar .button { flex: none; padding: 0 11px; }
+  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 12px; }
+  .card-title, .card-artist { font-size: 13px; }
+  .card-art { margin-bottom: 6px; }
+  .result { padding: 9px var(--space-2); }
+  .result-meta { display: none; }
+
+  /* ------------------------------------------------------------------------
+     Album panel: a sheet over the whole screen, up from the bottom. The strip
+     and the tabs stay, so a record held here can still be dropped on the player.
+     ------------------------------------------------------------------------ */
+  .drawer {
+    position: fixed;
+    inset: 0 0 calc(var(--tabs-height) + var(--safe-bottom) + var(--player-height)) 0;
+    width: 100%;
+    padding-top: var(--safe-top);
+    border-left: 0;
+    box-shadow: none;
+    transform: translateY(102%);
+    visibility: hidden;
+    transition: transform var(--dur-slow) var(--ease-spring), visibility 0s linear var(--dur-slow);
+    z-index: 15;
+    overscroll-behavior: contain;
+  }
+  .drawer.is-open { visibility: visible; transition: transform var(--dur-slow) var(--ease-spring); }
+  body[data-view="home"] .drawer { bottom: calc(var(--tabs-height) + var(--safe-bottom)); }
+  .drawer-body { padding: var(--space-2) var(--gutter) var(--space-7); }
+  .drawer-top { position: sticky; top: var(--space-2); z-index: 4; height: 0; margin: 0; overflow: visible; }
+  .drawer-top .icon-button { width: 40px; height: 40px; background: rgba(0, 0, 0, 0.6); box-shadow: inset 0 0 0 1px var(--color-separator); backdrop-filter: blur(10px); }
+  .drawer-cover { width: min(56vw, 230px); margin-top: var(--space-2); }
+  .drawer-title { font-size: 30px; }
+  .drawer-play .button { flex: 1 1 0; }
+  .track { min-height: 44px; }
+  .chip, .chip-input { height: 32px; }
+  .review { font-size: 16px; }
+
+  /* Sheets (share, covers, creating an album, adding files) fill the screen. */
+  dialog[open] { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; padding-top: calc(var(--space-3) + var(--safe-top)); padding-bottom: calc(var(--space-4) + var(--safe-bottom)); }
+
+  /* Other sections: one column, smaller headlines. */
+  .view-title { font-size: 34px; }
+  .fav-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sources { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Nothing to point with: what only shows under a pointer shows always. */
+@media (hover: none) {
+  .cover-edit { opacity: 1; transform: none; }
+}
+
+@media (max-width: 700px) {
+  /* ------------------------------------------------------------------------
+     Taste map: the controls across the top, your center under them, the
+     legend along the bottom
+     ------------------------------------------------------------------------ */
+  .map-controls { right: var(--gutter); top: var(--space-2); flex-wrap: wrap; gap: var(--space-2); }
+  .map-controls .seg { flex: 1 1 100%; display: flex; }
+  .map-controls .seg-item { flex: 1 1 0; }
+  .map-controls .select { flex: 1 1 0; min-width: 0; }
+  .map-stats { top: auto; bottom: var(--space-3); left: var(--gutter); right: calc(var(--gutter) + 44px); flex-direction: row; gap: var(--space-5); width: auto; text-align: left; }
+  .map-stat { align-items: flex-start; }
+  .map-stat .label { justify-content: flex-start; }
+  .map-stat strong, .map-stat strong.map-stat-big { font-size: 22px; }
+  /* The legend sits over your center, beside the zoom buttons. How to move the map goes without saying on a phone. */
+  .map-legend { left: var(--gutter); right: calc(var(--gutter) + 52px); bottom: 92px; max-width: none; gap: 4px; font-size: 11px; pointer-events: none; }
+  .map-legend .legend-row { align-items: flex-start; line-height: 1.3; }
+  .map-legend .legend-row svg { width: 16px; height: 16px; }
+  .map-legend .legend-hint { display: none; }
+  .map-zoom .icon-button { width: 36px; height: 36px; }
+}
+
+@media (max-width: 700px) {
+  /* ------------------------------------------------------------------------
+     Sheets
+     ------------------------------------------------------------------------ */
+  /* Share: the title, the card, then its choices, all in one scroll. */
+  .share-sheet[open] { display: flex; flex-direction: column; gap: var(--space-4); padding-left: var(--gutter); padding-right: var(--gutter); overflow-y: auto; overscroll-behavior: contain; }
+  .share-panel { display: contents; }
+  .share-top { order: -2; margin-right: -8px; }
+  .share-stage { order: -1; flex: none; height: 40dvh; margin: 0 calc(-1 * var(--gutter)); border-right: 0; border-top: 1px solid var(--color-separator); border-bottom: 1px solid var(--color-separator); }
+  .share-actions { margin-top: 0; }
+  .share-action { height: 44px; }
+
+  /* Creating an album: what it is, its tracks, then where songs come from, one under the other. */
+  .create-sheet[open] { padding-left: var(--gutter); padding-right: var(--gutter); }
+  .create-body { display: block; overflow-y: auto; overscroll-behavior: contain; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
+  .create-main, .create-side { min-height: auto; }
+  .create-side { margin-top: var(--space-5); padding: var(--space-4) 0 var(--space-3); border-left: 0; border-top: 1px solid var(--color-line); }
+  .create-head { gap: var(--space-3); }
+  .create-cover { width: 104px; height: 104px; }
+  .create-row { padding-left: 0; }
+  .create-list, .create-results { flex: none; overflow: visible; }
+  .create-list { margin-right: 0; padding-right: 0; }
+  .create-foot .button { flex: 1 1 0; }
+
+  /* Covers, files, an unreleased single: the sheet scrolls as one page. */
+  .cover-sheet[open], .files-sheet[open], .song-sheet[open] { overflow-y: auto; overscroll-behavior: contain; }
+}
+
+@media (max-width: 700px) {
+  /* The Wrapped banner, its headline sized to a phone's width. */
+  .wrapped-banner { height: 164px; }
+  .wb-title { font-size: 40px; }
+  /* While searching, the results get the screen. */
+  #view-library[data-searching] .wrapped-slot, #view-library[data-searching] .reminder-slot { display: none; }
+
+  /* Taste profile: two tiles across, their numbers sized to fit. */
+  .tile { padding: var(--space-3) var(--space-3) var(--space-3) 0; }
+  .tile + .tile { padding-left: var(--space-4); }
+  .tile-value { font-size: 24px; }
+  .tile-stars { gap: var(--space-2); }
+  .tile-stars .star, .tile-stars .star-fill svg { width: 14px; height: 14px; }
+  .wrapped-year-title { white-space: normal; }
+  .profile-row { gap: var(--space-3); }
+}
+
+/* Friends: links and their buttons stack; each friend on Home gets the full width. */
+@media (max-width: 700px) {
+  .invite, .friend-row { flex-wrap: wrap; }
+  .invite .text-input { flex-basis: 100%; }
+  .friend-row .result-text { flex-basis: calc(100% - 60px); }
+  .friend-cards { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .friend-head { min-height: 44px; }
+  .friend-sheet { width: calc(100vw - 24px); }
+}

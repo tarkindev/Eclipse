@@ -69,6 +69,8 @@
         h('p', { class: 'muted', text: 'Import a friend’s Eclipse profile or a Last.fm username to see how your tastes line up.' }),
         h('button', { class: 'button', onclick: () => App.show('import') }, 'Import a profile'));
     }
+    // "Compare" on a friend opens this screen on them.
+    if (App.compareWith) { compareId = App.compareWith; App.compareWith = ''; }
     if (!App.profiles.some((p) => p.id === compareId)) compareId = App.profiles[0].id;
     const prof = App.profiles.find((p) => p.id === compareId);
     const select = h('select', { class: 'select', 'aria-label': 'Compare with' }, App.profiles.map((p) => h('option', { value: p.id, text: p.name })));

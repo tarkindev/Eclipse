@@ -18,6 +18,8 @@
 // policy runs no inline script either way. Inline styles are carried in
 // data-style and applied through the CSSOM by the story engine.
 const WrappedScenes = (() => {
+  /** What you do to a slide to move on: with a finger or with a mouse. */
+  const PRESS = window.matchMedia('(hover: none) and (pointer: coarse)').matches ? 'Tap' : 'Click';
   const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const num = (x) => Math.round(x).toLocaleString('en-US');
   const star = (r) => `${(r / 2).toFixed(1).replace(/\.0$/, '')}★`;
@@ -74,7 +76,7 @@ const WrappedScenes = (() => {
         <div class="copy">
           <p class="big yr r">${year}</p>
           <h1 class="big wr letters">Wrapped</h1>
-          <p class="sub r">Your year in albums.${opts.still ? '' : ' Click anywhere to begin.'}</p>
+          <p class="sub r">Your year in albums.${opts.still ? '' : ` ${PRESS} anywhere to begin.`}</p>
         </div>`,
       blobs: (c) => { const g = outCubic(c.tau / 2.4); return [[180, 205, 150 * g + 10, 150 * g + 10, 0.8 * g], [40, 560, 130, 80, 0.42 * g], [340, 600, 120, 80, 0.36 * g]]; },
     });
@@ -153,7 +155,7 @@ const WrappedScenes = (() => {
       if (L.apps) {
         const from = (L.sources.from && L.sources.from.length ? L.sources.from : ['Spotify']).join(' and ');
         const note = L.sources.imported && L.sources.logged ? `${from} ${L.sources.from && L.sources.from.length > 1 ? 'come' : 'comes'} from your imported history. Other apps were logged while Eclipse was open.`
-          : L.sources.imported ? `From your imported ${from} history.` : 'Logged while Eclipse was open on this computer.';
+          : L.sources.imported ? `From your imported ${from} history.` : `Logged while Eclipse was open on ${window.eclipse && window.eclipse.platform === 'web' ? 'this device' : 'this computer'}.`;
         scenes.push({
           id: 'apps', veil: 'mid', label: 'Where you listened',
           html: `
@@ -531,7 +533,7 @@ const WrappedScenes = (() => {
         html: `<div class="copy">
             <p class="big n-lg fat" data-fit>${count(top.plays, { delay: 2000 })} plays</p>
             <p class="say r" style="--i:3">One album eclipsed everything else.</p>
-            ${opts.still ? '' : '<p class="sub r" style="--i:6">Click to see it.</p>'}
+            ${opts.still ? '' : `<p class="sub r" style="--i:6">${PRESS} to see it.</p>`}
           </div>`,
         blobs: (c) => {
           // The sun waits; when the moon lands (1.6 s) the halo flares, then pulses.

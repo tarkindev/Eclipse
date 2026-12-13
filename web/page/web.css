@@ -1,0 +1,51 @@
+/* The web app's own few styles, on top of the window's (src/renderer/styles.css). */
+
+/* A notice over the whole page, for when Eclipse can't start here. */
+.web-notice {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 32px;
+  background: #000;
+  color: #fff;
+  text-align: center;
+  font: 16px/1.5 Jost, system-ui, sans-serif;
+}
+.web-notice h1 { margin: 0; font-size: 22px; font-weight: 500; }
+.web-notice p { margin: 0; max-width: 46ch; color: #a8a8a8; }
+.web-callback { margin: 0; background: #000; }
+
+/* The link to a page the browser wouldn't open by itself (see held() in web/host.js). It sits where toasts do. */
+.web-held {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--player-height) + var(--space-4) + 48px);
+  z-index: 31;
+  max-width: min(560px, 90vw);
+  margin: 0;
+  padding: 9px var(--space-4);
+  transform: translateX(-50%);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-umbra);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-raised);
+}
+.web-held a { color: inherit; font-weight: 500; }
+
+/* The hidden frame a Wrapped slide is drawn in to be shared (web/slides.js): full size, never seen. */
+.web-slide {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  width: 1080px;
+  height: 1920px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}

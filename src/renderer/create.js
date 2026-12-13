@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Covers, h, fill, cover, toast, debounce */
+/* global eclipse, App, Drawer, Covers, h, fill, cover, toast, debounce, TOUCH */
 /* exported Created */
 
 // Albums you create yourself: an unreleased album, a deluxe edition, a
@@ -30,7 +30,7 @@ const Created = (() => {
     ['library', 'Library', 'Songs you already have: singles, unreleased singles and the tracks of your albums. Scores you gave them show on this album too.'],
     ['album', 'Album', 'Start from a whole album, from your library or MusicBrainz, then add, cut and reorder. The quick way to a deluxe.'],
     ['songs', 'Songs', 'Any released song on MusicBrainz. Add the artist’s name to narrow it down.'],
-    ['files', 'Files', 'Music files from this computer: their tags become tracks, in album order.'],
+    ['files', 'Files', `Music files from ${HERE}: their tags become tracks, in album order.`],
   ];
   const VARIOUS = 'Various Artists';
   const MAX_TRACKS = 400;
@@ -444,11 +444,11 @@ const Created = (() => {
     return [h('div', { class: 'cover-drop create-drop' },
       h('svg', { viewBox: '0 0 24 24', width: '26', height: '26', 'aria-hidden': 'true' },
         h('path', { fill: 'currentColor', d: 'M19 3a1 1 0 0 1 1 1v11.5a3.5 3.5 0 1 1-2-3.16V7.3l-8 1.72v8.48a3.5 3.5 0 1 1-2-3.16V6.5a1 1 0 0 1 .79-.98l10-2.15A1 1 0 0 1 19 3Z' })),
-      h('p', { class: 'cover-drop-title', text: 'Drop music files here' }),
-      h('p', { class: 'muted', text: 'or anywhere on this sheet. A picture dropped here becomes the cover.' }),
+      h('p', { class: 'cover-drop-title', text: TOUCH.matches ? 'Choose music files' : 'Drop music files here' }),
+      !TOUCH.matches && h('p', { class: 'muted', text: 'or anywhere on this sheet. A picture dropped here becomes the cover.' }),
       h('div', { class: 'files-choose' },
         h('button', { class: 'button button-primary', onclick: () => readFiles(() => eclipse.created.files('files')) }, 'Choose files…'),
-        h('button', { class: 'button', onclick: () => readFiles(() => eclipse.created.files('folder')) }, 'Choose a folder…'))),
+        !TOUCH.matches && h('button', { class: 'button', onclick: () => readFiles(() => eclipse.created.files('folder')) }, 'Choose a folder…'))),
     hint('Only the names, lengths and cover are taken. The files stay where they are.')];
   }
 

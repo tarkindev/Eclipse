@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Share, WrappedStory, Haze, h, fill, toast */
+/* global eclipse, App, Drawer, Share, WrappedStory, Haze, h, fill, toast, TOUCH */
 /* exported Wrapped */
 
 // Wrapped inside the app: the banner at the top of the Library while a year is
@@ -329,7 +329,7 @@ const Wrapped = (() => {
     const closeBtn = h('button', { class: 'wrapped-button wrapped-close', 'aria-label': 'Close Wrapped', onclick: closeStory },
       h('svg', { viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' },
         h('path', { d: 'M6 6l12 12M18 6L6 18', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' })));
-    const hint = h('p', { class: 'wrapped-hint', text: 'Click or press → to continue, ← to go back, Esc to close' });
+    const hint = h('p', { class: 'wrapped-hint', text: TOUCH.matches ? 'Tap to continue, tap the left edge to go back' : 'Click or press → to continue, ← to go back, Esc to close' });
     const el = h('div', { class: 'wrapped-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Wrapped ${year}`, tabindex: '-1' },
       host, h('div', { class: 'wrapped-drag' }), songEl, hint, h('div', { class: 'wrapped-chrome' }, shareBtn, soundBtn, closeBtn));
     const inerted = [...document.querySelectorAll('.titlebar, .shell, .player')].filter((x) => !x.inert);

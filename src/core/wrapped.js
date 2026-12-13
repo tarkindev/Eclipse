@@ -10,9 +10,8 @@
 // (wrapped.json), looks up albums that aren't in the library so the top-album
 // rule can be applied to them, and remembers which years you've opened.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { EventEmitter } = require('node:events');
+const host = require('./host');
+const { EventEmitter } = require('./emitter');
 const { Resolver, trackKey, nameKey } = require('./listening');
 
 const DAY = 86400000;
@@ -538,21 +537,22 @@ function compute({ year, albums, plays, info, gaveUp }) {
 // ---------------------------------------------------------------------------
 class Wrapped extends EventEmitter {
   /**
-   * @param {{ dir: string, store: object, plays: object, mb: object, covers: object, provider: () => string }} deps
+   * @param {{ store: object, plays: object, mb: object, covers: object, provider: () => string }} deps
    */
-  constructor({ dir, store, plays, mb, covers, provider }) {
+  constructor({ store, plays, mb, covers, provider }) {
     super();
     Object.assign(this, { store, plays, mb, covers, provider });
-    this.file = path.join(dir, 'wrapped.json');
+    this.name = 'wrapped.json';
     this.data = { years: {}, albums: {} };
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const text = host.data.read(this.name);
+      const raw = text == null ? null : JSON.parse(text);
       if (raw && typeof raw === 'object') {
         if (raw.years && typeof raw.years === 'object') this.data.years = raw.years;
         if (raw.albums && typeof raw.albums === 'object') this.data.albums = raw.albums;
       }
     } catch (err) {
-      if (err.code !== 'ENOENT') console.error(`[eclipse] wrapped.json could not be read: ${err.message}`);
+      console.error(`[eclipse] wrapped.json could not be read: ${err.message}`);
     }
     this.rev = 0;            // bumped when the library or the listening history changes
     this.built = new Map();  // year -> rev its result was built from
@@ -563,10 +563,7 @@ class Wrapped extends EventEmitter {
 
   save() {
     try {
-      const tmp = `${this.file}.tmp`;
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify(this.data));
-      fs.renameSync(tmp, this.file);
+      host.data.write(this.name, JSON.stringify(this.data));
     } catch (err) {
       console.error('[eclipse] could not save Wrapped:', err.message);
     }
@@ -682,6 +679,15 @@ class Wrapped extends EventEmitter {
   songs(year) {
     const rec = this.data.years[String(year)];
     return (rec && rec.snapshot && rec.snapshot.songs) || {};
+  }
+
+  /** Forget every year on this device (signing out without keeping it). */
+  forget() {
+    this.data = { years: {}, albums: {} };
+    this.built.clear();
+    this.rev++;
+    this.save();
+    this.emit('change');
   }
 
   setSeen(year) {

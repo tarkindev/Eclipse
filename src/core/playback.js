@@ -3,70 +3,26 @@
 // Playing music. Eclipse plays a record one of three ways, by what it has for it:
 //
 //  - A file on this computer, in the window's own audio player. The window
-//    asks for eclipse-audio://track/<album id>/<track index>; only files the
-//    library remembers for a song are served, never a path the page names.
+//    asks for one by album and track (src/main/audio.js serves it); only files
+//    the library remembers for a song are served, never a path the page names.
 //  - The SoundCloud or YouTube page an unreleased single came from, in that
 //    service's own embedded player, which sits in the window as a frame. The
-//    page can't reach into a frame from another site, so the main process
-//    does: it finds the frame's media element and plays, pauses and seeks it.
+//    page can't reach into a frame from another site, so the Windows app's
+//    main process does (src/main/embeds.js): it finds the frame's media
+//    element and plays, pauses and seeks it.
 //  - Music that's out, in the service you chose (Spotify by default). Eclipse
 //    opens the album or song there and follows it through Windows media
 //    controls, as it does anything else that app plays.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { Readable } = require('node:stream');
 const links = require('./links');
 const covers = require('./covers');
 const mb = require('./musicbrainz');
 const { nameKey, trackKey, compatible } = require('./listening');
 
-const AUDIO_SCHEME = 'eclipse-audio';
 const PROVIDERS = { spotify: 'Spotify', apple: 'Apple Music', deezer: 'Deezer', youtube: 'YouTube Music' };
-const MIME = {
-  mp3: 'audio/mpeg', flac: 'audio/flac', m4a: 'audio/mp4', m4b: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac',
-  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', aif: 'audio/aiff', aiff: 'audio/aiff', wma: 'audio/x-ms-wma',
-};
-const EMBED_HOSTS = /^(www\.youtube-nocookie\.com|w\.soundcloud\.com)$/i;
-const POLL_MS = 500;
 
 const query = (...parts) => parts.filter(Boolean).join(' ').replace(/[\r\n\t"]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 const sameName = (a, b) => compatible(nameKey(a), nameKey(b));
-
-// ---------------------------------------------------------------------------
-// Files
-// ---------------------------------------------------------------------------
-/** A music file as a response to the window's audio player, honoring Range so it can seek. */
-function serveFile(file, request) {
-  let size;
-  try { const st = fs.statSync(file); if (!st.isFile()) throw new Error('not a file'); size = st.size; } catch { return new Response(null, { status: 404 }); }
-  const type = MIME[path.extname(file).slice(1).toLowerCase()] || 'application/octet-stream';
-  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
-  let start = 0;
-  let end = size - 1;
-  let status = 200;
-  if (range && (range[1] || range[2])) {
-    if (range[1]) { start = Number(range[1]); if (range[2]) end = Math.min(end, Number(range[2])); } else start = Math.max(0, size - Number(range[2]));
-    if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
-    status = 206;
-  }
-  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': String(Math.max(0, end - start + 1)), 'Cache-Control': 'no-store' };
-  if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-  const body = size ? Readable.toWeb(fs.createReadStream(file, { start, end })) : null;
-  return new Response(body, { status, headers });
-}
-
-/** Answer eclipse-audio://track/<id>/<index> with the file the library has for that track. */
-function handleAudio(store, request) {
-  let u;
-  try { u = new URL(request.url); } catch { return new Response(null, { status: 400 }); }
-  const [id, index] = u.pathname.split('/').filter(Boolean);
-  const a = u.hostname === 'track' ? store.data.albums[String(id)] : null;
-  const t = a ? a.tracks[Number(index)] : null;
-  const src = t ? store.sourceOf(a, t) : null;
-  if (!src || src.kind !== 'file') return new Response(null, { status: 404 });
-  return serveFile(src.file, request);
-}
 
 // ---------------------------------------------------------------------------
 // Embedded players
@@ -82,92 +38,6 @@ function embedOf(link) {
     return { service: 'soundcloud', src: `https://w.soundcloud.com/player/?${new URLSearchParams({ url: p.id, auto_play: 'true', visual: 'true', hide_related: 'true', show_comments: 'false', show_teaser: 'false', show_reposts: 'false', show_user: 'true' })}` };
   }
   return null;
-}
-
-// Run inside the embedded player's frame. The first keeps hold of whatever
-// media element the player starts (SoundCloud's is never put in the page);
-// the second reports on it; the third acts on it.
-const HOOK = `(() => {
-  if (window.__eclipse) return;
-  window.__eclipse = { el: null };
-  const play = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () { window.__eclipse.el = this; return play.apply(this, arguments); };
-})()`;
-const READ = `(() => {
-  const m = (window.__eclipse && window.__eclipse.el) || document.querySelector('video, audio');
-  const failed = Boolean(document.querySelector('.ytp-error, .errorPage, .blockedTrack'));
-  const ad = Boolean(document.querySelector('.ad-showing, .ad-interrupting'));
-  if (!m) return { ready: false, failed };
-  const d = Number.isFinite(m.duration) ? m.duration : 0;
-  return { ready: true, paused: m.paused, t: m.currentTime || 0, d, ended: m.ended || (d > 0 && m.paused && m.currentTime >= d - 0.4), ad, failed: failed && !(m.currentTime > 0) };
-})()`;
-const act = (action, value) => `(() => {
-  const m = (window.__eclipse && window.__eclipse.el) || document.querySelector('video, audio');
-  if (!m) return false;
-  const a = ${JSON.stringify(action)}; const v = ${Number(value) || 0};
-  if (a === 'play') { const p = m.play(); if (p && p.catch) p.catch(() => {}); }
-  else if (a === 'pause') m.pause();
-  else if (a === 'seek') m.currentTime = Math.max(0, v);
-  else if (a === 'volume') m.volume = Math.min(1, Math.max(0, v));
-  return true;
-})()`;
-
-/**
- * Drives the embedded player in a window: `onState` gets what its media
- * element is doing, twice a second while one is loaded, as
- * { ready, paused, t, d, ended, ad, failed } (seconds).
- */
-class Embeds {
-  constructor(onState) {
-    this.onState = onState;
-    this.contents = null;
-    this.timer = null;
-    this.volume = 1;
-  }
-
-  attach(contents) {
-    this.contents = contents;
-    // YouTube refuses to play in a page that doesn't say where it's embedded, and a page opened from a file says nothing.
-    contents.session.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*', 'https://www.youtube.com/*'] }, (details, done) => {
-      const headers = details.requestHeaders;
-      if (!headers.Referer && !headers.referer) headers.Referer = 'https://eclipse.invalid/';
-      done({ requestHeaders: headers });
-    });
-    contents.on('did-frame-navigate', (_e, url, _code, _text, isMainFrame) => {
-      if (isMainFrame || !this.isEmbed(url)) return;
-      const f = this.frame();
-      if (f) f.executeJavaScript(HOOK).catch(() => {});
-      this.watch();
-    });
-  }
-
-  isEmbed(url) { try { return EMBED_HOSTS.test(new URL(url).hostname); } catch { return false; } }
-
-  frame() {
-    const c = this.contents;
-    if (!c || c.isDestroyed()) return null;
-    try { return c.mainFrame.framesInSubtree.find((f) => f !== c.mainFrame && this.isEmbed(f.url)) || null; } catch { return null; }
-  }
-
-  watch() {
-    clearInterval(this.timer);
-    this.timer = setInterval(() => this.poll(), POLL_MS);
-  }
-
-  async poll() {
-    const f = this.frame();
-    if (!f) { clearInterval(this.timer); this.timer = null; return; }
-    try { this.onState(await f.executeJavaScript(READ)); } catch { /* the frame is between pages */ }
-  }
-
-  async command(action, value) {
-    if (action === 'volume') this.volume = Number(value) || 0;
-    const f = this.frame();
-    if (!f) return false;
-    try { return Boolean(await f.executeJavaScript(act(action, value))); } catch { return false; }
-  }
-
-  stop() { clearInterval(this.timer); this.timer = null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -257,4 +127,4 @@ function target(provider, album, song, { spotify } = {}) {
   return spotifyTarget(album, song, spotify);
 }
 
-module.exports = { AUDIO_SCHEME, PROVIDERS, MIME, Embeds, embedOf, handleAudio, target, trackKey };
+module.exports = { PROVIDERS, embedOf, target, trackKey };

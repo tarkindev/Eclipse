@@ -12,21 +12,19 @@
 // is encrypted with Windows' data protection (Electron safeStorage) and kept
 // next to the library.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
+const host = require('./host');
+const { EventEmitter } = require('./emitter');
 
-const PORT = 43827;
-const REDIRECT_URI = `http://127.0.0.1:${PORT}/callback`;
+const TOKEN = 'spotify-token'; // the sign-in, kept with the host's secrets
 const SCOPE = 'user-read-recently-played';
+// The web app can't see what other apps play, so there it also asks to read what the account is playing now, to show it.
+const SCOPE_PLAYING = 'user-read-currently-playing';
+const PLAYING_URL = 'https://api.spotify.com/v1/me/player/currently-playing';
 const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const RECENT_URL = 'https://api.spotify.com/v1/me/player/recently-played?limit=50';
 const ME_URL = 'https://api.spotify.com/v1/me';
 const SYNC_EVERY_MS = 15 * 60_000;
-const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const CLIENT_ID_PATTERN = /^[0-9a-f]{32}$/i;
 
 const clean = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
@@ -59,20 +57,16 @@ function playsFromRecent(body, now = Date.now()) {
 
 class SpotifySync extends EventEmitter {
   /**
-   * @param {{ dir: string, prefs: any, plays: any, clientId: () => string, safeStorage: any, openExternal: (url: string) => void }} opts
+   * @param {{ prefs: any, plays: any, clientId: () => string }} opts
    */
-  constructor({ dir, prefs, plays, clientId, safeStorage, openExternal }) {
+  constructor({ prefs, plays, clientId }) {
     super();
-    this.tokenFile = path.join(dir, 'spotify-token.bin');
     this.prefs = prefs;
     this.plays = plays;
     this.clientId = clientId;
-    this.safeStorage = safeStorage;
-    this.openExternal = openExternal;
     this.access = null; // { token, expires }
     this.timer = null;
     this.syncing = null;
-    this.signIn = null; // { server, reject }
     this.state = { status: 'off', error: '', user: '' };
   }
 
@@ -80,18 +74,12 @@ class SpotifySync extends EventEmitter {
   // The refresh token, encrypted on disk
   // -------------------------------------------------------------------------
   readRefresh() {
-    try {
-      const buf = fs.readFileSync(this.tokenFile);
-      return this.safeStorage.isEncryptionAvailable() ? this.safeStorage.decryptString(buf) : '';
-    } catch { return ''; }
+    try { return host.secrets.read(TOKEN) || ''; } catch { return ''; }
   }
 
   writeRefresh(token) {
-    if (!this.safeStorage.isEncryptionAvailable()) throw new Error('Windows couldn’t protect the Spotify sign-in on this computer, so Eclipse won’t store it.');
-    fs.mkdirSync(path.dirname(this.tokenFile), { recursive: true });
-    const tmp = `${this.tokenFile}.tmp`;
-    fs.writeFileSync(tmp, this.safeStorage.encryptString(token));
-    fs.renameSync(tmp, this.tokenFile);
+    if (!host.secrets.available()) throw new Error('Windows couldn’t protect the Spotify sign-in on this computer, so Eclipse won’t store it.');
+    host.secrets.write(TOKEN, token);
   }
 
   connected() { return Boolean(this.readRefresh()); }
@@ -111,7 +99,9 @@ class SpotifySync extends EventEmitter {
       gapFrom: p.gapFrom || null,
       gapTo: p.gapTo || null,
       hasClientId: Boolean(this.clientId()),
-      redirectUri: REDIRECT_URI,
+      // Showing what the account is playing: only the web app does, and only a sign-in made since it asked for that.
+      showsPlaying: host.platform === 'web' ? (this.seesPlaying() ? 'yes' : 'reconnect') : 'no',
+      redirectUri: host.signIn.redirectUri,
     };
   }
 
@@ -138,9 +128,9 @@ class SpotifySync extends EventEmitter {
     const clientId = this.clientId();
     if (!clientId) throw new Error('Paste the Client ID of your Spotify app first.');
     this.cancelSignIn();
-    const verifier = b64url(crypto.randomBytes(48));
-    const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-    const stateParam = b64url(crypto.randomBytes(16));
+    const verifier = b64url(host.random(48));
+    const challenge = b64url(host.sha256(verifier));
+    const stateParam = b64url(host.random(16));
     this.setState({ status: 'signing-in', error: '' });
     let code;
     try {
@@ -150,13 +140,13 @@ class SpotifySync extends EventEmitter {
       throw err;
     }
     const tokens = await this.tokenRequest({
-      grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI, client_id: clientId, code_verifier: verifier,
+      grant_type: 'authorization_code', code, redirect_uri: host.signIn.redirectUri, client_id: clientId, code_verifier: verifier,
     });
     if (!tokens.refresh_token) throw new Error('Spotify didn’t return a sign-in that lasts. Try again.');
     this.writeRefresh(tokens.refresh_token);
     this.access = { token: tokens.access_token, expires: Date.now() + (Number(tokens.expires_in) || 3600) * 1000 };
     // A new account (or a first connection) starts with no gap to report.
-    this.prefs.set('spotify', { enabled: true, gapFrom: 0, gapTo: 0 });
+    this.prefs.set('spotify', { enabled: true, gapFrom: 0, gapTo: 0, scope: String(tokens.scope || this.scope()).slice(0, 300) });
     try {
       const me = await this.api(ME_URL);
       this.setState({ user: clean(me.display_name || me.id, 80) });
@@ -169,63 +159,24 @@ class SpotifySync extends EventEmitter {
   disconnect({ removePlays = false } = {}) {
     this.stop();
     this.access = null;
-    try { fs.rmSync(this.tokenFile, { force: true }); } catch { /* already gone */ }
-    this.prefs.set('spotify', { enabled: false, lastSync: 0, gapFrom: 0, gapTo: 0 });
+    try { host.secrets.remove(TOKEN); } catch { /* already gone */ }
+    this.prefs.set('spotify', { enabled: false, lastSync: 0, gapFrom: 0, gapTo: 0, scope: '' });
     if (removePlays) this.plays.clearSynced();
     this.setState({ status: 'off', error: '', user: '' });
     return this.info();
   }
 
   cancelSignIn() {
-    const s = this.signIn;
-    this.signIn = null;
-    if (!s) return;
-    try { s.server.close(); } catch { /* closed */ }
-    s.reject(new Error('Sign-in canceled.'));
+    host.signIn.cancel();
   }
 
-  /** Open Spotify's sign-in in the browser and wait for it to come back to 127.0.0.1. */
+  /** Open Spotify's sign-in in the browser and wait for the code it comes back with. */
   waitForCode(clientId, challenge, stateParam) {
-    return new Promise((resolve, reject) => {
-      const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>Eclipse</title><body style="font:16px system-ui;background:#000;color:#fff;display:grid;place-items:center;height:100vh;margin:0"><div style="max-width:28em;text-align:center"><h1 style="font-weight:600">${title}</h1><p style="color:#aaa">${text}</p></div>`;
-      let timeout = null;
-      const finish = (err, code) => {
-        clearTimeout(timeout);
-        if (this.signIn && this.signIn.server === server) this.signIn = null;
-        setTimeout(() => { try { server.close(); } catch { /* closed */ } }, 500);
-        if (err) reject(err); else resolve(code);
-      };
-      const server = http.createServer((req, res) => {
-        const u = new URL(req.url, REDIRECT_URI);
-        if (u.pathname !== '/callback') { res.writeHead(404); res.end(); return; }
-        const err = u.searchParams.get('error');
-        const code = u.searchParams.get('code');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        if (u.searchParams.get('state') !== stateParam) {
-          res.end(page('That didn’t work', 'This sign-in didn’t come from Eclipse. Start again from Eclipse.'));
-          return;
-        }
-        if (err || !code) {
-          res.end(page('Not connected', 'Spotify wasn’t connected. You can close this tab.'));
-          finish(new Error(err === 'access_denied' ? 'Spotify wasn’t connected: access was declined.' : `Spotify sign-in failed (${err || 'no code'}).`));
-          return;
-        }
-        res.end(page('Spotify connected', 'You can close this tab and go back to Eclipse.'));
-        finish(null, code);
-      });
-      server.on('error', (e) => finish(new Error(e.code === 'EADDRINUSE'
-        ? `Port ${PORT} is in use by another program, so the sign-in can’t come back to Eclipse. Close it and try again.`
-        : `Couldn’t start the sign-in (${e.message}).`)));
-      server.listen(PORT, '127.0.0.1', () => {
-        const q = new URLSearchParams({
-          client_id: clientId, response_type: 'code', redirect_uri: REDIRECT_URI, scope: SCOPE,
-          code_challenge_method: 'S256', code_challenge: challenge, state: stateParam,
-        });
-        this.openExternal(`${AUTH_URL}?${q}`);
-      });
-      timeout = setTimeout(() => finish(new Error('The Spotify sign-in timed out. Try again.')), SIGN_IN_TIMEOUT_MS);
-      this.signIn = { server, reject: (e) => finish(e) };
+    const q = new URLSearchParams({
+      client_id: clientId, response_type: 'code', redirect_uri: host.signIn.redirectUri, scope: this.scope(),
+      code_challenge_method: 'S256', code_challenge: challenge, state: stateParam,
     });
+    return host.signIn.waitForCode(`${AUTH_URL}?${q}`, stateParam);
   }
 
   // -------------------------------------------------------------------------
@@ -274,6 +225,52 @@ class SpotifySync extends EventEmitter {
     return res.json();
   }
 
+  /** What a sign-in asks Spotify for. */
+  scope() { return host.platform === 'web' ? `${SCOPE} ${SCOPE_PLAYING}` : SCOPE; }
+
+  /** Whether this sign-in may read what the account is playing right now. */
+  seesPlaying() {
+    const p = this.prefs.get('spotify');
+    return host.platform === 'web' && p.enabled && p.scope.split(/\s+/).includes(SCOPE_PLAYING) && Boolean(this.clientId()) && this.connected();
+  }
+
+  /**
+   * What the Spotify account is playing now, on whatever device, as a player's
+   * state; null when nothing is (or it's a podcast or an advert). To show only.
+   */
+  async nowPlaying() {
+    const token = await this.accessToken();
+    const res = await fetch(PLAYING_URL, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    const at = Date.now();
+    if (res.status === 204) return null;
+    if (res.status === 401) { this.access = null; throw new Error('Spotify rejected the sign-in.'); }
+    if (res.status === 429) throw Object.assign(new Error('Spotify asked Eclipse to slow down.'), { retryAfter: Number(res.headers.get('Retry-After')) || 30 });
+    if (res.status === 403) {
+      // Not allowed after all: stop asking until it's connected again.
+      this.prefs.set('spotify', { scope: SCOPE });
+      this.emit('status', this.info());
+      throw new Error('Spotify didn’t allow reading what’s playing.');
+    }
+    if (!res.ok) throw new Error(`Spotify returned HTTP ${res.status}.`);
+    const b = await res.json().catch(() => null);
+    const it = b && b.item;
+    if (!it || b.currently_playing_type !== 'track' || !it.name) return null;
+    const artists = (it.artists || []).map((a) => clean(a && a.name, 200)).filter(Boolean);
+    const album = it.album || {};
+    const pictures = (album.images || []).filter((i) => i && /^https:\/\//.test(i.url || ''));
+    // The middle size when there are three (300 pixels): enough for the record on Home.
+    const picture = [...pictures].sort((x, y) => (x.width || 0) - (y.width || 0)).find((i) => (i.width || 0) >= 300) || pictures[0];
+    const durationMs = Math.max(0, Math.round(Number(it.duration_ms) || 0));
+    return {
+      status: 'active', remote: 'spotify', trackKey: ['spotify-account', it.id || it.uri || it.name].join('\u0001'),
+      appId: 'spotify-account', appName: 'Spotify',
+      title: clean(it.name, 300), artist: artists.join(', '), albumArtist: clean(((album.artists || [])[0] || {}).name, 200) || artists[0] || '', album: clean(album.name, 300),
+      playing: Boolean(b.is_playing), positionMs: Math.max(0, Math.min(durationMs || Infinity, Math.round(Number(b.progress_ms) || 0))), durationMs, receivedAt: at,
+      canPlayPause: false, canNext: false, canPrevious: false,
+      image: picture ? picture.url : '',
+    };
+  }
+
   /** Fetch recent plays and add the new ones. */
   syncNow() {
     if (this.syncing) return this.syncing;
@@ -293,7 +290,7 @@ class SpotifySync extends EventEmitter {
         return { added };
       } catch (err) {
         if (err.signedOut) {
-          try { fs.rmSync(this.tokenFile, { force: true }); } catch { /* gone */ }
+          try { host.secrets.remove(TOKEN); } catch { /* gone */ }
           this.stop();
           this.prefs.set('spotify', { enabled: false });
           this.setState({ status: 'off', error: err.message, user: '' });
@@ -309,4 +306,4 @@ class SpotifySync extends EventEmitter {
   }
 }
 
-module.exports = { SpotifySync, playsFromRecent, CLIENT_ID_PATTERN, REDIRECT_URI };
+module.exports = { SpotifySync, playsFromRecent, CLIENT_ID_PATTERN };

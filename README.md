@@ -1,6 +1,6 @@
 # Eclipse
 
-A Windows desktop app for rating albums and seeing your music taste.
+An app for rating albums and seeing your music taste. It runs on Windows, in a browser, and on a phone's home screen, from the same code, and an account keeps your library the same on all of them.
 
 - **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, see its track list with how often you've played each track, or find it on Spotify.
 - **Taste map.** Every album you rate is a star on a map. Genres pull albums together, genre families sit around the rim, and crossover albums drift to the middle. Higher ratings are bigger and brighter, a glow shows where your best-rated albums cluster, and an eclipse marks your taste's center. Overlay a friend's profile to see where your tastes meet.
@@ -14,12 +14,13 @@ A Windows desktop app for rating albums and seeing your music taste.
 - **Albums you create.** Make an album MusicBrainz doesn't have the way you do: an unreleased album, a deluxe edition, a compilation, a mixtape. You choose its title, cover and songs, and rate it like any other.
 - **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it. It remembers where the files are, so those songs play in Eclipse.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
+- **Friends.** With an account, friends see each other's albums and ratings, kept up to date, and the song each has on: compare tastes, see what a friend gave the album you're looking at, and add albums from their library to yours.
 
 Built with Electron and plain HTML, CSS and JavaScript.
 
 ## Install
 
-Download **Eclipse-Setup-<version>.exe** from the [latest release](https://github.com/tarkindev/Eclipse/releases/latest) and run it. It installs for your user only (no admin prompt) and adds Eclipse to the Start menu. After that, Eclipse keeps itself up to date (see [Updates](#updates)).
+Download **Eclipse-Setup-<version>.exe** from the [latest release](https://github.com/tarkindev/Eclipse/releases/latest) and run it. (A release without one says in its notes which installer to get.) It installs for your user only (no admin prompt) and adds Eclipse to the Start menu. After that, Eclipse keeps itself up to date (see [Updates](#updates)).
 
 The installer isn't code-signed, so Windows SmartScreen may say it's from an unknown publisher. Click **More info → Run anyway**.
 
@@ -36,13 +37,112 @@ npm start
 
 Rating, the map and every file import work without any keys or accounts. `config.local.json` (copy it from `config.example.json`) is only needed for a Last.fm import, the Discord status, a Spotify sync Client ID or custom media shortcuts. The Discord application and the Spotify Client ID can also be set in the app. Running from source, it goes in the project folder. In the installed app it goes in `%APPDATA%\eclipse\config.local.json`; the Import & share screen shows the path.
 
+## The web app
+
+Eclipse also runs in a browser, from the same code: `src/renderer` is the window in both, `src/core` is Eclipse itself in both, and `web/` is to a browser what `src/main` is to Windows. It is the whole app in a desktop browser or on a phone, with accounts, sync and friends when it's served by Eclipse's site (see [Accounts and sync](#accounts-and-sync)).
+
+```powershell
+npm run web
+```
+
+That builds it into `out/web` and serves it at http://127.0.0.1:4174, rebuilding when a source file changes and the page is reloaded. `npm run build:web` builds it as it is deployed. `node web/serve.js --worker` serves it kept on the device, as the deployed site is (see below); then a reload shows a new build only after the browser has fetched it, so leave it off while changing things.
+
+What is different in a browser:
+
+- **Your library is kept in the browser**, on that device (IndexedDB), with covers you add and the play log beside it. Clearing the site's data removes it. One tab has the library at a time; a second tab waits.
+- **Music files are copied into the browser** when the library remembers them, since a page can't go back to a file on disk. Nothing is uploaded.
+- **A page can't see what other apps are playing**, so by itself Home and the strip show only what Eclipse plays itself, the play log holds only that, and a record opened in Spotify or another service isn't followed. Two things fill that in, to look at only (pausing and skipping stay with the device that's playing): with **Spotify sync** connected, Eclipse shows what your Spotify account is playing right now, on any device; and signed in to an account, it shows what your other devices are playing, the Windows app included (see [Friends](#friends)). Neither is added to the play log from here: the device that plays a song logs it, and Spotify sync brings Spotify's plays.
+- **No Discord status or keyboard shortcuts**: those belong to the Windows app.
+- **Some sites don't answer pages directly** (Deezer's API, Spotify's and Bandcamp's pages, short links), so those requests go through Eclipse's own proxy, `/proxy`. It only reads, only from the sites Eclipse uses plus pictures from anywhere, and sends no cookies or sign-ins.
+- **The Last.fm API key and the Spotify Client ID are typed into Import & share** and kept in that browser; there is no `config.local.json`. Spotify sync signs in through a small window, and the app's redirect URI is the site's `/callback.html`, which Import & share shows in full.
+- **A link the browser won't open by itself** (it only opens new tabs right after a click) shows as a notice with the link to click.
+
+### On a phone
+
+Below 700 pixels wide the same page becomes a phone app (`src/renderer/phone.css`): the sections are tabs along the bottom, what's playing is a strip above them, search stays at the top, and the album panel and every sheet cover the screen.
+
+- **Tap** a record to open its panel, which has **Play** and **Play next**. **Press and hold** a record to lift it, then drop it on the player, as you'd drag it with a mouse: on the record to play now, on its orbit to play next. A finger that moves before the record lifts is scrolling.
+- **The taste map** moves under one finger and zooms under two.
+- **Share cards** go to the phone's own share sheet (**Share…**), where the browser offers one, as well as Copy and Save.
+- **The lock screen and a headset's buttons** play, pause and skip the music files Eclipse is playing.
+- Music is chosen as files; a phone's browser can't hand over a whole folder.
+
+### On the home screen, and offline
+
+The site can be installed: in Chrome or Edge from the browser's menu (**Install app** or **Add to Home screen**), on an iPhone from Safari's Share menu (**Add to Home Screen**). Import & share says which, on a device that hasn't done it. Installed, Eclipse opens from its own icon without the browser around it. On an iPhone that is also what keeps your library: Safari can clear what a site has saved after a week without a visit, but not for an app on the home screen.
+
+The deployed site keeps itself on the device (a service worker, `web/worker.js`), so Eclipse opens with no connection: the app's own files, your library (which was on the device anyway) and the covers it has shown, from the sites that let a page keep their pictures. Searching, adding from a link and looking up genres need a connection.
+
+A newer version downloads in the background and replaces the copy on the device. The page that's open loads again as the new version when that interrupts nothing: not while music is playing, a sheet or an album panel is open, or you're typing. Until then the title bar says **A newer Eclipse is ready** with **Reload**.
+
+## Accounts and sync
+
+An Eclipse account keeps your library the same on every device you sign in on: the Windows app, the website, the app on your phone's home screen. It is optional. Without one, Eclipse works as it always has and everything stays on the device.
+
+You sign in with Discord or Google, from **Your account** at the top of Import & share. Eclipse asks them only who you are (a name and a picture); it never sees a password, and it doesn't ask for or keep an email address. The Windows app signs in through your browser and Windows keeps its sign-in encrypted (`account.bin`); the website keeps its sign-in in a cookie the page's scripts can't read.
+
+**What syncs:** albums with their ratings, reviews, genres, track lists, song ratings and covers (pictures you added included); saved profiles; the play log; imported Spotify and Apple Music history and plays from Spotify sync; each Wrapped that's out, whether you've opened it, and the ones you've hidden; and which cover source you use. **What stays on each device:** music files and where they are (nothing of them is uploaded), the Spotify and Last.fm sign-ins and keys, the Discord status, volume, and the rest of the preferences.
+
+**How it works.** Every device keeps its whole library and works offline; changes go up a few seconds after you make them and other devices' changes come down when Eclipse starts, every few minutes while it's open, and when you come back to it. When two devices changed the same thing, the newer change wins, part by part: a rating changed on your phone and a review written on your computer are both kept, because they are different parts of the album. Removing an album wins over older changes to it; rate or review it after the removal and it stays. The same album added on two devices becomes one. A play two devices both heard counts once. Clearing the play log or imported history clears it everywhere.
+
+**Signing in where there's already a library.** If the device has a library that isn't your account's, Eclipse asks before it touches anything: **Combine them**, **Use my account's library** (what's on the device is removed), or **Sign out**. A device whose library simply hasn't been in any account yet, signing in to an account with nothing in it, just uploads.
+
+**Signing out** asks whether the library stays on the device (**Keep it on this device**) or goes (**Remove it from this device**, for a device that isn't yours). It stays in your account either way. **Delete account** removes everything the site holds for you; what's on the device stays.
+
+**Invites.** Only people you invite can make an account. The first account made on a site runs it: that's you. **Invite a friend** in Your account makes a link that lets one person sign up; the list shows who joined with each. Friends can't invite. Whoever joins with your invite is your friend from the start (see [Friends](#friends)).
+
+### Running the site on this computer
+
+```powershell
+npm run cloud
+```
+
+That builds the web app and runs the whole site, accounts and sync included, at http://127.0.0.1:8787 with Cloudflare's own tool (`wrangler`), with its database kept in `.wrangler/`. Nothing reaches Cloudflare and no Cloudflare account is needed. A file named `.dev.vars` (never committed) holds what the site is told on this computer; with `DEV_SIGNIN=1` in it, **Sign in with a test sign-in** appears, which needs no Discord or Google and only works on this computer. Open http://localhost:8787 beside it and you have two devices. To point the Windows app at it:
+
+```powershell
+$env:ECLIPSE_SITE = "http://127.0.0.1:8787"; npm start
+```
+
+### Putting the site online
+
+The site is one Cloudflare Worker (`cloud/`) that serves the web app, runs the accounts and keeps everything in a D1 database. All of it fits Cloudflare's free plan. You do these steps yourself, once; the secrets are typed straight into Cloudflare's tool and are never in the project.
+
+1. Make a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up), then sign the tool in: `npx wrangler login`.
+2. Make the database: `npx wrangler d1 create eclipse`. It prints a `database_id`; put it in `wrangler.jsonc` as `"database_id": "..."` beside `"database_name"`. Then make its tables: `npx wrangler d1 migrations apply eclipse --remote`.
+3. Build and deploy: `npm run build:web`, then `npx wrangler deploy`. It prints the site's address, `https://eclipse.<your-name>.workers.dev`.
+4. **Discord:** at [discord.com/developers/applications](https://discord.com/developers/applications) make an application; under OAuth2 add the redirect `https://<site>/api/auth/callback/discord`; note its Client ID and Client Secret.
+5. **Google:** at [console.cloud.google.com](https://console.cloud.google.com/) make a project; set up the OAuth consent screen for external users and publish it (Eclipse asks only for the basic `openid` and `profile`, which need no review; left in testing, only test users you list can sign in); then create an OAuth client ID of type Web application with the redirect `https://<site>/api/auth/callback/google`; note its Client ID and Client Secret.
+6. Give the site the four values, one command each; each asks you to paste the value: `npx wrangler secret put DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. Either service can be left out; its button then doesn't appear.
+7. Open the site and sign in. The first account is the owner.
+8. For the Windows app, put the site's address in `src/site.json` as `"site"`, and publish a release: it reaches installed copies as an ordinary code update. With it empty, the Windows app has no accounts.
+9. If you use Spotify sync on the site, add `https://<site>/callback.html` to your Spotify app's redirect URIs.
+
+## Friends
+
+People with an account on the same Eclipse site can be friends. A friend is a profile to compare with, like one you imported, that keeps itself up to date.
+
+**Becoming friends.** Under **Import & share → Friends**, **Make a friend link** and send it. Anyone with an account who opens it is asked **Be friends?**, and with a yes you are, both ways; opened signed out, the link waits until they've signed in. In the Windows app, paste a friend's link into the box on the same card. A link works for as many people as you send it to, until you make a **New link** or **Turn off** the one you have. Someone who signed up with your invite is your friend already. Either of you can **Remove** the other, which ends it for both. (Up to 100 friends.)
+
+**What friends see of you:** your albums with their ratings and genres and the cover Eclipse found for each, and the song you have on. **What they never see:** your reviews, song ratings, track lists, listening history and Wrapped, pictures you added as covers, and anything of your account. The site sends a friend only those parts (`cloud/friends.mjs`); the rest never leaves your account.
+
+**Where friends show:**
+
+- **Taste map and taste profile:** each friend is in the **Compare with** list, beside the profiles you imported, and can go on a taste match card.
+- **The album panel** shows what your friends gave the album you're looking at.
+- **Home** has a **Friends** row once you have one: the song each friend is playing, or what they rated last, and their latest ratings. Click a cover to see the album, or a friend to look through all of their albums.
+- **A friend's albums** (from Home, or **Albums** on the Friends card) list what they've rated, best first, with **Add** beside the ones you don't have; an album added that way arrives unrated.
+
+**What's playing.** While you're signed in, each device tells your account what it is playing: Eclipse's own playback, or (in the Windows app) what Windows' media controls report from other apps. Your other devices show it on Home as if it were playing there, without controls: on the website and your phone that is how you see what your PC is playing. Friends see it too, on Home and on the Friends card, while **Friends see what I'm playing** in Your account is on (it starts on); switch it off and only your own devices do. Friends see a song only while it plays, and only the song: not where in it you are, nor on which device. And only when Eclipse can tell it is music: Eclipse plays it, Spotify says so, it names an album, or it's in your library. A video playing in a browser shows on your own devices, not to friends. Its picture is the album's cover when the library has one any device can load, and otherwise a small copy of the one your player shows.
+
+Eclipse asks the site every few seconds while its window is in front (less often in the Windows app, and not at all from a page that's in the background), so a friend's new rating or song shows within about half a minute. A friend's albums are kept on the device (`friends.json`), so they show at once and offline.
+
 ## Updates
 
 Eclipse checks for updates when it starts and every 4 hours, and downloads them in the background. When one is ready, the title bar shows **Restart**. Click it, or just close Eclipse: the update applies next time. The version and a **Check for updates** button are at the bottom of Import & share.
 
 There are two kinds of update:
 
-- **Code updates**: changes to the app itself (anything in `src/`). A small bundle (under 500 KB, most of it Wrapped's typeface) is downloaded to `%APPDATA%\eclipse\code\<version>` and used from the next launch. The exe isn't rebuilt or reinstalled.
+- **Code updates**: changes to the app itself (anything in `src/`). A small bundle (under 1 MB) is downloaded to `%APPDATA%\eclipse\code\<version>` and used from the next launch. The exe isn't rebuilt or reinstalled.
 - **Installer updates**: changes to what's inside the exe: the Electron version, npm dependencies, `shell/`, the build settings in `package.json` or the icon. The new installer is downloaded and runs silently when you restart or quit, and keeps your library and shortcuts.
 
 Every release has an `update.json` that lists both. It is signed with an Ed25519 key whose public half is built into the exe, and each download must match the SHA-256 in it. If anything doesn't check out, nothing is installed. If a downloaded code version fails to start twice, or throws while loading, Eclipse goes back to the previous version and won't offer that one again.
@@ -62,7 +162,7 @@ Each release:
 $env:GH_TOKEN = "<your token>"; npm run release -- --bump patch --notes "What changed"
 ```
 
-`--bump patch` (or `minor`, `major`) raises the version in `package.json`. The script compares what's inside the exe with the last release and builds a new installer only when it changed. Otherwise it publishes just the code bundle. Add `--installer` to force a new installer anyway.
+`--bump patch` (or `minor`, `major`) raises the version in `package.json`. `--notes-file <file>` takes the notes from a Markdown file instead of the command line. The script compares what's inside the exe with the last release and builds a new installer only when it changed. Otherwise it publishes just the code bundle. Add `--installer` to force a new installer anyway (installed copies then download and run it), or `--fresh-installer` to add an installer for new downloads only: it has this version's code built in, and installed copies keep their exe and take the small code update.
 
 Other commands:
 
@@ -81,6 +181,8 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
 - `history.json`: Spotify and Apple Music history you imported.
 - `spotify-sync.json` and `spotify-token.bin`: plays from Spotify sync, and its encrypted sign-in, when you've connected it.
+- `account.json`, `account.bin`, `sync.json` and `devices.json`, when you've signed in to an account: who is signed in, the encrypted sign-in, what has and hasn't synced yet, and the play logs of your other devices (see [Accounts and sync](#accounts-and-sync)).
+- `friends.json`, when you're signed in and have friends: their names and the albums, ratings and genres they share with you (see [Friends](#friends)).
 - `wrapped.json`: each year's Wrapped once it's out, whether you've opened it, and what Eclipse looked up for albums on its slides that aren't in your library.
  The Import & share screen shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
 
@@ -180,6 +282,8 @@ Wrapped's listening slides and the play counts beside tracks come from these sou
   1. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), click **Create app**. Add `http://127.0.0.1:43827/callback` as a Redirect URI and tick **Web API**.
   2. Copy the app's **Client ID** into Eclipse and click **Save** (or put it in `spotify.clientId` in `config.local.json`).
   3. Click **Connect Spotify…** and approve in your browser.
+
+  On the website, the same sign-in also lets Eclipse show what your Spotify account is playing right now (it asks Spotify for one more permission, to read what's currently playing; a connection made before that shows **Connect again…**). The Windows app doesn't ask for it: it sees what's playing through Windows.
 
   Your app is in Spotify's development mode, which is fine for your own account. Anyone else using it must be added under the app's **User Management**. Spotify only shares your last 50 plays and not how long you listened, so a play counts as the whole track. If more than 50 plays happen while Eclipse is closed, the oldest are missed, and the card says when. The extended streaming history fills them in. The sign-in is kept encrypted with Windows' data protection, and **Disconnect** forgets it. Synced plays are kept unless you choose **Disconnect and remove plays**.
 - **Spotify's extended streaming history.** On spotify.com, go to Account → Privacy → Download your data and request *Extended streaming history*. Spotify emails it within a few days. Under **Import & share → Listening history**, choose all the `Streaming_History_Audio_*.json` files at once. Every play comes in with its date, back to when your account began. Importing the same files again adds nothing twice. The shorter "Account data" export has no album names, so it can't be used.
@@ -341,9 +445,10 @@ scripts/
   release.js           builds and publishes releases (npm run release, build:win)
   keygen.js            makes the signing key pair (npm run keygen)
 src/                   the app code; ships as code updates
-  main/
-    main.js            window, IPC, background genre tagging, imports
-    store.js           the library file: albums, ratings, profiles
+  core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
+    host.js            what the code asks of where it runs (saved data, the user's files, dialogs, sign-ins); each app fills it in
+    app.js             everything the window asks for, by channel; background genre tagging, covers, track lists; what's playing
+    store.js           the library: albums, ratings, profiles
     musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
     plays.js           listening history: the play log and imported Spotify and Apple Music history
     listening.js       matches plays to albums and tracks
@@ -356,19 +461,34 @@ src/                   the app code; ships as code updates
     importers.js       RateYourMusic, Album of the Year, CSV, Spotify, Apple Music and Eclipse profile parsers
     applemusic.js      Apple Music data export: library tracks, play activity, daily tracks
     lastfm.js          Last.fm top-albums import
-    media.js           Windows media session state and controls
-    smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
     spotify.js         opens searches in the Spotify app or web player
-    playback.js        playing music: serves remembered files, drives the embedded SoundCloud and YouTube players, finds a record in your service
+    playback.js        playing music: the embedded players' addresses, finding a record in your service
     spotifysync.js     Spotify sync: sign-in (PKCE) and recently played tracks
     share.js           share cards: artwork fetching and saving PNGs
+    prefs.js           app preferences (prefs.json next to the library)
+    sync.js            keeps this device and your account the same: what changed here, what changed elsewhere, newest wins
+    account.js         signing in and out, what to do with a library that's already here, invites
+    friends.js         friends: who they are, their albums as profiles, what they and your other devices are playing; says what this device plays
+    elsewhere.js       the web app's stand-in for Windows' media controls: what the Spotify account and your other devices are playing, to show only
+    emitter.js         a small event emitter
+  main/                the Windows app: the window, and what only a desktop app can do
+    main.js            the window, carrying its calls to core/app.js, Discord status, shortcuts, updates, Wrapped slides as images
+    host.js            the Windows side of core/host.js: files on disk, Electron's dialogs, Windows-protected sign-ins
+    signin.js          the one-time listener on 127.0.0.1 a browser sign-in comes back to
+    account.js         the Windows app's sign-in to Eclipse's site, through the browser, kept encrypted
+    audio.js           serves the music files the library remembers to the window's audio player
+    embeds.js          drives the embedded SoundCloud and YouTube players' frames
+    media.js           Windows media session state and controls
+    smtc-artwork.ps1   artwork reader (PowerShell + inline C#)
     discord.js         Discord status over Discord's local IPC pipe
     publiccovers.js    uploads local covers to catbox.moe so the Discord status can show them
-    prefs.js           app preferences (prefs.json next to the library)
     config.js          reads config.local.json
+    capture.js         the development check (see below)
   preload.js           safe bridge between the window and the main process
+  site.json            the address of Eclipse's site, for the Windows app's accounts (empty: none)
   renderer/
     index.html, styles.css
+    phone.css          the same page on a phone: tabs along the bottom, sheets that fill the screen (the web app; the Windows window is never that narrow)
     app.js             helpers, star rating, album panel, navigation
     genres.js          genre families and taste-similarity math
     share.js           share cards (canvas renderer) and the share sheet
@@ -381,6 +501,8 @@ src/                   the app code; ships as code updates
     home.js            Home: what's playing as a record with a song on every orbit (the player you drop records on), Up next, recently rated, what's left to rate
     library.js, map.js, taste.js, import.js   one file per view
     player.js          the strip at the bottom that shows what's playing on every screen but Home
+    account.js         Your account on Import & share, and the questions asked when signing in and out
+    friends.js         friends: their card on Import & share, a friend link's question, their ratings in the album panel, the row on Home, a friend's albums
     wrapped.js         Wrapped in the app: the banner, the story window, tags
     wrapped-story.js   the story engine (slides, counts, moon phases), in a shadow root
     wrapped-scenes.js  what each slide says and shows, from a year's numbers
@@ -389,6 +511,35 @@ src/                   the app code; ships as code updates
     wrapped-card.*     the hidden page a slide is photographed on for a share card
     fonts/             Eclipse Display (the app's own headline face, drawn by scripts/build-font.js; `npm run font` rebuilds it),
                        Jost for text and Fraunces for Wrapped (both SIL Open Font License)
+web/                   the web app: the same window and the same core, in a browser (see "The web app")
+  main.js              start-up: fills in the host, answers what only each app can, gives the window `eclipse`
+  host.js              the browser's side of core/host.js: data in IndexedDB, chosen and dropped files, downloads
+  bridge.js            carries the window's calls to core/app.js and back, copying what crosses, as the two processes do
+  electron.js          stands in for Electron so the web app bundles the very same src/preload.js
+  net.js               fetch for the core: straight to sites that answer pages, through the proxy to those that don't
+  proxy.js             the proxy itself (standard fetch only, so it runs in the local server and in the deployed site)
+  embeds.js            drives the embedded SoundCloud and YouTube players by messages to their frames
+  signin.js            a sign-in window and the callback page it comes back to
+  account.js           this browser's sign-in to the site it came from, and arriving by an invite link
+  slides.js            a Wrapped slide as a picture: drawn in a hidden frame, copied into one SVG, then a PNG
+  sha256.js, shim.js   what a browser lacks or does differently: an immediate SHA-256, Buffer, the core's fetch
+  worker.js            the service worker: keeps the app's files and the covers it has shown on the device, to open offline
+  offline.js           starts that, and loads the page again as a newer version when nothing would be interrupted
+  icons.js             the app's icon at the sizes a home screen asks for, from assets/eclipse-icon.png
+  build.js             builds out/web (npm run build:web)
+  serve.js             serves it on this computer with the proxy beside it (npm run web)
+  page/                the web app's own few files: its styles, its name and icons for a home screen (manifest.webmanifest),
+                       the sign-in callback page, the slide frame's script
+cloud/                 Eclipse's site: the web app, accounts and sync, as one Cloudflare Worker (see "Accounts and sync")
+  worker.mjs           the site: the proxy, the account server, and the web app's files for everything else
+  auth.mjs             signing in with Discord or Google, signed-in devices, invites
+  data.mjs             what an account holds: every part of the library with when it last changed, and cover pictures
+  friends.mjs          friends and friend links, the parts of a library a friend may see, and what each device is playing
+  http.mjs             small helpers: answers, cookies, random codes
+  migrations/          the database's tables
+  serve.js             runs all of it on this computer (npm run cloud)
+  checks/              checks of the account server (friends included), of sync between devices, and of what the web app shows playing elsewhere
+wrangler.jsonc         what Cloudflare's tool needs to run and deploy the site
 ```
 
 Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only, and the look is a night sky: albums are records and stars, what's playing is a record with its songs in orbit. Headlines are set in Eclipse Display, everything else in Jost. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. Motion that answers a click stays under 400 ms. The one thing that keeps moving is Home while music plays (the record turns and a moon travels the playing song's orbit). All of it is turned off when Windows' "Animation effects" setting is off.
@@ -404,6 +555,10 @@ Two environment variables help check the UI without clicking through it:
 - `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Import & share. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
 - `ECLIPSE_CAPTURE_PLAYER`, set together with `ECLIPSE_CAPTURE`, drags records onto the dock and onto Home's orbit player, plays a file album through into Up next and the embedded players, and photographs each step and the album panel, printing what is playing as it goes. It plays with the sound off and prints the link it would open instead of opening your service. It expects a test data folder holding an unreleased album with files, unreleased singles with a YouTube link, a SoundCloud link and neither, and one released album. Set it to `sessions` to keep the sound on and print how Windows lists Eclipse's own audio.
 - `ECLIPSE_CAPTURE_CREATED`, set together with `ECLIPSE_CAPTURE`, creates a compilation, photographs it in the Library, its panel and the creation sheet, edits it and looks for its release, printing what each step returned. Use it with a test data folder.
+
+- `ECLIPSE_CAPTURE_ACCOUNT`, set together with `ECLIPSE_CAPTURE` and with `ECLIPSE_SITE` pointing at the site on this computer (`npm run cloud`), signs in with the test sign-in without opening a browser, answers the question about the library that's there, syncs, rates an album and signs out, photographing each step. Use it with a test data folder.
+
+The account server and sync have checks of their own, run against the site on this computer: `node cloud/checks/server.js` (with a database nobody has signed in to yet: delete `.wrangler/state` first) and then `node cloud/checks/sync.js <owner> <data folder>`, with the owner's name the first one prints and a copy of a data folder that has a library in it. `node cloud/checks/elsewhere.js` checks what the web app makes of Spotify's and other devices' word on what's playing; it needs no site.
 
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start

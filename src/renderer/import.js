@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Share, h, $, fill, toast, starRow */
+/* global eclipse, App, Share, h, $, fill, toast, starRow, WEB, HERE, TOUCH, Playback, Updates, Account */
 
 // Import & share: bring in ratings and listening history from elsewhere,
 // keep friends' profiles for comparison, and export your own.
@@ -120,9 +120,33 @@
       h('p', { class: 'source-how', id: 'discord-app-note', role: discordIdError ? 'alert' : null, text: discordIdError || DISCORD_APP_NOTES[app.source] || '' }));
   }
 
+  // The web app on a home screen: Chrome and Edge offer it through an event, Safari only through its Share menu.
+  let installOffer = null;
+  if (WEB) {
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installOffer = e; update(true); });
+    window.addEventListener('appinstalled', () => { installOffer = null; update(true); });
+  }
+  function installCard() {
+    if (!WEB || window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) return null; // not a page, or already installed
+    const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!installOffer && !TOUCH.matches) return null; // a computer's browser that hasn't offered: nothing to point at
+    const gain = 'Eclipse then opens from its own icon, full screen, and works without a connection.';
+    const how = installOffer ? gain.replace('then ', '')
+      : apple ? `In Safari, tap the Share button, then “Add to Home Screen”. ${gain} It also keeps your library safe: Safari can clear what a site has saved after a week without a visit, but not an app on the home screen.`
+        : `In your browser’s menu, choose “Install app” or “Add to Home screen”. ${gain}`;
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: TOUCH.matches ? 'Add Eclipse to your home screen' : 'Install Eclipse' })),
+      h('p', { class: 'muted', text: how }),
+      installOffer && h('div', { class: 'drawer-actions' }, h('button', {
+        class: 'button button-primary',
+        onclick: async () => { const offer = installOffer; installOffer = null; offer.prompt(); await offer.userChoice.catch(() => {}); update(true); },
+      }, 'Install')));
+  }
+
   function discordCard() {
     const d = discord;
-    if (!d) return null;
+    // The status is set through the Discord app on a computer, which a page can't reach.
+    if (!d || WEB) return null;
     const { prefs, status } = d;
     const set = async (key, value) => {
       discord = await eclipse.discord.set({ [key]: value });
@@ -222,7 +246,7 @@
     });
     return h('section', { class: 'card', 'aria-label': 'Playing music' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Playing music' })),
-      h('p', { class: 'muted', text: 'Drag a record onto the player to play it. Music that’s out plays in the service you choose here, and Eclipse follows along. Songs you have files for play in Eclipse itself, and so does an unreleased single added from SoundCloud or YouTube.' }),
+      h('p', { class: 'muted', text: `${TOUCH.matches ? 'Hold a record, then drop it on the player' : 'Drag a record onto the player'} to play it. Music that’s out plays in the service you choose here${WEB ? '' : ', and Eclipse follows along'}. Songs you have files for play in Eclipse itself, and so does an unreleased single added from SoundCloud or YouTube.` }),
       group);
   }
 
@@ -308,7 +332,7 @@
         h('div', { class: 'history-row' },
           h('button', { class: 'button button-primary', disabled: !sp.hasClientId || (Boolean(spotifyBusy) && spotifyBusy !== 'connect'), onclick: connect },
             sp.status === 'signing-in' ? 'Open the sign-in again' : 'Connect Spotify…'),
-          sp.status === 'signing-in' && h('p', { class: 'muted', role: 'status', text: 'Finish signing in to Spotify in your browser.' }),
+          sp.status === 'signing-in' && h('p', { class: 'muted', role: 'status', text: WEB ? 'Finish signing in to Spotify in the window that opened.' : 'Finish signing in to Spotify in your browser.' }),
           syncedCount > 0 && h('p', { class: 'muted', text: `${syncedCount.toLocaleString()} synced plays kept.` }),
           syncedCount > 0 && armed('Remove synced plays', async () => { await act('remove', () => eclipse.listening.spotifyDisconnect(true)); toast('Synced Spotify plays removed'); })));
     } else {
@@ -317,6 +341,13 @@
         sp.status === 'syncing' ? 'Syncing…' : sp.lastSync ? `Last synced ${when(sp.lastSync)}.` : '',
         syncedCount ? `${syncedCount.toLocaleString()} plays synced since ${day(l.synced.from)}.` : '',
       ].filter(Boolean).join(' ');
+      // The web app can show what the account is playing right now. A sign-in from before it could has to be made again.
+      if (sp.showsPlaying === 'yes') children.push(h('p', { class: 'source-how', text: 'Home also shows what your Spotify account is playing right now, on any device, while Eclipse is open. It only shows it: to pause or skip, use Spotify.' }));
+      if (sp.showsPlaying === 'reconnect') {
+        children.push(h('div', { class: 'history-row' },
+          h('p', { class: 'muted', text: 'Eclipse can also show what your Spotify account is playing right now. Spotify has to be asked for that once more.' }),
+          h('button', { class: 'button', disabled: Boolean(spotifyBusy) && spotifyBusy !== 'connect', onclick: connect }, 'Connect again…')));
+      }
       children.push(
         h('div', { class: 'history-row' },
           h('p', { class: 'muted', role: 'status', text: parts }),
@@ -385,12 +416,13 @@
       ? `${l.log.count.toLocaleString()} play${l.log.count === 1 ? '' : 's'} logged since ${day(l.log.from)}.`
       : l.enabled ? 'Nothing logged yet.' : 'Nothing logged.';
     return h('section', { class: 'card', 'aria-label': 'Listening history' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Listening history' }), h('span', { class: 'muted', text: 'Stays on this computer' })),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Listening history' }), h('span', { class: 'muted', text: `Stays on ${HERE}` })),
       h('p', { class: 'muted', text: 'What you play is what your Wrapped’s listening slides, and the play counts beside each album’s tracks, are made from. Eclipse can keep its own log and can read your Spotify and Apple Music history.' }),
       h('div', { class: 'check-list' },
         h('label', { class: 'share-check' }, box,
           h('span', {}, h('span', { text: 'Keep a log of what I play' }),
-            h('span', { class: 'share-hint', text: 'Saves the track, artist, album, app and how long you listened, for anything that shows in Windows media controls. A play counts after 30 seconds. Turning this off stops new entries and keeps the ones you have.' })))),
+            h('span', { class: 'share-hint', text: WEB ? 'Saves the track, artist, album and how long you listened, for what you play in Eclipse. A play counts after 30 seconds. Turning this off stops new entries and keeps the ones you have.'
+              : 'Saves the track, artist, album, app and how long you listened, for anything that shows in Windows media controls. A play counts after 30 seconds. Turning this off stops new entries and keeps the ones you have.' })))),
       h('div', { class: 'history-row' },
         h('p', { class: 'muted', role: 'status', text: logLine }),
         l.log.count > 0 && armed('Clear log', async () => { took(await eclipse.listening.clearLog()); update(true); toast('Play log cleared'); })),
@@ -421,6 +453,16 @@
     userInput.addEventListener('input', () => { lastfmUser = userInput.value; });
     const goLastfm = () => run('lastfm', () => eclipse.imports.lastfm(userInput.value));
     userInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') goLastfm(); });
+    // The Windows app reads the Last.fm key from config.local.json; the web app has no such file, so it's typed in here.
+    const keyInput = h('input', { class: 'text-input', placeholder: 'Last.fm API key', maxlength: '32', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Last.fm API key' });
+    const saveKey = async (key) => {
+      const res = await eclipse.settings.setLastfmKey(key);
+      if (!res || !res.ok) { toast((res && res.error) || 'Couldn’t save the key.'); return; }
+      App.settings = await eclipse.settings.get();
+      toast(key.trim() ? 'Last.fm key saved' : 'Last.fm key removed');
+      update(true);
+    };
+    keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveKey(keyInput.value); });
 
     // The hint tells the parser which source the user picked (AOTY's 0–100 scale).
     const fileButton = (label, hint = '') => h('button', {
@@ -432,13 +474,18 @@
       h('div', { class: 'view-header' }, h('div', {},
         h('h1', { class: 'view-title', text: 'Import & share' }),
         h('p', { class: 'view-subtitle', text: 'Bring your ratings and listening history in, or share your taste with a friend.' }))),
+      Account.card(),
+      Friends.card(),
       pending ? previewPanel() : null,
       h('h2', { class: 'section-title' }, h('span', { text: 'Bring ratings in' })),
       h('div', { class: 'sources' },
         sourceCard('Last.fm', 'Your most-played albums (or a friend’s), with play counts. Good for seeding the map with what you actually listen to.',
-          `${s.lastfmReady ? '' : 'Needs a Last.fm API key in config.local.json. '}Last.fm only allows this for keys owned by a Pro member.`,
-          h('div', { class: 'inline-form' }, userInput,
-            h('button', { class: 'button', disabled: Boolean(busy) || !s.lastfmReady, onclick: goLastfm }, busy === 'lastfm' ? 'Loading…' : 'Import'))),
+          `${s.lastfmReady ? '' : WEB ? 'Needs a Last.fm API key: paste yours here and it’s kept in this browser. ' : 'Needs a Last.fm API key in config.local.json. '}Last.fm only allows this for keys owned by a Pro member.`,
+          WEB && !s.lastfmReady
+            ? h('div', { class: 'inline-form' }, keyInput, h('button', { class: 'button', onclick: () => saveKey(keyInput.value) }, 'Save key'))
+            : h('div', { class: 'inline-form' }, userInput,
+              h('button', { class: 'button', disabled: Boolean(busy) || !s.lastfmReady, onclick: goLastfm }, busy === 'lastfm' ? 'Loading…' : 'Import'),
+              WEB && h('button', { class: 'button button-quiet', onclick: () => saveKey('') }, 'Remove key'))),
         sourceCard('RateYourMusic', 'Every rating and review from your RYM export, on the same half-star scale.',
           'On RYM: your profile → “Export your data” → download the CSV.', fileButton('Choose CSV…')),
         sourceCard('Album of the Year', 'Your AOTY ratings and reviews. The 0–100 scores become half stars: 85 is 4½★, 100 is 5★.',
@@ -449,7 +496,7 @@
           'privacy.apple.com → Request a copy of your data → “Apple Media Services information”. In the Apple Music Activity folder, choose Apple Music Library Tracks.json or Apple Music Play Activity.csv.', fileButton('Choose file…', 'apple')),
         sourceCard('Spreadsheet', 'Any CSV with artist and album columns. Rating, score, year and play-count columns are picked up too. 5-star, 10-point and 100-point scales all work.',
           'A scrobble or listening-history CSV (one row per play, with a track column) becomes play counts per album.', fileButton('Choose CSV…')),
-        sourceCard('Eclipse profile', 'A taste profile a friend exported from Eclipse. Import it to compare, or to move your library to another computer.',
+        sourceCard('Eclipse profile', `A taste profile a friend exported from Eclipse. Import it to compare, or to move your library to another ${WEB ? 'device' : 'computer'}.`,
           null, fileButton('Choose profile…'))),
 
       h('section', { class: 'card' },
@@ -470,6 +517,8 @@
             },
           }, 'Export profile…'))),
 
+      installCard(),
+
       playerCard(),
 
       listeningCard(),
@@ -478,9 +527,9 @@
 
       discordCard(),
 
-      App.profiles.length > 0 && h('section', { class: 'card' },
+      App.saved.length > 0 && h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Saved profiles' }), h('span', { class: 'muted', text: 'Compare on the map and taste profile' })),
-        h('ul', { class: 'profile-list' }, App.profiles.map((p) => {
+        h('ul', { class: 'profile-list' }, App.saved.map((p) => {
           const rated = p.albums.filter((a) => a.rating).length;
           const pendingTags = p.albums.filter((a) => a.enrich === 'pending').length;
           let armed = false;
@@ -498,7 +547,9 @@
             remove);
         }))),
 
-      h('p', { class: 'footnote' }, `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}, with your play log and Wrapped beside it. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
+      h('p', { class: 'footnote' }, WEB
+        ? 'Your library is saved in this browser, on this device, with your play log and Wrapped beside it. Clearing this site’s data in the browser removes it. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.'
+        : `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}, with your play log and Wrapped beside it. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
       Updates.line());
   }
 
@@ -546,4 +597,20 @@
     discord = { ...discord, status };
     if (App.active === 'import') update();
   });
+
+  // Sync says how it's doing every few minutes: only the account's own card is redrawn, and not under someone typing in it.
+  const redrawCard = (cls, make) => (force) => {
+    if (App.active !== 'import') return;
+    const old = view.querySelector(cls);
+    if (!old) { if (make()) update(force === true); return; }
+    if (force !== true && old.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;
+    const next = make();
+    // A button that was in use keeps the keyboard's place.
+    const at = old.contains(document.activeElement) ? [...old.querySelectorAll('button, input')].indexOf(document.activeElement) : -1;
+    if (next) old.replaceWith(next); else old.remove();
+    if (next && at >= 0) { const again = next.querySelectorAll('button, input')[at]; if (again) again.focus({ preventScroll: true }); }
+  };
+  Account.onChange(redrawCard('.account-card', () => Account.card()));
+  // Friends come and go, and put songs on: only their card is redrawn.
+  Friends.onChange(redrawCard('.friends-card', () => Friends.card()));
 })();

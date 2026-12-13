@@ -2,28 +2,28 @@
 
 // App preferences the main process needs: the Discord status switches, where
 // automatic album covers come from, the play log, the November reminder and Spotify sync. Stored next to the library as
-// prefs.json in the userData folder.
+// prefs.json.
 
-const fs = require('node:fs');
-const path = require('node:path');
+const host = require('./host');
 
 const DEFAULTS = {
   discord: { enabled: false, showListening: true, showRatings: true, clientId: '' },
   covers: { provider: 'caa' },
   listening: { log: true, remind: true, reminderHidden: 0 }, // reminderHidden: the year its banner was closed
-  spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0 },
+  spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0, scope: '' }, // scope: what the sign-in was allowed to read
   player: { provider: 'spotify', volume: 1 }, // where music that's out plays, and how loud Eclipse's own playback is
 };
 
 class Prefs {
-  constructor(dir) {
-    this.file = path.join(dir, 'prefs.json');
+  constructor() {
+    this.name = 'prefs.json';
     this.data = {};
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const text = host.data.read(this.name);
+      const raw = text == null ? null : JSON.parse(text);
       if (raw && typeof raw === 'object') this.data = raw;
     } catch (err) {
-      if (err.code !== 'ENOENT') console.error(`[eclipse] prefs.json could not be read: ${err.message}`);
+      console.error(`[eclipse] prefs.json could not be read: ${err.message}`);
     }
   }
 
@@ -44,9 +44,7 @@ class Prefs {
       if (changes && typeof changes[key] === typeof next[key]) next[key] = changes[key];
     }
     this.data[section] = next;
-    const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    fs.renameSync(tmp, this.file);
+    host.data.write(this.name, JSON.stringify(this.data, null, 2));
     return next;
   }
 }

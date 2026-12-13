@@ -134,6 +134,32 @@ contextBridge.exposeInMainWorld('eclipse', {
     setView: (name, comparing) => invoke('discord:view', String(name || ''), Boolean(comparing)),
     onStatus: (cb) => subscribe('discord:status', cb),
   },
+  // Your Eclipse account, and keeping this device the same as it.
+  account: {
+    get: () => invoke('account:get'),
+    signIn: (way) => invoke('account:sign-in', String(way || '')),
+    addSignIn: (way) => invoke('account:add-sign-in', String(way || '')),
+    decide: (choice) => invoke('account:decide', String(choice || '')),
+    signOut: (keep) => invoke('account:sign-out', Boolean(keep)),
+    remove: () => invoke('account:delete'),
+    rename: (name) => invoke('account:rename', String(name || '')),
+    invite: () => invoke('account:invite'),
+    uninvite: (code) => invoke('account:uninvite', String(code || '')),
+    invites: () => invoke('account:invites'),
+    again: () => invoke('account:again'),
+    dismiss: () => invoke('account:dismiss'),
+    onChange: (cb) => subscribe('account:changed', cb),
+  },
+  // Friends: their albums with ratings and genres, what they're playing, friend links.
+  friends: {
+    get: () => invoke('friends:get'),
+    setLink: (on) => invoke('friends:link', Boolean(on)),
+    setShare: (on) => invoke('friends:share', Boolean(on)),
+    look: (link) => invoke('friends:look', String(link || '')),
+    answer: (yes) => invoke('friends:answer', Boolean(yes)),
+    remove: (id) => invoke('friends:remove', String(id || '')),
+    onChange: (cb) => subscribe('friends:changed', cb),
+  },
   updates: {
     get: () => invoke('updates:get'),
     check: () => invoke('updates:check'),

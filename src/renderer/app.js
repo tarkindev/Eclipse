@@ -1,7 +1,16 @@
 'use strict';
 
 /* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback */
-/* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH */
+/* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
+
+/** In a browser (the web app) rather than the Windows app. A few things work or read differently there. */
+const WEB = eclipse.platform === 'web';
+/** Where your library and files are, in words. */
+const HERE = WEB ? 'this device' : 'this computer';
+/** A screen as narrow as a phone's (see phone.css): PHONE.matches says whether it is one now. */
+const PHONE = window.matchMedia('(max-width: 700px)');
+/** Fingers only, no mouse (a phone or a tablet): TOUCH.matches. Nothing can be dropped onto the page there, and nothing hovers. */
+const TOUCH = window.matchMedia('(hover: none) and (pointer: coarse)');
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -142,7 +151,9 @@ function sleeve(album, className = '') {
 // ---------------------------------------------------------------------------
 const App = {
   albums: [],
-  profiles: [],
+  profiles: [],   // who you can compare with: your friends, then the profiles you imported
+  saved: [],      // the imported ones
+  friends: [],    // your friends, as profiles (friends.js)
   byId: new Map(),
   views: {},
   active: 'home',
@@ -152,13 +163,24 @@ const App = {
 
   setLibrary(snapshot) {
     this.albums = snapshot.albums || [];
-    this.profiles = snapshot.profiles || [];
+    this.saved = snapshot.profiles || [];
+    this.profiles = [...this.friends, ...this.saved];
     this.byId = new Map(this.albums.map((a) => [a.id, a]));
     const view = this.views[this.active];
     if (view && view.update) view.update();
     Drawer.refresh();
     if (typeof Covers !== 'undefined') Covers.refresh();
     document.dispatchEvent(new CustomEvent('eclipse:library'));
+  },
+
+  /** Your friends changed. `redraw`: who they are or their albums did, not just a song one has on. */
+  setFriends(list, redraw) {
+    this.friends = list || [];
+    this.profiles = [...this.friends, ...this.saved];
+    if (!redraw) return;
+    // Import & share redraws its own Friends card: the rest of it may be mid-typing.
+    const view = this.active === 'import' ? null : this.views[this.active];
+    if (view && view.update) view.update();
   },
 
   show(name) {
@@ -229,7 +251,7 @@ const Drawer = (() => {
   let out = null;
 
   const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}\u0002${t.artist || ''}`).join('\u0001');
-  const sig = (a) => (a ? JSON.stringify([a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id), a.sources, a.link, Playback.provider]) : '');
+  const sig = (a) => (a ? JSON.stringify([Friends.ratingsSig(a), a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id), a.sources, a.link, Playback.provider]) : '');
   // The link box under "Plays from", while it's open: { id, busy, error }.
   let linking = null;
 
@@ -331,7 +353,7 @@ const Drawer = (() => {
       if (!res.ok) { toast(res.error || 'Those files couldn’t be used'); return; }
       toast(res.total === 1 ? `${a.title} plays from that file now` : `Matched ${res.matched} of ${res.total} songs to your files`);
     };
-    const forget = async (what) => { await eclipse.playback.detach(a.id, what); toast(what === 'link' ? 'Link removed' : 'Eclipse forgot the files. They’re still on your computer.'); };
+    const forget = async (what) => { await eclipse.playback.detach(a.id, what); toast(what === 'link' ? 'Link removed' : WEB ? 'Eclipse forgot the files.' : 'Eclipse forgot the files. They’re still on your computer.'); };
     const open = linking && linking.id === a.id ? linking : null;
     const linkInput = open && h('input', { class: 'text-input source-link', type: 'url', placeholder: 'SoundCloud or YouTube link to the song', 'aria-label': 'SoundCloud or YouTube link to the song', maxlength: '2000', autocomplete: 'off', spellcheck: 'false' });
     const saveLink = async () => {
@@ -345,7 +367,7 @@ const Drawer = (() => {
     };
     if (linkInput) linkInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveLink(); } else if (e.key === 'Escape') { e.stopPropagation(); linking = null; redrawSource(a.id); } });
     const text = single
-      ? (has === 'file' ? 'A file on this computer, played in Eclipse.'
+      ? (has === 'file' ? `A file on ${HERE}, played in Eclipse.`
         : has ? `Its page on ${has === 'youtube' ? 'YouTube' : 'SoundCloud'}, in a small player inside Eclipse.`
           : 'Nothing yet. Give it the song’s file, or the SoundCloud or YouTube page it’s on, and it can be played from here.')
       : here === 0 ? (Created.unreleased(a) ? 'Nothing yet. Choose the music files for its songs and Eclipse plays them itself.' : `${Playback.provider}, where Eclipse opens it. If you have its music files, Eclipse can play those itself.`)
@@ -760,6 +782,7 @@ const Drawer = (() => {
           h('h3', { class: 'label', text: `${profileName}’s rating` }),
           a.rating ? h('div', { class: 'rating-line' }, starRow(a.rating), h('span', { class: 'rating-word', text: RATING_WORDS[a.rating] })) : h('p', { class: 'muted', text: 'Not rated' })),
         a.genres.length > 0 && h('div', { class: 'drawer-section' }, h('h3', { class: 'label', text: 'Genres' }), genreChips(a, false)),
+        Friends.ratingsSection(a, profileName),
         h('div', { class: 'drawer-actions' },
           h('button', {
             class: 'button button-primary',
@@ -804,6 +827,7 @@ const Drawer = (() => {
       h('div', { class: 'drawer-section' },
         h('h3', { class: 'label', text: 'Your rating' }),
         h('div', { class: 'rating-line' }, stars, word)),
+      Friends.ratingsSection(a),
       h('div', { class: 'drawer-section' },
         h('h3', { class: 'label', text: 'Review' }),
         review),
@@ -883,8 +907,8 @@ const Updates = (() => {
     el.hidden = !show;
     if (!show) return;
     fill(el,
-      h('span', { class: 'update-text', text: s.state === 'ready' ? `Eclipse ${s.version} is ready` : `Downloading update, ${s.progress || 0}%` }),
-      s.state === 'ready' && h('button', { class: 'button', onclick: restart }, 'Restart'));
+      h('span', { class: 'update-text', text: s.state !== 'ready' ? `Downloading update, ${s.progress || 0}%` : WEB ? 'A newer Eclipse is ready' : `Eclipse ${s.version} is ready` }),
+      s.state === 'ready' && h('button', { class: 'button', onclick: restart }, WEB ? 'Reload' : 'Restart'));
   }
 
   function fillLine(el) {
@@ -894,7 +918,7 @@ const Updates = (() => {
       checking: 'Checking for updates…',
       current: 'Up to date',
       downloading: `Downloading ${s.version || 'update'}… ${s.progress || 0}%`,
-      ready: `Version ${s.version} is ready. Restart to update.`,
+      ready: WEB ? 'A newer version is ready.' : `Version ${s.version} is ready. Restart to update.`,
       error: 'Couldn’t check for updates',
       off: s.available ? (s.error || '') : 'Updates are off when running from source',
     };
@@ -903,7 +927,7 @@ const Updates = (() => {
       `Eclipse ${s.current}`,
       words[s.state] && `. ${words[s.state]}`,
       canCheck && h('button', { class: 'button button-quiet', onclick: check }, 'Check for updates'),
-      s.state === 'ready' && h('button', { class: 'button button-quiet', onclick: restart }, 'Restart'));
+      s.state === 'ready' && h('button', { class: 'button button-quiet', onclick: restart }, WEB ? 'Reload' : 'Restart'));
     if (s.state === 'error' && s.error) el.title = s.error; else el.removeAttribute('title');
   }
 
@@ -941,7 +965,20 @@ eclipse.enrich.get().then(renderEnrich);
 window.addEventListener('DOMContentLoaded', async () => {
   App.settings = await eclipse.settings.get();
   App.setLibrary(await eclipse.library.get());
-  App.show('home');
+  App.started = true;
+  App.show(App.first || 'home'); // someone arriving by an invite link starts where signing in is (account.js)
+});
+
+// On a phone the search box says less, where there's less room.
+{
+  const hint = $('find').placeholder;
+  const say = () => { $('find').placeholder = PHONE.matches ? 'Search or paste a link' : hint; };
+  PHONE.addEventListener('change', say);
+  say();
+}
+// A finger held on a record picks it up (drag.js), so it mustn't also bring up the browser's own menu.
+document.addEventListener('contextmenu', (e) => {
+  if (e.pointerType === 'touch' && e.target.closest && e.target.closest('[data-rec], .cover, .orrery, .dock')) e.preventDefault();
 });
 
 // Ctrl+K (or /) puts the cursor in search from anywhere.

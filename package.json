@@ -1,8 +1,8 @@
 {
   "name": "eclipse",
   "productName": "Eclipse",
-  "version": "0.8.0",
-  "description": "Eclipse: rate albums, import your taste, and see it on a map.",
+  "version": "1.0.0",
+  "description": "Eclipse: rate albums, import your taste, and see it on a map. On Windows, the web and your phone.",
   "author": "TarkinDev",
   "main": "shell/boot.js",
   "private": true,
@@ -12,6 +12,9 @@
     "keygen": "node scripts/keygen.js",
     "font": "node scripts/build-font.js",
     "build:win": "node scripts/release.js --build-only",
+    "build:web": "node web/build.js --minify",
+    "cloud": "node cloud/serve.js",
+    "web": "node web/serve.js",
     "release": "node scripts/release.js"
   },
   "eclipse": {
@@ -55,8 +58,11 @@
     "publish": null
   },
   "devDependencies": {
+    "buffer": "^6.0.3",
     "electron": "^45.5.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.173.1"
   },
   "dependencies": {
     "win-media-control-enhanced": "^0.1.1"
