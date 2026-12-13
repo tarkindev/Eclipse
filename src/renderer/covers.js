@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, h, cover, toast */
+/* global eclipse, App, h, cover, toast, HERE, TOUCH */
 /* exported Covers */
 
 // The cover picker: choose an album's cover from the Cover Art Archive's
@@ -201,14 +201,15 @@ const Covers = (() => {
       h('div', { class: 'cover-drop' },
         h('svg', { viewBox: '0 0 24 24', width: '28', height: '28', 'aria-hidden': 'true' },
           h('path', { fill: 'currentColor', d: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 2v9.6l3.3-3.3a1 1 0 0 1 1.4 0l3.3 3.3 2.3-2.3a1 1 0 0 1 1.4 0L19 15.6V6H5Zm10 1.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z' })),
-        h('p', { class: 'cover-drop-title', text: 'Drop an image here' }),
-        h('p', { class: 'muted', text: 'or paste one with Ctrl+V. JPEG, PNG and WebP work.' }),
+        h('p', { class: 'cover-drop-title', text: TOUCH.matches ? 'Choose an image' : 'Drop an image here' }),
+        h('p', { class: 'muted', text: TOUCH.matches ? 'JPEG, PNG and WebP work.' : 'or paste one with Ctrl+V. JPEG, PNG and WebP work.' }),
         h('button', { class: 'button button-primary', onclick: () => fileInput.click() }, 'Choose image…'),
         fileInput),
       h('label', { class: 'share-field' },
         h('span', { class: 'label', text: 'Or use an image link' }),
         h('div', { class: 'inline-form' }, urlInput, h('button', { class: 'button', onclick: useLink }, 'Use link'))),
-      h('p', { class: 'share-hint', text: 'Images you choose are saved on this computer. They show in Eclipse, on share cards and, once uploaded to catbox.moe, in your Discord status. Exported profiles can’t use them.' }),
+      h('p', { class: 'share-hint', text: WEB ? 'Images you choose are saved on this device. They show in Eclipse and on share cards. Exported profiles can’t use them.'
+        : 'Images you choose are saved on this computer. They show in Eclipse, on share cards and, once uploaded to catbox.moe, in your Discord status. Exported profiles can’t use them.' }),
     ];
   }
 

@@ -8,8 +8,7 @@
 // files name it, with them as its track list. Only names and the cover are
 // taken: the files stay where they are and Eclipse keeps no link to them.
 
-const fsp = require('node:fs/promises');
-const path = require('node:path');
+const host = require('./host');
 const { readTags, EXTENSIONS } = require('./tags');
 const { normalize, stripKind } = require('./musicbrainz');
 const { nameKey } = require('./listening');
@@ -34,27 +33,26 @@ async function collect(paths) {
   let other = 0;
   const visit = async (p, depth) => {
     if (files.length >= MAX_FILES) { capped = true; return; }
-    let st;
-    try { st = await fsp.stat(p); } catch { return; }
-    if (st.isDirectory()) {
+    const kind = await host.files.kind(p);
+    if (kind === 'folder') {
       if (depth >= MAX_DEPTH) return;
       let names = [];
-      try { names = await fsp.readdir(p); } catch { return; }
+      try { names = await host.files.list(p); } catch { return; }
       names.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      for (const n of names) await visit(path.join(p, n), depth + 1);
-    } else if (st.isFile()) {
+      for (const n of names) await visit(host.files.join(p, n), depth + 1);
+    } else if (kind === 'file') {
       if (!AUDIO.test(p)) { if (depth === 0) other++; return; }
       const key = p.toLowerCase();
       if (!seen.has(key)) { seen.add(key); files.push(p); }
     }
   };
-  for (const p of paths) await visit(path.resolve(String(p)), 0);
+  for (const p of paths) await visit(host.files.resolve(String(p)), 0);
   return { files, capped, other };
 }
 
 /** What a file's name says: "03 - Artist - Song.mp3" gives a track number, an artist and a song. */
 function fromName(file) {
-  let base = path.basename(file).replace(/\.[^.]+$/, '');
+  let base = host.files.name(file).replace(/\.[^.]+$/, '');
   if (!/\s/.test(base)) base = base.replace(/_+/g, ' ');
   // A leading track number: "03 Song", "3. Song", "1-03 Song". Not "21 Questions".
   const m = /^\s*(?:\d[-.])?(0\d|\d{1,2}(?=\s*[-._)]))\s*[-._)]*\s*(?=\S)/.exec(base);
@@ -106,7 +104,7 @@ const typeFor = (n) => (n <= 3 ? 'Single' : n <= 6 ? 'EP' : 'Album');
 function group(tracks) {
   const groups = new Map();
   for (const t of tracks) {
-    const who = t.albumArtist ? `a:${nameKey(t.albumArtist)}` : `d:${path.dirname(t.file).toLowerCase()}`;
+    const who = t.albumArtist ? `a:${nameKey(t.albumArtist)}` : `d:${host.files.folder(t.file).toLowerCase()}`;
     const key = t.album ? `${nameKey(t.album)}|${who}` : `f:${t.file}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(t);

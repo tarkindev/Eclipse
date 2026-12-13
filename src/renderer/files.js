@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, h, cover, toast */
+/* global eclipse, App, Drawer, h, cover, toast, TOUCH */
 /* exported MusicFiles */
 
 // Music files from your computer: choose them (or a folder), or drop them
@@ -65,11 +65,11 @@ const MusicFiles = (() => {
       h('div', { class: 'cover-drop' },
         h('svg', { viewBox: '0 0 24 24', width: '28', height: '28', 'aria-hidden': 'true' },
           h('path', { fill: 'currentColor', d: 'M19 3a1 1 0 0 1 1 1v11.5a3.5 3.5 0 1 1-2-3.16V7.3l-8 1.72v8.48a3.5 3.5 0 1 1-2-3.16V6.5a1 1 0 0 1 .79-.98l10-2.15A1 1 0 0 1 19 3Z' })),
-        h('p', { class: 'cover-drop-title', text: 'Drop music files or a folder here' }),
+        h('p', { class: 'cover-drop-title', text: TOUCH.matches ? 'Choose music files' : 'Drop music files or a folder here' }),
         h('p', { class: 'muted', text: 'MP3, FLAC, M4A, Ogg, Opus, WAV, AIFF and WMA work.' }),
         h('div', { class: 'files-choose' },
           h('button', { class: 'button button-primary', onclick: () => load(() => eclipse.files.choose('files')) }, 'Choose files…'),
-          h('button', { class: 'button', onclick: () => load(() => eclipse.files.choose('folder')) }, 'Choose a folder…'))),
+          !TOUCH.matches && h('button', { class: 'button', onclick: () => load(() => eclipse.files.choose('folder')) }, 'Choose a folder…'))),
       h('p', { class: 'cover-status', role: 'status', 'aria-live': 'polite', text: state.error || '' }),
       h('p', { class: 'share-hint', text: 'Eclipse reads the song, artist, album and cover from each file and looks it up. Music that’s out is added as its real release; a song that isn’t becomes an unreleased single. The files stay where they are.' }));
   }

@@ -1,0 +1,16 @@
+// Eclipse's site on Cloudflare: the web app's files (out/web), and one Worker
+// (cloud/worker.mjs) for accounts, sync and the proxy. Only /api and /proxy
+// run the Worker; everything else is a file.
+{
+  "name": "eclipse",
+  "main": "cloud/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "out/web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/proxy"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "eclipse", "migrations_dir": "cloud/migrations" }
+  ]
+}

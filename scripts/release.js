@@ -5,7 +5,10 @@
 //   npm run release -- --bump patch          bump the version, then publish
 //   npm run release                          publish the version in package.json
 //   npm run release -- --installer           also build a new installer even if not needed
+//   npm run release -- --fresh-installer     also build an installer for new downloads only;
+//                                            installed copies keep their exe and take the code update
 //   npm run release -- --notes "What's new"  release notes on GitHub
+//   npm run release -- --notes-file <file>   the same, from a text file (Markdown)
 //   npm run release -- --local <dir> --base-url <url>
 //                                            write the release to a folder instead of GitHub (for testing)
 //   npm run build:win                        only build the installer (dist/Eclipse-Setup-<version>.exe)
@@ -31,15 +34,17 @@ const DIST = path.join(ROOT, 'dist');
 const PUBLIC_KEY = path.join(ROOT, 'shell', 'update-public-key.pem');
 
 function parseArgs(argv) {
-  const args = { bump: '', installer: false, local: '', baseUrl: '', buildOnly: false, notes: '' };
+  const args = { bump: '', installer: false, fresh: false, local: '', baseUrl: '', buildOnly: false, notes: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--bump') args.bump = argv[++i];
     else if (a === '--installer') args.installer = true;
+    else if (a === '--fresh-installer') args.fresh = true;
     else if (a === '--local') args.local = path.resolve(argv[++i]);
     else if (a === '--base-url') args.baseUrl = String(argv[++i] || '').replace(/\/+$/, '');
     else if (a === '--build-only') args.buildOnly = true;
     else if (a === '--notes') args.notes = argv[++i] || '';
+    else if (a === '--notes-file') args.notes = fs.readFileSync(path.resolve(argv[++i] || ''), 'utf8').trim();
     else throw new Error(`Unknown option ${a}`);
   }
   if (args.bump && !['patch', 'minor', 'major'].includes(args.bump)) throw new Error('--bump takes patch, minor or major');
@@ -198,6 +203,19 @@ async function main() {
     console.log(`Code-only update: installed copies keep their exe (installer ${installer.version}).`);
   }
 
+  // What someone new downloads. Usually the installer above; with --fresh-installer a newer one
+  // with this version's code built in, which installed copies are never sent.
+  let download = !needInstaller && live && live.download ? live.download : null;
+  if (!needInstaller && args.fresh) {
+    console.log('Building an installer for new downloads.');
+    const built = await buildInstaller(version);
+    const name = path.basename(built);
+    const dest = path.join(outDir, name);
+    fs.copyFileSync(built, dest);
+    assets.push(dest);
+    download = { version, url: fileUrl(version, name) };
+  }
+
   const minShell = installer.version;
   const packName = `eclipse-code-${version}.ecpack`;
   const pack = createPack(SRC, { version, minShell });
@@ -209,6 +227,7 @@ async function main() {
     released: new Date().toISOString(),
     code: { version, minShell, url: fileUrl(version, packName), sha256: sha256(pack), size: pack.length },
     installer,
+    ...(download ? { download } : {}),
   }, privateKey);
   const manifestFile = path.join(outDir, 'update.json');
   fs.writeFileSync(manifestFile, manifest);
@@ -227,7 +246,9 @@ async function main() {
     args.notes,
     needInstaller
       ? `New installer: **Eclipse-Setup-${version}.exe**.`
-      : `Code update for installer ${installer.version}. New here? Download [Eclipse-Setup-${installer.version}.exe](${installer.url}); it updates itself on first launch.`,
+      : download && download.version === version
+        ? `New here? Download **Eclipse-Setup-${version}.exe** below. Installed copies update themselves; they don't need it.`
+        : `Code update: installed copies update themselves. New here? Download [Eclipse-Setup-${(download || installer).version}.exe](${(download || installer).url}); it updates itself on first launch.`,
   ].filter(Boolean).join('\n\n');
   const url = await publishGithub(repo, version, assets, notes);
   console.log(`\nPublished Eclipse ${version}: ${url}`);

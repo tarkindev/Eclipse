@@ -11,8 +11,7 @@
 //   - Apple Music Play Activity (.csv)   play counts per album
 // Last.fm top albums are fetched from the API instead (see lastfm.js).
 
-const fs = require('node:fs');
-const path = require('node:path');
+const host = require('./host');
 const apple = require('./applemusic');
 
 const MAX_BYTES = 80 * 1024 * 1024;
@@ -221,13 +220,12 @@ function fromStreamingHistory(list) {
 
 /**
  * Parse a file the user picked. `hint` names the source the user chose ('aoty'), when it matters.
- * @returns {{ format: string, name: string, albums: object[] }}
+ * @returns {Promise<{ format: string, name: string, albums: object[] }>}
  */
-function parseFile(filePath, hint = '') {
-  const stat = fs.statSync(filePath);
-  if (stat.size > MAX_BYTES) throw new Error('That file is too large to import (over 80 MB).');
-  const text = fs.readFileSync(filePath, 'utf8').replace(/^﻿/, '');
-  const base = path.basename(filePath).replace(/\.[^.]+$/, '');
+async function parseFile(filePath, hint = '') {
+  if (await host.files.size(filePath) > MAX_BYTES) throw new Error('That file is too large to import (over 80 MB).');
+  const text = (await host.files.text(filePath)).replace(/^﻿/, '');
+  const base = host.files.name(filePath).replace(/\.[^.]+$/, '');
   let format; let name = base; let albums;
 
   if (/^\s*[[{]/.test(text)) {

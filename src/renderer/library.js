@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Wrapped, Unreleased, Created, MusicFiles, h, $, toast, starRow, cover, sleeve, debounce, formatRating */
+/* global eclipse, App, Drawer, Wrapped, Unreleased, Created, MusicFiles, h, $, toast, starRow, cover, sleeve, debounce, formatRating, PHONE */
 
 // Library: your albums, plus search (MusicBrainz) to add albums, EPs and
 // singles. The search box is the one in the title bar: typing in it from any
@@ -49,6 +49,7 @@
   input.addEventListener('input', () => {
     query = input.value.trim();
     shown = PAGE;
+    if (query && PHONE.matches) view.scrollTop = 0; // the results are at the top; on a phone that's all there's room for
     if (query && App.active !== 'library') App.show('library');
     if (isLink(query)) {
       remoteSearch.cancel(); searchSeq++;
@@ -103,7 +104,7 @@
     const openHistory = () => App.views.import.showListening();
     reminderSlot.replaceChildren(h('section', { class: 'card listening-reminder', 'aria-label': 'Wrapped reminder' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Get your phone’s listening into Wrapped' })),
-      h('p', { class: 'muted', text: `Your ${r.year} Wrapped comes out on December 1. To count what you played away from this computer, request ${what.join(' and ')} now. ${r.services.length > 1 ? 'They take' : 'It takes'} a few days to arrive (Apple’s up to a week). ${r.services.length > 1 ? 'Import them when they come: Wrapped picks them up' : 'Import it when it comes: Wrapped picks it up'} through January.` }),
+      h('p', { class: 'muted', text: `Your ${r.year} Wrapped comes out on December 1. To count what you played away from ${HERE}, request ${what.join(' and ')} now. ${r.services.length > 1 ? 'They take' : 'It takes'} a few days to arrive (Apple’s up to a week). ${r.services.length > 1 ? 'Import them when they come: Wrapped picks them up' : 'Import it when it comes: Wrapped picks it up'} through January.` }),
       h('div', { class: 'history-row' },
         h('button', { class: 'button', onclick: openHistory }, 'How to request it'),
         h('button', { class: 'button button-quiet', onclick: async () => renderReminder(await eclipse.listening.hideReminder()) }, 'Not this year'))));
@@ -117,7 +118,7 @@
       segmented([['all', 'All'], ['rated', 'Rated'], ['unrated', 'Unrated'], ...(filter === 'created' || App.albums.some(Created.is) ? [['created', 'Created']] : [])],
         filter, (k) => { filter = k; shown = PAGE; renderToolbar(); renderBody(); }, 'Filter'),
       sortSelect,
-      h('button', { class: 'button', title: 'Add music files from this computer', onclick: () => MusicFiles.open() }, 'Add files'),
+      h('button', { class: 'button', title: `Add music files from ${HERE}`, onclick: () => MusicFiles.open() }, 'Add files'),
       h('button', { class: 'button', title: 'Make an album of your own: an unreleased album, a deluxe, a compilation', onclick: () => Created.open() }, 'Create album'));
   }
 
@@ -193,7 +194,7 @@
     return h('div', { class: 'empty-state' },
       h('div', { class: 'empty-orbit', 'aria-hidden': 'true' }),
       h('h2', { text: 'Start your collection' }),
-      h('p', { text: 'Search for any album or single in the bar at the top, or paste a link to one, and give it a rating. Or add music files from this computer, or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.' }),
+      h('p', { text: `Search for any album or single in the bar at the top, or paste a link to one, and give it a rating. Or add music files from ${HERE}, or bring in what you’ve already rated elsewhere. Every rating adds a star to your taste map.` }),
       h('div', { class: 'empty-actions' },
         h('button', { class: 'button button-primary', onclick: () => input.focus() }, 'Search albums'),
         h('button', { class: 'button', onclick: () => MusicFiles.open() }, 'Add files'),
@@ -208,6 +209,7 @@
     subtitle.textContent = !n ? '' : rated === n ? 'All of them rated' : `${rated.toLocaleString()} rated, ${(n - rated).toLocaleString()} still to rate`;
     toolbar.hidden = !App.albums.length;
 
+    view.toggleAttribute('data-searching', Boolean(query)); // a phone clears the banner away for the results
     if (!App.albums.length && !query) { body.replaceChildren(emptyState()); return; }
     if (isLink(query)) { body.replaceChildren(...linkParts()); return; }
 

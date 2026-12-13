@@ -76,7 +76,7 @@ const Playback = (() => {
     const a = cur ? App.byId.get(cur.id) : null;
     try {
       navigator.mediaSession.metadata = t && a
-        ? new MediaMetadata({ title: t.title, artist: t.artist, album: a.title, artwork: /^https:/.test(a.image || '') ? [{ src: a.image }] : [] })
+        ? new MediaMetadata({ title: t.title, artist: t.artist, album: a.title, artwork: (WEB ? /^(https|blob):/ : /^https:/).test(a.image || '') ? [{ src: a.image }] : [] })
         : null;
     } catch { /* a cover Windows can't use: it goes without */ }
   }
@@ -101,13 +101,14 @@ const Playback = (() => {
     emb = null;
     if (t.kind === 'file') {
       unloadFrame();
-      audio.src = `${t.url}?turn=${cur.turn}`;
+      // In a browser the file is a blob: address, which stops working with anything after it but a #.
+      audio.src = `${t.url}${t.url.startsWith('blob:') ? '#' : '?'}turn=${cur.turn}`;
       audio.volume = volume;
       audio.play().catch(() => {}); // a file that can't be played says so through the element's error event
     } else {
       unloadAudio();
       if (frame) frame.remove();
-      frame = h('iframe', { class: 'embed-frame', title: `${t.title}, playing from ${t.kind === 'youtube' ? 'YouTube' : 'SoundCloud'}`, allow: 'autoplay; encrypted-media', src: t.src });
+      frame = h('iframe', { class: 'embed-frame', title: `${t.title}, playing from ${t.kind === 'youtube' ? 'YouTube' : 'SoundCloud'}`, allow: 'autoplay; encrypted-media', referrerpolicy: 'strict-origin-when-cross-origin', src: t.src });
       embedEl.prepend(frame);
       embedEl.dataset.service = t.kind;
       embedEl.hidden = false;
@@ -294,6 +295,8 @@ const Playback = (() => {
     if (mine !== seq) return true;
     if (!out || !out.ok) { handoff = null; changed(); toast((out && out.error) || `Couldn’t open ${res.provider}`); return false; }
     toast(out.exact ? `Opening ${title} in ${out.provider}` : `Looking for ${title} in ${out.provider}`);
+    // A page can't see what another app is playing, so there is nothing to wait for.
+    if (WEB) { handoff = null; changed(); }
     return true;
   }
 
@@ -422,7 +425,7 @@ const Playback = (() => {
     const sources = a.sources || [];
     const here = sources.filter(Boolean).length;
     const unreleased = /\bunreleased\b/i.test(a.type || '');
-    const word = { file: 'a file on this computer', youtube: 'YouTube, inside Eclipse', soundcloud: 'SoundCloud, inside Eclipse' };
+    const word = { file: `a file on ${HERE}`, youtube: 'YouTube, inside Eclipse', soundcloud: 'SoundCloud, inside Eclipse' };
     if (a.tracks.length === 1 && here) return `Plays from ${word[sources[0]]}`;
     if (here && here === a.tracks.length) return 'Plays from your files';
     if (here && (unreleased || here * 2 >= a.tracks.length)) return `${here} of ${a.tracks.length} songs play from your files`;
@@ -435,6 +438,17 @@ const Playback = (() => {
     volume = p.volume;
     provider = p.providers[p.provider] || provider;
   });
+
+  // In a browser, the lock screen, a headset's buttons and the keyboard's media keys reach the page itself.
+  // (In the Windows app they come through the main process, above.)
+  if (WEB && 'mediaSession' in navigator) {
+    const on = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not one this browser knows */ } };
+    on('play', () => setPlaying(true));
+    on('pause', () => setPlaying(false));
+    on('previoustrack', () => previous());
+    on('nexttrack', () => advance(false));
+    on('seekto', (e) => { if (Number.isFinite(e.seekTime)) seek(e.seekTime * 1000); });
+  }
 
   return {
     play, enqueue, remove, clear, jump, move, stop, seek, toggle, setVolume, sourceNote, nameOf, embedEl,

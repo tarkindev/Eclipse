@@ -10,8 +10,7 @@
 // Windows, clipboard.write() from this process resolves without storing
 // image/png, so a main-process copy would silently do nothing.
 
-const fs = require('node:fs');
-const { dialog } = require('electron');
+const host = require('./host');
 const { largerVersions } = require('./covers');
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -83,16 +82,9 @@ function safeFileName(name) {
   return `${base || 'eclipse-card'}.png`;
 }
 
-async function savePng(win, dataUrl, name) {
+function savePng(dataUrl, name) {
   const buf = pngFrom(dataUrl);
-  const res = await dialog.showSaveDialog(win, {
-    title: 'Save share card',
-    defaultPath: safeFileName(name),
-    filters: [{ name: 'PNG image', extensions: ['png'] }],
-  });
-  if (res.canceled || !res.filePath) return { ok: false, canceled: true };
-  fs.writeFileSync(res.filePath, buf);
-  return { ok: true, path: res.filePath };
+  return host.save({ title: 'Save share card', name: safeFileName(name), filters: [{ name: 'PNG image', extensions: ['png'] }], data: buf });
 }
 
 module.exports = { fetchImage, savePng, safeFileName, pngFrom };

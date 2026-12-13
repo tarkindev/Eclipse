@@ -3,3 +3,5 @@ config.local.json
 out/
 dist/
 *.log
+.dev.vars
+.wrangler/

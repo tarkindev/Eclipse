@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Taste, h, cover, toast, formatRating, RATING_WORDS, STAR_PATH */
+/* global eclipse, App, Taste, h, cover, toast, formatRating, RATING_WORDS, STAR_PATH, WEB, TOUCH */
 /* exported Share */
 
 // Share cards: Spotify-style image cards for an album rating, your taste
@@ -823,6 +823,12 @@ const Share = (() => {
         h('span', { class: 'result-sub', text: info.sub })));
   }
 
+  /** Whether this device hands pictures to its own share sheet (the web app on a phone or tablet). */
+  function canSend() {
+    if (!WEB || !TOUCH.matches || typeof navigator.canShare !== 'function') return false;
+    try { return navigator.canShare({ files: [new File([''], 'card.png', { type: 'image/png' })] }); } catch { return false; }
+  }
+
   function flash(button, label) {
     const original = button.dataset.label;
     button.textContent = label;
@@ -862,10 +868,28 @@ const Share = (() => {
       if (res && res.ok) { flash(saveBtn, 'Saved'); setStatus(`Saved ${res.path.split(/[\\/]/).pop()}`); } else if (res && !res.canceled) setStatus(res.error || 'Couldn’t save the card.');
     });
 
+    // On a phone or a tablet, the system's own share sheet sends the card anywhere: a chat, a story, the photo library.
+    const sendBtn = canSend() && h('button', { class: 'button button-primary share-action', 'data-label': 'Share…' }, 'Share…');
+    if (sendBtn) {
+      copyBtn.classList.remove('button-primary');
+      sendBtn.addEventListener('click', async () => {
+        if (!state || !state.card) return;
+        const { canvas, fileName } = state.card;
+        try {
+          const blob = await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('empty image'))), 'image/png'));
+          await navigator.share({ files: [new File([blob], `${fileName}.png`, { type: 'image/png' })] });
+        } catch (err) {
+          if (err && err.name === 'AbortError') return; // closed without sending
+          console.error('[share] sending failed', err);
+          setStatus('Couldn’t open sharing. Try Save PNG… instead.');
+        }
+      });
+    }
+
     const stage = h('div', { class: 'share-stage' }, h('div', { class: 'share-busy', 'aria-hidden': 'true', text: 'Preparing card…' }));
     const head = h('div', { class: 'share-head' });
     const status = h('p', { class: 'share-status', role: 'status', 'aria-live': 'polite' });
-    els = { stage, head, status, actions: [copyBtn, saveBtn] };
+    els = { stage, head, status, actions: [sendBtn, copyBtn, saveBtn].filter(Boolean) };
 
     const formats = choiceGroup('Format', Object.entries(FORMATS).map(([key, f]) => [key, [
       h('span', { class: 'share-glyph', style: { aspectRatio: f.glyph }, 'aria-hidden': 'true' }),
@@ -890,12 +914,12 @@ const Share = (() => {
         !subject.fixed && themes,
         subject.fixed && h('p', { class: 'share-hint', text: 'A 9:16 story image of this slide, as it looks in your Wrapped.' }),
         subjectOptions(kind),
-        h('div', { class: 'share-actions' }, copyBtn, saveBtn, status)));
+        h('div', { class: 'share-actions' }, sendBtn, copyBtn, saveBtn, status)));
     renderHead();
     if (!sheet.open) sheet.showModal();
     stageObserver.disconnect();
     stageObserver.observe(stage);
-    copyBtn.focus();
+    (sendBtn || copyBtn).focus();
     redraw();
     return true;
   }

@@ -10,9 +10,7 @@
 // content hash, so two albums may share one file and an unused file is swept
 // away rather than deleted when a cover changes.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
+const host = require('./host');
 const mb = require('./musicbrainz');
 
 const USER_AGENT = 'Eclipse/0.2.0 (desktop music rating app)';
@@ -22,6 +20,7 @@ const PROVIDER_IDS = Object.keys(PROVIDERS);
 
 const LOCAL_SCHEME = 'eclipse-cover';
 const LOCAL_PREFIX = `${LOCAL_SCHEME}://local/`;
+const LOCAL_DIR = 'covers'; // where they're kept in Eclipse's data
 const LOCAL_NAME = /^[0-9a-f]{24}\.(jpg|png|webp)$/;
 const LOCAL_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const MAX_LOCAL_BYTES = 12 * 1024 * 1024;
@@ -220,13 +219,13 @@ function largerVersions(url) {
 // ---------------------------------------------------------------------------
 const isLocal = (url) => String(url || '').startsWith(LOCAL_PREFIX);
 
-/** The file behind an eclipse-cover: link, or null when it isn't one of ours. */
-function localPath(dir, url) {
+/** The saved file behind an eclipse-cover: link (its name in Eclipse's data), or null when it isn't one of ours. */
+function localName(url) {
   let u;
   try { u = new URL(String(url || '')); } catch { return null; }
   if (u.protocol !== `${LOCAL_SCHEME}:` || u.hostname !== 'local') return null;
   const name = decodeURIComponent(u.pathname.replace(/^\//, ''));
-  return LOCAL_NAME.test(name) ? path.join(dir, name) : null;
+  return LOCAL_NAME.test(name) ? `${LOCAL_DIR}/${name}` : null;
 }
 
 function sniff(buf) {
@@ -236,8 +235,8 @@ function sniff(buf) {
   return '';
 }
 
-/** Save an image (a data: URL from the window) into the covers folder. Returns its eclipse-cover: link. */
-function saveLocal(dir, dataUrl) {
+/** Save an image (a data: URL from the window) with the covers. Returns its eclipse-cover: link. */
+function saveLocal(dataUrl) {
   const m = /^data:image\/(?:jpeg|png|webp);base64,/.exec(String(dataUrl || ''));
   if (!m) throw new Error('Expected a JPEG, PNG or WebP image');
   const buf = Buffer.from(dataUrl.slice(m[0].length), 'base64');
@@ -245,40 +244,34 @@ function saveLocal(dir, dataUrl) {
   if (buf.length > MAX_LOCAL_BYTES) throw new Error('The image is too large');
   const ext = sniff(buf);
   if (!ext) throw new Error('Expected a JPEG, PNG or WebP image');
-  const name = `${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24)}.${ext}`;
-  const file = path.join(dir, name);
-  if (!fs.existsSync(file)) {
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, buf);
-    fs.renameSync(tmp, file);
-  }
+  const name = `${host.sha256(buf).toString('hex').slice(0, 24)}.${ext}`;
+  const file = `${LOCAL_DIR}/${name}`;
+  if (!host.data.has(file)) host.data.writeBytes(file, buf);
   return `${LOCAL_PREFIX}${name}`;
 }
 
 /** A saved cover as { type, data }, or null. */
-function readLocal(dir, url) {
-  const file = localPath(dir, url);
+function readLocal(url) {
+  const file = localName(url);
   if (!file) return null;
   try {
-    return { type: LOCAL_TYPES[path.extname(file).slice(1)], data: fs.readFileSync(file) };
+    const data = host.data.readBytes(file);
+    return data ? { type: LOCAL_TYPES[file.slice(file.lastIndexOf('.') + 1)], data } : null;
   } catch {
     return null;
   }
 }
 
 /** Delete saved covers no album uses any more. */
-function sweep(dir, inUse) {
-  let names;
-  try { names = fs.readdirSync(dir); } catch { return; }
-  for (const name of names) {
+function sweep(inUse) {
+  for (const name of host.data.list(LOCAL_DIR)) {
     if (!LOCAL_NAME.test(name) || inUse.has(`${LOCAL_PREFIX}${name}`)) continue;
-    try { fs.unlinkSync(path.join(dir, name)); } catch { /* in use or gone */ }
+    try { host.data.remove(`${LOCAL_DIR}/${name}`); } catch { /* in use or gone */ }
   }
 }
 
 module.exports = {
   PROVIDERS, PROVIDER_IDS, LOCAL_SCHEME, LOCAL_TYPES,
   providerOf, search, autoCover, largerVersions, getJSON,
-  isLocal, localPath, saveLocal, readLocal, sweep,
+  isLocal, localName, saveLocal, readLocal, sweep,
 };

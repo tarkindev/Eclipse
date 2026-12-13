@@ -7,17 +7,15 @@
 // tags can't be read (or a kind without any here, like WMA) gives empty
 // fields, and its name is used instead.
 
-const fsp = require('node:fs/promises');
+const host = require('./host');
 
 const EXTENSIONS = ['mp3', 'flac', 'm4a', 'm4b', 'mp4', 'aac', 'ogg', 'oga', 'opus', 'wav', 'aif', 'aiff', 'wma'];
 const MAX_TAG_BYTES = 24 * 1024 * 1024; // a tag block with a large embedded cover
 const MAX_ART_BYTES = 16 * 1024 * 1024;
 
+/** Up to `len` bytes of an open file from `pos` (fewer at its end). */
 async function readAt(fh, pos, len) {
-  const buf = Buffer.alloc(Math.max(0, len));
-  if (!buf.length) return buf;
-  const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
-  return bytesRead < buf.length ? buf.subarray(0, bytesRead) : buf;
+  return len > 0 ? fh.read(pos, len) : Buffer.alloc(0);
 }
 
 const ascii = (buf, from, to) => buf.toString('latin1', from, to);
@@ -409,8 +407,8 @@ async function readTags(file) {
   const out = {};
   let fh;
   try {
-    fh = await fsp.open(file, 'r');
-    const { size } = await fh.stat();
+    fh = await host.files.open(file);
+    const { size } = fh;
     let head = await readAt(fh, 0, 12);
     let start = 0;
     const tagLen = id3Length(head);

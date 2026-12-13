@@ -1,6 +1,6 @@
 'use strict';
 
-/* global App, Drawer, Taste, Share, h, $, starRow, cover, formatRating */
+/* global App, Drawer, Taste, Share, h, $, starRow, cover, formatRating, PHONE */
 
 // Taste map: every album is a star. Genres pull albums toward them, genre
 // families sit around the rim in musically sensible order, and crossover
@@ -23,7 +23,10 @@
   let dirty = false;
   // Room kept clear for the controls along the top and the legend along the bottom.
   // `bg` is painted behind a snapshot; on screen the canvas is clear and the page shows through.
-  let frame = { padX: 120, padY: 170, offY: 18, star: 1, text: 1, bg: '' };
+  // Room left around the map for what sits over it. On a phone that's above and below, not beside.
+  const framing = () => (PHONE.matches ? { padX: 36, padY: 250, offY: -24, star: 1, text: 1, bg: '' } : { padX: 120, padY: 170, offY: 18, star: 1, text: 1, bg: '' });
+  let frame = framing();
+  let touching = false; // the last press on the map was a finger
   const TEXT_FONT = '"Jost", "Segoe UI Variable Text", "Segoe UI", sans-serif';
   const NAME_FONT = '"Eclipse Display", ' + TEXT_FONT;
 
@@ -439,7 +442,7 @@
       if (p.owner === 'me' && !visible(p)) continue;
       const [x, y] = toScreen(p.x, p.y);
       const d = Math.hypot(x - sx, y - sy);
-      const reach = Math.max(9, radiusPx(p) * ss + 4);
+      const reach = Math.max(touching ? 18 : 9, radiusPx(p) * ss + 4); // a fingertip is less exact than a pointer
       // Prefer your own star when it sits inside a shared ring.
       const score = d - (p.owner === 'me' ? 0.5 : 0);
       if (d <= reach && score < bestD) { best = p; bestD = score; }
@@ -473,16 +476,47 @@
   }
 
   let drag = null;
+  // Fingers on the map: one moves it, two pinch it bigger or smaller.
+  const fingers = new Map();
+  let pinch = null; // the two fingers as of the last move: { d, mx, my }
+  const spread = () => {
+    const [a, b] = [...fingers.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+  /** A finger left the map. True when that was part of a pinch, which never opens a star. */
+  const lift = (e) => {
+    fingers.delete(e.pointerId);
+    if (!pinch) return false;
+    if (fingers.size >= 2) { pinch = spread(); return true; }
+    pinch = null;
+    const [f] = fingers.values();
+    drag = f ? { x: f.x, y: f.y, cx: cam.x, cy: cam.y, moved: true } : null;
+    return true;
+  };
   canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
+    touching = e.pointerType === 'touch';
+    if (e.isPrimary) { fingers.clear(); pinch = null; } // the first finger down: any other still counted was lost track of
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     canvas.setPointerCapture(e.pointerId);
+    if (fingers.size === 2) { pinch = spread(); hover = null; tooltip.hidden = true; requestDraw(); }
+    if (fingers.size > 1) return;
+    drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
   });
   canvas.addEventListener('pointermove', (e) => {
     const r = canvas.getBoundingClientRect();
     const sx = e.clientX - r.left; const sy = e.clientY - r.top;
+    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) {
+      if (fingers.size < 2) return;
+      const now = spread();
+      cam.x += now.mx - pinch.mx; cam.y += now.my - pinch.my;
+      zoomAt(now.mx - r.left, now.my - r.top, now.d / pinch.d);
+      pinch = now;
+      return;
+    }
     if (drag) {
       const dx = e.clientX - drag.x; const dy = e.clientY - drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > (touching ? 8 : 3)) drag.moved = true;
       if (drag.moved) {
         cam.x = drag.cx + dx; cam.y = drag.cy + dy;
         tooltip.hidden = true; hover = null;
@@ -496,7 +530,10 @@
     canvas.style.cursor = p ? 'pointer' : 'grab';
     if (p) showTooltip(p, sx, sy); else tooltip.hidden = true;
   });
+  canvas.addEventListener('pointercancel', (e) => { if (!lift(e)) drag = null; });
+  canvas.addEventListener('lostpointercapture', (e) => { if (fingers.has(e.pointerId) && !lift(e)) drag = null; });
   canvas.addEventListener('pointerup', (e) => {
+    if (lift(e)) return;
     const wasDrag = drag && drag.moved;
     drag = null;
     canvas.style.cursor = hover ? 'pointer' : 'grab';
@@ -524,6 +561,7 @@
     const r = wrap.getBoundingClientRect();
     if (!r.width || !r.height) return;
     size = { w: r.width, h: r.height, dpr: window.devicePixelRatio || 1 };
+    frame = framing();
     canvas.width = Math.round(r.width * size.dpr);
     canvas.height = Math.round(r.height * size.dpr);
     draw();
@@ -591,7 +629,7 @@
           h('circle', { cx: '10', cy: '10', r: '5.5', fill: 'none', stroke: 'rgba(255,255,255,.6)', 'stroke-width': '1.25' })),
         `${profileName()}’s albums. A ringed star is one you both have`));
     }
-    items.push(h('div', { class: 'legend-row legend-hint', text: 'Scroll to zoom, drag to move, click a star to open it' }));
+    items.push(h('div', { class: 'legend-row legend-hint', text: window.matchMedia('(pointer: coarse)').matches ? 'Pinch to zoom, drag to move, tap a star to open it' : 'Scroll to zoom, drag to move, click a star to open it' }));
     legend.replaceChildren(...items);
   }
 
