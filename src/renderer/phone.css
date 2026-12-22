@@ -204,22 +204,23 @@
 
 @media (max-width: 700px) {
   /* ------------------------------------------------------------------------
-     Taste map: the controls across the top, your center under them, the
-     legend along the bottom
+     Taste map: the controls in two rows across the top, what you're looking at
+     along the bottom beside the zoom buttons
      ------------------------------------------------------------------------ */
-  .map-controls { right: var(--gutter); top: var(--space-2); flex-wrap: wrap; gap: var(--space-2); }
-  .map-controls .seg { flex: 1 1 100%; display: flex; }
-  .map-controls .seg-item { flex: 1 1 0; }
-  .map-controls .select { flex: 1 1 0; min-width: 0; }
-  .map-stats { top: auto; bottom: var(--space-3); left: var(--gutter); right: calc(var(--gutter) + 44px); flex-direction: row; gap: var(--space-5); width: auto; text-align: left; }
-  .map-stat { align-items: flex-start; }
-  .map-stat .label { justify-content: flex-start; }
-  .map-stat strong, .map-stat strong.map-stat-big { font-size: 22px; }
-  /* The legend sits over your center, beside the zoom buttons. How to move the map goes without saying on a phone. */
-  .map-legend { left: var(--gutter); right: calc(var(--gutter) + 52px); bottom: 92px; max-width: none; gap: 4px; font-size: 11px; pointer-events: none; }
-  .map-legend .legend-row { align-items: flex-start; line-height: 1.3; }
-  .map-legend .legend-row svg { width: 16px; height: 16px; }
-  .map-legend .legend-hint { display: none; }
+  .view-map { padding: 0; }
+  .map-controls { top: var(--space-2); flex-wrap: wrap; gap: var(--space-2); }
+  .map-show { order: 1; }
+  .map-controls > .button { order: 2; }
+  .map-controls .map-motion { order: 3; flex: 1 1 0; padding: 0; }
+  .map-word { display: none; }
+  .map-controls .select { order: 4; flex: 1 1 0; }
+  .map-angle { order: 5; margin-left: 0; }
+  .map-caption { right: 72px; bottom: var(--space-4); }
+  .map-caption h2 { font-size: 26px; }
+  .map-caption p { font-size: var(--text-sm); }
+  .map-legend, .map-near { display: none; }
+  .map-zoom { bottom: var(--space-4); }
+  .map-wrap[data-panel] :is(.map-controls, .map-zoom) { right: var(--gutter); }
   .map-zoom .icon-button { width: 36px; height: 36px; }
 }
 

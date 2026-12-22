@@ -211,6 +211,15 @@ const App = {
     const k = `${norm(artist)}|${norm(title)}`;
     return this.albums.find((a) => a.key === k) || null;
   },
+
+  /** The library album a playing song (a media state) is from, if there is one. */
+  albumOf(s) {
+    // Only the main process can tell these: an unreleased single, or a song of an album you created.
+    const claimed = s.singleId || s.albumId;
+    const single = claimed ? this.byId.get(claimed) : null;
+    if (single || !s.album) return single || null;
+    return this.findByKey(s.artist, s.album) || (s.albumArtist ? this.findByKey(s.albumArtist, s.album) : null);
+  },
 };
 
 function renderEnrich({ pending, covers, tracks }) {
@@ -255,6 +264,9 @@ const Drawer = (() => {
   // The link box under "Plays from", while it's open: { id, busy, error }.
   let linking = null;
 
+  /** The taste map looks at whichever album is open here. */
+  const tell = () => document.dispatchEvent(new CustomEvent('eclipse:drawer'));
+
   function close() {
     if (saveReview) saveReview.flush();
     openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null; out = null;
@@ -262,6 +274,7 @@ const Drawer = (() => {
     el.setAttribute('aria-hidden', 'true');
     el.inert = true;
     if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+    tell();
   }
 
   function open(id, { focus = 'rating' } = {}) {
@@ -275,6 +288,7 @@ const Drawer = (() => {
     el.inert = false;
     const target = el.querySelector(focus === 'review' ? '.review' : '.stars-input');
     if (target) target.focus({ preventScroll: focus !== 'review' });
+    tell();
   }
 
   function openExternal(album, profileName) {
@@ -286,6 +300,7 @@ const Drawer = (() => {
     el.classList.add('is-open');
     el.removeAttribute('aria-hidden');
     el.inert = false;
+    tell();
   }
 
   /** The big cover. For your own albums: a Change cover button, and drop an image on it to use it. */
@@ -886,7 +901,7 @@ const Drawer = (() => {
     if (a && el.classList.contains('is-open')) loadListening(a);
   });
 
-  return { open, openExternal, close, refresh, get openId() { return openId; } };
+  return { open, openExternal, close, refresh, get openId() { return openId; }, get isOpen() { return el.classList.contains('is-open'); } };
 })();
 
 // ---------------------------------------------------------------------------

@@ -846,52 +846,44 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
    ========================================================================== */
 .view-map { padding: 0; overflow: hidden; }
 .map-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; }
-.map-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.map-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map-bodies { cursor: grab; touch-action: none; outline: none; }
+.map-bodies:focus-visible { box-shadow: inset 0 0 0 2px var(--color-focus); }
+.map-bodies.is-over { cursor: pointer; }
+.map-bodies.is-moving { cursor: grabbing; }
 .map-controls {
   position: absolute;
   top: var(--space-3);
   left: var(--gutter);
+  right: var(--gutter);
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  pointer-events: none;
 }
-.map-controls .view-title { margin-right: var(--space-2); font-size: var(--text-xl); }
-.map-controls .seg, .map-controls .select, .map-controls .button { background: var(--color-bg); }
-.map-stats {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--gutter);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  width: 210px;
-  text-align: right;
-}
-.map-stat { display: flex; flex-direction: column; gap: 2px; align-items: flex-end; }
-.map-stat .label { justify-content: flex-end; }
-.map-stat strong { font-family: var(--font-display); font-size: var(--text-xl); font-weight: 400; line-height: 1.1; }
-.map-stat strong.map-stat-big { font-size: var(--text-2xl); }
-.map-legend {
-  position: absolute;
-  left: var(--gutter);
-  bottom: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 340px;
-  font-size: var(--text-xs);
-  color: var(--color-text-secondary);
-}
-.legend-row { display: flex; align-items: center; gap: var(--space-2); }
-.legend-row svg { flex: none; }
-.legend-dots { display: inline-flex; align-items: center; flex: none; }
-.legend-dots svg { margin-right: -4px; }
-.legend-dots svg:last-child { margin-right: 0; }
-.legend-hint { color: var(--color-text-tertiary); padding-top: 2px; }
+.map-controls > * { flex: none; pointer-events: auto; background: var(--color-bg); }
+.map-controls .select { min-width: 0; flex: 0 1 auto; }
+.map-controls .map-motion { gap: 0.3em; background: none; }
+.map-angle { margin-left: auto; }
+.map-index { position: absolute; top: 56px; left: var(--gutter); }
+.map-index button { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.map-index button:focus-visible { width: auto; height: auto; clip-path: none; padding: 5px 13px; border-radius: var(--radius-pill); background: var(--color-sheet); font-size: var(--text-sm); }
+.map-caption { position: absolute; left: var(--gutter); bottom: var(--space-5); isolation: isolate; max-width: 540px; pointer-events: none; text-wrap: balance; }
+/* Dust and records drift under the caption; this keeps it readable. */
+.map-caption:not(:empty)::before { content: ""; position: absolute; z-index: -1; inset: -40px -70px -40px -60px; background: radial-gradient(closest-side, rgba(13, 13, 13, 0.92) 35%, rgba(13, 13, 13, 0)); }
+.map-caption h2 { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: 400; line-height: 1.1; overflow-wrap: anywhere; }
+.map-caption p { max-width: 400px; margin-top: var(--space-2); font-size: var(--text-md); color: var(--color-text-secondary); }
+.map-near { margin-top: var(--space-4); font-size: var(--text-sm); color: var(--color-text-secondary); }
+.map-near div { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.map-near button { pointer-events: auto; border-radius: var(--radius-sm); }
+.map-near button:hover { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+.map-legend { position: absolute; right: 84px; bottom: var(--space-5); display: flex; align-items: center; gap: var(--space-4); color: var(--color-text-tertiary); pointer-events: none; }
+.map-legend svg { flex: none; }
+.map-legend p { width: 232px; background: rgba(13, 13, 13, 0.82); box-shadow: 0 0 14px 12px rgba(13, 13, 13, 0.82); font-size: 13px; line-height: 1.35; color: var(--color-text-secondary); }
 .map-zoom {
   position: absolute;
   right: var(--gutter);
-  bottom: var(--space-4);
+  bottom: var(--space-5);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -900,8 +892,12 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
   border: 1px solid var(--color-line);
   background: var(--color-bg);
 }
-.map-zoom .icon-button { width: 30px; height: 30px; }
+.map-zoom .icon-button { width: 30px; height: 30px; color: var(--color-text-secondary); }
+.map-zoom .icon-button:hover { color: var(--color-text); }
 .map-zoom-btn { font-size: var(--text-lg); }
+/* The album panel covers the right side: what sits there moves over. */
+.map-wrap[data-panel] :is(.map-controls, .map-zoom) { right: calc(var(--gutter) + var(--drawer-width)); }
+.map-wrap[data-panel] :is(.map-legend, .map-motion) { display: none; }
 .map-empty {
   position: absolute;
   inset: 0;
@@ -915,13 +911,13 @@ button.result:hover, button.mini-album:hover { background: var(--color-fill); }
   pointer-events: none;
 }
 .map-empty[hidden] { display: none; }
-/* Nothing to read a key for, or to zoom into, while the sky is empty. */
-.view-map:has(.map-empty:not([hidden])) :is(.map-legend, .map-zoom) { display: none; }
+/* Nothing to read a key for, or to zoom into, before anything is in orbit. */
+.map-wrap:has(.map-empty:not([hidden])) :is(.map-legend, .map-zoom, .map-motion, .map-angle, .map-show) { display: none; }
 .map-empty > * { pointer-events: auto; }
 .map-empty h2 { font-family: var(--font-display); font-size: var(--text-xl); font-weight: 400; }
 .map-empty p { max-width: 400px; color: var(--color-text-secondary); line-height: 1.5; }
 
-/* Shared tooltip (map stars, chart bars) */
+/* Shared tooltip (map records, chart bars) */
 .tooltip {
   position: fixed;
   top: 0;
@@ -1886,7 +1882,7 @@ body[data-dragging]:not([data-view="home"]) .dock { opacity: 1; transform: none;
   .tiles-3 .tile:first-child { padding-left: 0; border-left: 0; }
   .tiles-3 .tile:nth-child(n + 3) { border-top: 0; }
   .cards { columns: 1; }
-  .map-stats { width: 180px; }
+  .map-legend { display: none; }
 }
 @media (max-width: 1060px) {
   .bar { gap: 14px; }
