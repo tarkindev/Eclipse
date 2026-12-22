@@ -28,13 +28,13 @@ const Share = (() => {
       label: 'Dark', rgb: '13,13,13', ink: '255,255,255',
       bg: '#0d0d0d', fg: '#f2f2f2', fg2: '#a6a6a6', fg3: '#7d7d7d',
       line: 'rgba(255,255,255,0.14)', track: 'rgba(255,255,255,0.12)', empty: 'rgba(255,255,255,0.2)',
-      shadow: 'rgba(0,0,0,0.6)', veil: [0.5, 0.92], tile: ['#1b1b1b', '#141414'], letter: '#505050', invertMap: false,
+      shadow: 'rgba(0,0,0,0.6)', veil: [0.5, 0.92], tile: ['#1b1b1b', '#141414'], letter: '#505050',
     },
     light: {
       label: 'Light', rgb: '255,255,255', ink: '0,0,0',
       bg: '#ffffff', fg: '#0d0d0d', fg2: '#555555', fg3: '#868686',
       line: 'rgba(0,0,0,0.12)', track: 'rgba(0,0,0,0.08)', empty: 'rgba(0,0,0,0.16)',
-      shadow: 'rgba(0,0,0,0.22)', veil: [0.6, 0.93], tile: ['#e6e6e6', '#f4f4f4'], letter: '#adadad', invertMap: true,
+      shadow: 'rgba(0,0,0,0.22)', veil: [0.6, 0.93], tile: ['#e6e6e6', '#f4f4f4'], letter: '#adadad',
     },
   };
 
@@ -222,7 +222,7 @@ const Share = (() => {
     ctx.fillRect(0, 0, W, H);
   }
 
-  /** The soft corona the map uses behind your taste center. */
+  /** A soft corona behind the artwork. */
   function drawCorona(ctx, cx, cy, r, theme, strength = 0.14) {
     const g = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r);
     g.addColorStop(0, `rgba(${theme.ink},${strength})`);
@@ -424,20 +424,33 @@ const Share = (() => {
     ctx.restore();
   };
 
-  /** Your taste map, rendered fresh; inverted for the light theme. */
-  const mapHero = () => (ctx, x, y, size, theme) => {
-    const snap = App.views.map.snapshot(Math.round(size), { glow: !theme.invertMap });
+  /**
+   * Covers for the map's records, best rated first, as address -> image. There
+   * can be hundreds, so only the first ones are fetched, and the card doesn't
+   * wait long for slow ones: those records show their album's first letter.
+   */
+  let mapWaited = false; // slow covers keep loading behind the first card, so the next ones needn't wait as long
+  async function mapCovers(urls, most = 90) {
+    const ms = mapWaited ? 800 : 5000; mapWaited = true;
+    const got = new Map(); const next = urls.slice(0, most);
+    const lane = async () => { while (next.length) { const url = next.shift(); const img = await loadImage(url); if (img) got.set(url, img); } };
+    await Promise.race([Promise.all(Array.from({ length: 8 }, lane)), new Promise((r) => setTimeout(r, ms))]);
+    return got;
+  }
+
+  /** Your taste map, rendered fresh. It is a night sky on the light card too: its covers would make no sense inverted. */
+  const mapHero = (covers) => (ctx, x, y, size, theme) => {
+    const snap = App.views.map.snapshot(Math.round(size), covers);
     const r = size * 0.035;
     ctx.save();
     ctx.shadowColor = theme.shadow; ctx.shadowBlur = size * 0.1; ctx.shadowOffsetY = size * 0.03;
     ctx.beginPath(); ctx.roundRect(x, y, size, size, r);
-    ctx.fillStyle = theme.invertMap ? '#ffffff' : '#000000';
+    ctx.fillStyle = '#0d0d0d';
     ctx.fill();
     ctx.restore();
     if (snap) {
       ctx.save();
       ctx.beginPath(); ctx.roundRect(x, y, size, size, r); ctx.clip();
-      if (theme.invertMap) ctx.filter = 'invert(1)';
       ctx.drawImage(snap, x, y, size, size);
       ctx.restore();
     }
@@ -614,23 +627,24 @@ const Share = (() => {
       async prepare() {
         const s = App.views.map.summary();
         if (!s.charted) return null;
-        const [first, ...rest] = s.families;
+        const [first, ...rest] = s.top;
+        const covers = await mapCovers(s.covers);
         return {
           fileName: 'My taste map',
           eyebrow: 'My taste map',
           backdrop: null,
-          hero: mapHero(),
+          hero: mapHero(covers),
           heroScale: { story: 1.15, square: 1.2 },
           blocks: (t) => {
             const k = t.k;
             return [
-              textBlock(first ? `Centered on ${first}` : 'My taste map', { size: 60 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
-              rest.length > 0 && textBlock(`then ${rest.slice(0, 2).join(' and ')}`, { size: 36 * k, color: 'fg2', mt: 10 * k, drop: 3 }),
+              textBlock(first ? `${first} pulls me hardest` : 'My taste map', { size: 60 * k, weight: 400, family: DISPLAY, lines: 2, lh: 1.12, mt: t.gapHero }),
+              rest.length > 0 && textBlock(`Then ${rest.slice(0, 2).join(' and ')}`, { size: 36 * k, color: 'fg2', mt: 10 * k, drop: 3 }),
               statsBlock([
                 { value: s.charted.toLocaleString(), label: 'albums mapped' },
                 { value: s.genres.toLocaleString(), label: 'genres' },
               ], { k, mt: 44 * k, drop: 2 }),
-              s.compareName && textBlock(`Rings are ${s.compareName}’s albums`, { size: 26 * k, color: 'fg3', mt: 28 * k, drop: 4 }),
+              s.compareName && textBlock(`Ringed in white: albums ${s.compareName} has too`, { size: 26 * k, color: 'fg3', mt: 28 * k, drop: 4 }),
             ];
           },
         };

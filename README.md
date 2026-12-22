@@ -3,7 +3,7 @@
 An app for rating albums and seeing your music taste. It runs on Windows, in a browser, and on a phone's home screen, from the same code, and an account keeps your library the same on all of them.
 
 - **Library.** Search any album (MusicBrainz), add it, and rate it from ½ to 5 stars. Write a review, edit its genres, change its cover, see its track list with how often you've played each track, or find it on Spotify.
-- **Taste map.** Every album you rate is a star on a map. Genres pull albums together, genre families sit around the rim, and crossover albums drift to the middle. Higher ratings are bigger and brighter, a glow shows where your best-rated albums cluster, and an eclipse marks your taste's center. Overlay a friend's profile to see where your tastes meet.
+- **Taste map.** Your taste as gravity. Each genre you love is a black body that bends the space around it, and its albums are records in orbit: the higher you rated one, the closer it circles. Fly into a genre, open an album to see what pulls on it, change its rating and watch it move to a new orbit. Compare with a friend to see where your tastes meet.
 - **Taste profile.** Your rating habits, favorite genres and decades, top artists, and a side-by-side comparison with any imported profile: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
 - **Import & share.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify or Apple Music data exports, or Last.fm. Apple Music's export (from privacy.apple.com) brings in your library's albums, and its play activity feeds play counts and Wrapped, the same as Spotify's streaming history. Export your own taste as a file a friend can import to compare.
 - **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
@@ -192,7 +192,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 
 Ratings are stored on a 1–10 scale and shown as half stars. In the album panel, click a star (click the left half for a half star), or use the arrow keys. Press 0–5 for whole stars and Delete to clear.
 
-Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The title bar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and orbit the edge of the map. Add genres yourself in the album panel, or click **Re-tag**.
+Genres come from [MusicBrainz](https://musicbrainz.org)'s curated genre list. When the album has none, its artist's genres are used. Albums added by import are tagged in the background. The title bar shows how many are left. MusicBrainz allows one request per second and tagging an album takes two, so 500 imported albums take about 15–25 minutes. You can keep using the app meanwhile. Albums that MusicBrainz can't match stay in your library without genres and sit apart on the map, under **Adrift**. Add genres yourself in the album panel, or click **Re-tag**.
 
 ## Playing music
 
@@ -336,12 +336,14 @@ Images you add from your computer are scaled to at most 1200 px and saved in `%A
 
 ## How the taste map is built
 
-1. The 36 most common genres in view become anchor points. Each one starts in its family's arc of the rim (Metal, Punk, Rock, Folk & country, Blues, Jazz, Soul & R&B, Hip hop, Reggae, Latin & global, Pop, Electronic, Ambient & experimental, Classical). Musically close families sit side by side.
-2. Genres that often appear on the same albums pull toward each other. Every genre repels the others so labels stay readable.
-3. Each album sits at the weighted average of its genres, so a jazz-rap record lands between Jazz and Hip hop.
-4. Overlapping stars are pushed apart, and the layout is seeded from each album's name, so the map stays the same between visits. Rating an album changes its size and brightness, and moves it only enough to keep stars from overlapping.
+1. Every album gets one home genre: the tag that says the most about it. A heavy tag counts for more, and one that's on nearly everything counts for less. Up to 12 genres have their own gravity; an album whose genres are all smaller than that joins the one it is most like. Albums like none of them, or with no genres yet, sit apart under **Adrift**.
+2. A genre's pull comes from how much you love it, not how many albums it has: each album adds its rating squared, so a pile of 2-star albums weighs little. More pull means a bigger body, a deeper well and more dust falling in. A brighter corona means a higher average rating.
+3. Albums circle their genre by rating, 5 stars closest in, and lean toward the other genres they're tagged with. Genres that share many albums pull each other closer.
+4. The layout is worked out from your library alone, so it comes out the same each time you open Eclipse until something in it changes. Rating an album moves it to its new orbit, and only its own genre is laid out again.
 
-Your **taste center** is the average position of your albums, weighted toward your highest ratings. **Genre match** in comparisons is the cosine similarity of two people's rating-weighted genre profiles, blending specific genres (60%) and families (40%).
+The curved space is drawn by the graphics card (WebGL) as lit contour lines. Without WebGL the map shows plain orbits instead. From far away records are points of light, brighter the higher you rated them; covers load as you get close. On a slow computer the map thins its dust, then softens the background, to keep up.
+
+**Genre match** in comparisons is the cosine similarity of two people's rating-weighted genre profiles, blending specific genres (60%) and families (40%).
 
 ## Importing
 
@@ -384,7 +386,7 @@ Every **Share** button opens a share sheet with a live preview. Pick a format (S
 | Album | Album panel (rated albums) | Cover, title, artist, your stars and rating word. Your review only if you tick **Include your review**. |
 | Taste profile | Taste profile header, Import & share | Your four favorite covers, rating personality, albums rated, average, home family and top genres. |
 | Taste match | “You and …” card on Taste profile, Import & share | Genre match as an eclipse (the closer your tastes, the more the two discs overlap), albums in common, rating agreement and albums you both love. |
-| Taste map | Taste map controls, Import & share | Your whole map, plus your taste center's families. Includes the friend you're comparing with on the map, if any. |
+| Taste map | Taste map controls, Import & share | Your whole map, plus the genres that pull you hardest. Includes the friend you're comparing with on the map, if any. |
 | Wrapped slide | **Share slide** in the Wrapped story | The slide you're on, exactly as it looks in the story. Story size only, in Wrapped's own colors. |
 
 Cards use the app's palette: black, white and grays, with color only in the artwork (Wrapped slides keep Wrapped's colors). Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
@@ -460,7 +462,7 @@ Global media shortcuts work from any app:
 
 Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
 
-In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll to zoom, drag to pan, double-click to zoom in, and click a star to open it.
+In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll or double-click to zoom, drag to move, right-drag (or Shift-drag) to turn and tilt it, and click a genre to fly in or a record to open it. From the keyboard, Tab steps through the genres; with the map focused, the arrow keys move it, + and − zoom, and **Esc** goes back to the whole map.
 
 ## How media control works
 
@@ -582,7 +584,7 @@ cloud/                 Eclipse's site: the web app, accounts and sync, as one Cl
 wrangler.jsonc         what Cloudflare's tool needs to run and deploy the site
 ```
 
-Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only, and the look is a night sky: albums are records and stars, what's playing is a record with its songs in orbit. Headlines are set in Eclipse Display, everything else in Jost. On the map, rating is shown by size and brightness, and a compared profile by ring shape, so nothing depends on color. Motion that answers a click stays under 400 ms. The one thing that keeps moving is Home while music plays (the record turns and a moon travels the playing song's orbit). All of it is turned off when Windows' "Animation effects" setting is off.
+Design tokens (colors, spacing, radii, motion) are defined once at the top of `src/renderer/styles.css`. The palette is black, white and grays only, and the look is a night sky: albums are records and stars, what's playing is a record with its songs in orbit. Headlines are set in Eclipse Display, everything else in Jost. On the map, rating is shown by orbit and size, and albums you share with a compared profile by a ring, so nothing depends on color. Motion that answers a click stays under 400 ms. Two things keep moving: Home while music plays (the record turns and a moon travels the playing song's orbit), and the taste map, slowly, with dust falling into genres that barely turn. **Pause motion** on the map stops that. All of it is turned off when Windows' "Animation effects" setting is off; the map's **Play motion** turns its own back on.
 
 Wrapped is the one exception, on purpose: its banner, story and tags use a night palette (indigo, ember, magenta, violet, moonlight) and slow, continuous motion, set in Fraunces. It keeps to itself. The story's styles live in a shadow root so they can't leak into the app, and the tokens for the banner and tags are in their own block of `styles.css`. With "Animation effects" off, the haze holds still and slides appear without counting up.
 

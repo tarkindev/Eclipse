@@ -69,14 +69,7 @@
 
   const active = () => media.status === 'active' && !Playback.waiting(media);
   /** The library album that's playing, if it is one. An unreleased single is known by its song, not by an album name. */
-  function playingAlbum() {
-    if (!active()) return null;
-    // Only the main process can tell these: an unreleased single, or a song of an album you created.
-    const claimed = media.singleId || media.albumId;
-    const single = claimed ? App.byId.get(claimed) : null;
-    if (single || !media.album) return single || null;
-    return App.findByKey(media.artist, media.album) || (media.albumArtist ? App.findByKey(media.albumArtist, media.album) : null);
-  }
+  const playingAlbum = () => (active() ? App.albumOf(media) : null);
   function position() {
     if (!active()) return 0;
     const moved = media.playing ? Date.now() - (media.receivedAt || Date.now()) : 0;

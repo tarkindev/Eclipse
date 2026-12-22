@@ -291,14 +291,14 @@ function maybeCapture(win, media, captureCard) {
     if (process.env.ECLIPSE_CAPTURE_PLAYER) { await playerShots().catch((err) => console.log('[eclipse] player capture failed:', err.stack || err.message)); app.quit(); return; }
     for (const view of ['home', 'library', 'map', 'taste', 'import']) {
       await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="${view}"]').click()`);
-      await wait(1500);
+      await wait(view === 'map' ? 4000 : 1500); // the map's records fall into orbit first
       await shot(view);
       if (view === 'map') {
         const compared = await win.webContents.executeJavaScript(
           `{ const s = document.querySelector('.map-controls select');
              if (s && s.options[1]) { s.value = s.options[1].value; s.dispatchEvent(new Event('change')); }
              Boolean(s && s.options[1]); }`);
-        if (compared) { await wait(800); await shot('map-compare'); }
+        if (compared) { await wait(1500); await shot('map-compare'); }
       }
     }
     await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="library"]').click(); document.querySelector('.album-card') && document.querySelector('.album-card').click()`);
