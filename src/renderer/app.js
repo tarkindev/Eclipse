@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback */
+/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
 
 /** In a browser (the web app) rather than the Windows app. A few things work or read differently there. */
@@ -50,12 +50,24 @@ function debounce(fn, ms) {
 }
 
 let toastTimer = null;
-function toast(message) {
-  const el = $('toast');
-  el.textContent = message;
+/** Say something for a moment. `action`: a button's text and what it does; then it stays longer. */
+function toast(message, action = '', fn = null) {
+  const el = $('toast'); const hide = () => el.classList.remove('is-visible');
+  fill(el, h('span', { text: message }), action && h('button', { onclick: () => { hide(); fn(); } }, action));
+  el.toggleAttribute('data-action', Boolean(action));
   el.classList.add('is-visible');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('is-visible'), 2800);
+  toastTimer = setTimeout(hide, action ? 7000 : 2800);
+}
+
+/** Rate an album by throwing it at a score. It's easy to miss by one, so it can be undone. */
+function rateWithUndo(id, rating) {
+  const a = App.byId.get(id); if (!a) return;
+  eclipse.albums.rate(id, rating);
+  toast(`${a.title}: ${formatRating(rating)} star${rating === 2 ? '' : 's'}`, 'Undo', async () => {
+    const res = await eclipse.albums.undoRating(id);
+    toast(res && res.ok ? `${a.title} is ${a.rating ? `back at ${formatRating(a.rating)}` : 'unrated again'}` : 'It’s been changed since, so that can’t be undone');
+  });
 }
 
 const RATING_WORDS = ['', 'Awful', 'Bad', 'Poor', 'Weak', 'Okay', 'Decent', 'Good', 'Great', 'Excellent', 'Masterpiece'];
@@ -157,6 +169,7 @@ const App = {
   byId: new Map(),
   views: {},
   active: 'home',
+  from: 'home',   // the section Settings was opened over
   settings: null,
 
   register(name, view) { this.views[name] = view; },
@@ -166,6 +179,7 @@ const App = {
     this.saved = snapshot.profiles || [];
     this.profiles = [...this.friends, ...this.saved];
     this.byId = new Map(this.albums.map((a) => [a.id, a]));
+    Scene.sync(); // where every record belongs, before anything shows them
     const view = this.views[this.active];
     if (view && view.update) view.update();
     Drawer.refresh();
@@ -177,18 +191,20 @@ const App = {
   setFriends(list, redraw) {
     this.friends = list || [];
     this.profiles = [...this.friends, ...this.saved];
-    if (!redraw) return;
-    // Import & share redraws its own Friends card: the rest of it may be mid-typing.
+    if (!redraw) { Scene.company(); return; }
+    // Settings redraws its own Friends card: the rest of it may be mid-typing.
     const view = this.active === 'import' ? null : this.views[this.active];
     if (view && view.update) view.update();
   },
 
-  show(name) {
-    if (!this.views[name]) return;
-    this.active = name;
+  /** Show a section. The records in it fly from where they were to where they belong there (map.js). */
+  show(name) { if (!this.views[name]) return; Rewind.leave(name); Routes.leave(name); Scene.go(name, () => this.swap(name)); },
+  swap(name) {
+    if (name === 'import' && this.active !== 'import') this.from = this.started && this.shown ? this.active : 'home';
+    this.active = name; this.shown = true;
     document.body.dataset.view = name;
     $('tooltip').hidden = true;
-    for (const btn of document.querySelectorAll('.nav [data-view]')) {
+    for (const btn of document.querySelectorAll('.bar [data-view]')) {
       const on = btn.dataset.view === name;
       if (on) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
     }
@@ -231,8 +247,9 @@ function renderEnrich({ pending, covers, tracks }) {
   el.classList.toggle('is-active', Boolean(pending || covers || tracks));
 }
 
-for (const btn of document.querySelectorAll('.nav [data-view]')) {
-  btn.addEventListener('click', () => App.show(btn.dataset.view));
+for (const btn of document.querySelectorAll('.bar [data-view]')) {
+  // Settings opens over wherever you were, and its button takes you back there.
+  btn.addEventListener('click', () => (btn.dataset.view === 'import' && App.active === 'import' ? App.views.import.close() : App.show(btn.dataset.view)));
 }
 
 // ---------------------------------------------------------------------------
@@ -269,18 +286,18 @@ const Drawer = (() => {
 
   function close() {
     if (saveReview) saveReview.flush();
-    openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null; out = null;
+    openId = null; external = null; renderedSig = ''; edit = null; picking = null; refocus = null; out = null; pointed = null; chosen = null;
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     el.inert = true;
-    if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
-    tell();
+    tell(); // first: the section behind may have been out of reach while the album was up close
+    if (lastFocus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
   }
 
   function open(id, { focus = 'rating' } = {}) {
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
-    if (openId !== id) { edit = null; picking = null; refocus = null; out = null; }
+    if (openId !== id) { edit = null; picking = null; refocus = null; out = null; pointed = null; chosen = null; }
     openId = id; external = null; renderedSig = ''; tracksAll = false;
     render();
     el.classList.add('is-open');
@@ -295,12 +312,43 @@ const Drawer = (() => {
     const mine = App.findByKey(album.artist, album.title);
     if (mine) { open(mine.id); return; }
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
-    openId = null; external = { album, profileName }; edit = null;
+    openId = null; external = { album, profileName }; edit = null; pointed = null; chosen = null;
     render();
     el.classList.add('is-open');
     el.removeAttribute('aria-hidden');
     el.inert = false;
     tell();
+  }
+
+  // ------------------------------------------------- the album up close (map.js)
+  let pointed = null; let chosen = null; // the song whose ring you're pointing at, and the one you clicked
+  const playsOf = () => (listen.id === openId && listen.data && listen.data.tracks) || [];
+  /** The song its card is about: the one pointed at, else the one clicked, else the one playing. */
+  const shownSong = () => pointed ?? chosen ?? Scene.songOn();
+  /** Point at one of the album's songs, or none: its ring lights up, and its card and row show it. */
+  function point(i) { if (i !== pointed) { pointed = i; showSong(); } }
+  /** Keep a song's card open to score it; again to let it go. */
+  function choose(i) { chosen = chosen === i ? null : i; showSong(); }
+  function showSong() {
+    const old = el.querySelector('.drawer-song'); const a = App.byId.get(openId); if (!old || !a) return;
+    const f = document.activeElement; const key = old.contains(f) ? f.dataset.n : null;
+    old.replaceWith(songCard(a)); if (key) { const again = el.querySelector(`.drawer-song [data-n="${key}"]`); if (again) again.focus({ preventScroll: true }); }
+    const lead = pointed ?? chosen; for (const row of el.querySelectorAll('.track[data-i]')) row.classList.toggle('is-lead', Number(row.dataset.i) === lead);
+    Scene.songsChanged();
+  }
+  /** Under the play buttons while the album is up close: the song on the ring you're looking at, and ten rings to score it. */
+  function songCard(a) {
+    const box = (...parts) => h('div', { class: 'drawer-song' }, ...parts); if (!a.tracks.length) return box();
+    const i = shownSong(); const t = a.tracks[i]; if (!t) return box(h('p', { class: 'muted', text: 'Each ring is a song. Pick one to score it.' }));
+    const sc = (a.trackScores || [])[i] || null; const own = sc && !sc.single ? sc.r : 0; const n = playsOf()[i] || 0;
+    const row = h('div', { class: 'rings', role: 'radiogroup', 'aria-label': `Score ${t.title} out of 10` }, Array.from({ length: 10 }, (_, k) => k + 1).map((k) => h('button', {
+      role: 'radio', 'aria-checked': String(k === own), 'aria-label': `${k} out of 10`, 'data-n': String(k), title: k === own ? 'Click again to clear' : null,
+      onclick: () => { chosen = i; eclipse.albums.rateTrack(a.id, t.title, k === own ? null : k); },
+    }, String(k))));
+    return box(
+      h('div', { class: 'nt-head' }, h('span', { class: 'nt-n', text: String(t.n || i + 1) }), h('span', { class: 'nt-title', text: t.title, title: t.title }), h('span', { class: 'nt-time', text: t.ms ? clock(t.ms) : '' })),
+      h('div', { class: 'nt-meta' }, h('span', { text: n ? playsText(n) : listen.id === a.id && listen.data ? 'Not played yet' : '' }), h('span', { text: own ? `Your score, ${own} out of 10` : sc ? `${sc.r} from ${sc.single.album ? sc.single.title : 'the single'}` : 'Not scored yet' })),
+      row);
   }
 
   /** The big cover. For your own albums: a Change cover button, and drop an image on it to use it. */
@@ -338,6 +386,7 @@ const Drawer = (() => {
       // The release type, when it isn't a plain album: "Single", "EP", "Album, Live"…
       h('p', { class: 'drawer-meta', text: [a.type && a.type !== 'Album' ? a.type.replace(/\s*·\s*/g, ', ') : '', a.year, a.plays ? `${a.plays.toLocaleString()} plays` : ''].filter(Boolean).join(', ') }),
       editable && playRow(a),
+      editable && songCard(a),
     ];
   }
 
@@ -510,7 +559,7 @@ const Drawer = (() => {
     const rows = a.tracks.map((t, i) => {
       const n = heardAny ? d.tracks[i] || 0 : 0;
       const sc = scores[i] || null;
-      return [h('li', { class: heardAny && !n ? 'track is-unheard' : 'track', 'data-rec': a.id, 'data-rec-track': String(i) },
+      return [h('li', { class: `track${heardAny && !n ? ' is-unheard' : ''}${i === (pointed ?? chosen) ? ' is-lead' : ''}`, 'data-rec': a.id, 'data-rec-track': String(i), 'data-i': String(i), onpointerenter: () => point(i), onpointerleave: () => point(null) },
         // The number is the play button: the album from this song on. The row itself can be dragged to the player, as the one song.
         h('button', { class: 'track-n track-play', title: `Play from ${t.title}`, 'aria-label': `Play ${a.title} from ${t.title}`, onclick: () => Playback.play({ id: a.id, from: i }) },
           h('span', { text: String(t.n) }), playIcon(11)),
@@ -690,7 +739,7 @@ const Drawer = (() => {
     const res = await eclipse.albums.listening(a.id);
     if (listen.key !== key) return;
     listen.data = res && res.ok ? res : null;
-    redrawTracks(a.id);
+    redrawTracks(a.id); showSong();
   }
 
   // ------------------------------------------------- an unreleased single comes out
@@ -858,6 +907,7 @@ const Drawer = (() => {
       (unreleased || notOut) && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),
       h('div', { class: 'drawer-actions' },
         a.rating && Share.button('album', { id: a.id }),
+        h('button', { class: 'button only-close', onclick: () => Covers.open(a.id) }, a.image ? 'Change cover' : 'Add cover'), // up close, the big cover isn't in the panel
         // An album you created: its title, artist, kind and songs are yours to change.
         created && h('button', { class: 'button', title: 'Change its title, artist, kind, year and songs', onclick: () => Created.open({ edit: a.id }) }, 'Edit album'),
         // Music that never came out isn't on Spotify; a single has the page it was added from, if any.
@@ -901,13 +951,13 @@ const Drawer = (() => {
     if (a && el.classList.contains('is-open')) loadListening(a);
   });
 
-  return { open, openExternal, close, refresh, get openId() { return openId; }, get isOpen() { return el.classList.contains('is-open'); } };
+  return { open, openExternal, close, refresh, point, choose, get plays() { return playsOf(); }, get shown() { return shownSong(); }, get openId() { return openId; }, get isOpen() { return el.classList.contains('is-open'); } };
 })();
 
 // ---------------------------------------------------------------------------
 // Updates: the exe downloads them in the background. This shows progress and a
 // Restart button in the title bar when one is ready, and the version line on
-// Import & share.
+// Settings.
 // ---------------------------------------------------------------------------
 const Updates = (() => {
   let status = null;
@@ -960,7 +1010,7 @@ const Updates = (() => {
   eclipse.updates.onStatus(setStatus);
   eclipse.updates.get().then(setStatus);
 
-  /** The version line for Import & share. */
+  /** The version line for Settings. */
   function line() {
     const el = h('p', { class: 'footnote update-line', id: 'update-line' });
     fillLine(el);
@@ -973,7 +1023,8 @@ const Updates = (() => {
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
-eclipse.library.onChange((snap) => App.setLibrary(snap));
+// Until everything here has loaded there's nothing to show it in, and starting up asks for the newest anyway.
+eclipse.library.onChange((snap) => { if (App.started) App.setLibrary(snap); });
 eclipse.enrich.onStatus(renderEnrich);
 eclipse.enrich.get().then(renderEnrich);
 
@@ -987,7 +1038,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 // On a phone the search box says less, where there's less room.
 {
   const hint = $('find').placeholder;
-  const say = () => { $('find').placeholder = PHONE.matches ? 'Search or paste a link' : hint; };
+  const say = () => { $('find').placeholder = PHONE.matches ? 'Search albums' : hint; };
   PHONE.addEventListener('change', say);
   say();
 }

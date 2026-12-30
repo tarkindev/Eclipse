@@ -53,7 +53,8 @@ function maybeCapture(win, media, captureCard) {
       if (!a) { console.log(`[eclipse] nothing to drag at ${from}`); return; }
       mouse('mouseMove', a); mouse('mouseDown', a, true);
       for (let i = 1; i <= 4; i++) { mouse('mouseMove', { x: a.x + i * 6, y: a.y + i * 4 }, true); await wait(30); }
-      await wait(500); // the dock rises
+      const [, high] = win.getContentSize(); mouse('mouseMove', { x: a.x, y: high - 12 }, true);
+      await wait(500); // the dock rises as it's brought down
       const b = await at(to, dx);
       if (!b) { console.log(`[eclipse] nowhere to drop at ${to}`); mouse('mouseUp', a); return; }
       for (let i = 1; i <= 8; i++) { mouse('mouseMove', { x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8 }, true); await wait(30); }
@@ -122,7 +123,7 @@ function maybeCapture(win, media, captureCard) {
     await js(`document.querySelector('.nav [data-view="home"]').click()`);
     await wait(1200);
     await shot('player-home-handoff');
-    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await js(`document.querySelector('.bar [data-view="import"]').click()`);
     await wait(1500);
     await js(`document.querySelector('[aria-label="Playing music"]').scrollIntoView({ block: 'start' })`);
     await shot('player-settings');
@@ -185,7 +186,7 @@ function maybeCapture(win, media, captureCard) {
     await js(`Drawer.close(); document.querySelector('.nav [data-view="taste"]').click()`);
     await wait(1200);
     await shot('wrapped-taste');
-    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await js(`document.querySelector('.bar [data-view="import"]').click()`);
     await wait(1500);
     await js(`{ const c = document.querySelector('[aria-label="Listening history"]'); if (c) c.scrollIntoView({ block: 'center' }); }`);
     await wait(400);
@@ -241,7 +242,7 @@ function maybeCapture(win, media, captureCard) {
     const say = (what, value) => console.log(`[eclipse] ${what}: ${JSON.stringify(value)}`);
     const brief = () => js(`eclipse.account.get().then((i) => ({ available: i.available, account: i.account && i.account.name, owner: Boolean(i.account && i.account.owner), asking: i.asking, sync: i.sync.state, waiting: i.sync.waiting, error: i.sync.error, notice: i.notice, albums: App.albums.length }))`);
     const settled = async () => { for (let k = 0; k < 90; k++) { const b = await brief(); if (b.sync !== 'syncing' && !b.waiting) return b; await wait(1000); } return brief(); };
-    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await js(`document.querySelector('.bar [data-view="import"]').click()`);
     await wait(1200);
     say('to begin with', await brief());
     await shot('account-out');
@@ -272,7 +273,7 @@ function maybeCapture(win, media, captureCard) {
     if (await js(`eclipse.account.get().then((i) => Boolean(i.asking))`)) await js(`eclipse.account.decide('combine')`);
     await wait(6000);
     say('library', await js(`App.albums.length`));
-    await js(`document.querySelector('.nav [data-view="import"]').click()`);
+    await js(`document.querySelector('.bar [data-view="import"]').click()`);
     await wait(2500);
     say('in Discord', await js(`eclipse.discordShare.get()`));
     await js(`{ const c = document.querySelector('.discord-share-card'); if (c) c.scrollIntoView({ block: 'center' }); }`);
@@ -290,15 +291,17 @@ function maybeCapture(win, media, captureCard) {
     if (process.env.ECLIPSE_CAPTURE_CREATED) { await createdShots().catch((err) => console.log('[eclipse] created capture failed:', err.message)); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_PLAYER) { await playerShots().catch((err) => console.log('[eclipse] player capture failed:', err.stack || err.message)); app.quit(); return; }
     for (const view of ['home', 'library', 'map', 'taste', 'import']) {
-      await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="${view}"]').click()`);
+      await win.webContents.executeJavaScript(`document.querySelector('.bar [data-view="${view}"]').click()`);
       await wait(view === 'map' ? 4000 : 1500); // the map's records fall into orbit first
       await shot(view);
       if (view === 'map') {
         const compared = await win.webContents.executeJavaScript(
-          `{ const s = document.querySelector('.map-controls select');
-             if (s && s.options[1]) { s.value = s.options[1].value; s.dispatchEvent(new Event('change')); }
-             Boolean(s && s.options[1]); }`);
-        if (compared) { await wait(1500); await shot('map-compare'); }
+          `{ const b = document.querySelector('.map-controls [data-fk="friends"]'); if (b) b.click(); Boolean(b); }`);
+        if (compared) { // the people around your map, one of them, and their albums among yours
+          await wait(1800); await shot('map-friends');
+          await win.webContents.executeJavaScript(`document.querySelector('.map-person').click()`); await wait(1800); await shot('map-friend');
+          await win.webContents.executeJavaScript(`document.querySelector('.map-caption [data-fk="bring"]')?.click()`); await wait(2200); await shot('map-compare');
+        }
       }
     }
     await win.webContents.executeJavaScript(`document.querySelector('.nav [data-view="library"]').click(); document.querySelector('.album-card') && document.querySelector('.album-card').click()`);

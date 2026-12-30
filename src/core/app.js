@@ -8,6 +8,7 @@
 // players' frames) in src/main/main.js.
 
 const host = require('./host');
+const blood = require('./blood');
 const { Store, isUnreleased, isCustom, isUnreleasedAlbum } = require('./store');
 const mb = require('./musicbrainz');
 const { getTopAlbums } = require('./lastfm');
@@ -851,6 +852,10 @@ function registerHandlers() {
   });
   handle('created:files-open', (paths) => filesAsTracks(paths));
   handle('albums:rate', (id, rating) => ({ ok: store.rate(String(id), rating) }));
+  handle('albums:undo-rating', (id) => ({ ok: store.undoRating(String(id)) }));
+  // The map over time, and a way through it (blood/journeys.blood). The map says which genres it counts, and their families.
+  handle('albums:past', (by) => ({ ok: true, ...blood.call('past.line', store.albums().map(({ id, year, rating, ratedAt, ratingLog, addedAt }) => ({ id, year, rating, ratedAt, ratingLog, addedAt })), by === 'released' ? 'released' : 'rated', Date.now()) }));
+  handle('albums:route', (albums, from, to, without) => ({ ok: true, stops: blood.call('route.find', Array.isArray(albums) ? albums : [], String(from), String(to), Array.isArray(without) ? without.map(String) : []) }));
   handle('albums:review', (id, text) => ({ ok: store.review(String(id), text) }));
   handle('albums:genres', (id, names) => ({ ok: store.setGenres(String(id), Array.isArray(names) ? names : []) }));
   handle('albums:tracks', (id, tracks) => ({ ok: store.editTracks(String(id), tracks) }));

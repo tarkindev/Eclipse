@@ -1,18 +1,18 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Taste, h, toast, cover, starRow, formatRating, WEB */
+/* global eclipse, App, Drawer, Scene, Taste, h, toast, cover, starRow, formatRating, WEB */
 
 // Friends: people with an account on the same Eclipse site who opened your
 // friend link (or joined with your invite). Each is a profile you can compare
 // with, like one you imported, that keeps itself up to date. This file draws
-// where they show: the Friends card on Import & share, the question a friend
+// where they show: the Friends card on Settings, the question a friend
 // link asks, their ratings in the album panel, the Friends row on Home, and a
 // friend's albums to browse and add from.
 // eslint-disable-next-line no-unused-vars
 const Friends = (() => {
   let info = { signedIn: false, stamp: 0, site: '', link: '', share: true, profiles: [], pending: null };
   let waitingOn = '';
-  let pointed = '';        // the friend link Import & share was opened for
+  let pointed = '';        // the friend link Settings was opened for
   let byKey = new Map();   // album key -> [{ friend, album }], for the album panel
   let pasted = '';
   const listeners = new Set();
@@ -52,10 +52,10 @@ const Friends = (() => {
     return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(days > 300 ? { year: 'numeric' } : {}) });
   }
 
-  /** How alike your genres are, as a percentage, or null when either of you has too little rated to say. */
+  /** How alike your genres are, as a percentage, or null when either of you has too few albums to say. */
   function match(p) {
-    const mine = App.albums.filter((a) => a.rating && a.genres.length);
-    const theirs = p.albums.filter((a) => a.rating && a.genres.length);
+    const mine = App.albums.filter((a) => a.genres.length);
+    const theirs = p.albums.filter((a) => a.genres.length);
     if (mine.length < 3 || theirs.length < 3) return null;
     return Math.round(Taste.similarity(mine, theirs) * 100);
   }
@@ -128,18 +128,18 @@ const Friends = (() => {
   }
 
   // -------------------------------------------------------------------------
-  // A friend's albums, to look through and add from
+  // Someone's albums, to look through and add from: a friend's, or an imported profile's
   // -------------------------------------------------------------------------
-  let browsing = null; // { id, query, all }
-  function browse(friendId) {
-    browsing = { id: friendId, query: '', all: false };
+  let browsing = null; // { id (the profile's), query, all }
+  function browse(id) {
+    browsing = { id, query: '', all: false };
     sheet.dataset.for = 'browse';
     drawBrowse();
     if (!sheet.open) sheet.showModal();
   }
 
   function drawBrowse(keepFocus = false) {
-    const p = info.profiles.find((x) => x.friend === browsing.id);
+    const p = App.profiles.find((x) => x.id === browsing.id);
     if (!p) { sheet.close(); return; }
     const m = match(p);
     const q = browsing.query.trim().toLowerCase();
@@ -169,7 +169,8 @@ const Friends = (() => {
     }));
     const parts = [
       sheetTop(`${p.name}’s albums`),
-      h('p', { class: 'muted', text: [plural(rated(p).length, 'album rated', 'albums rated'), m === null ? '' : `${m}% taste match`].filter(Boolean).join(', ') }),
+      h('p', { class: 'muted', text: [plural(rated(p).length, 'album rated', 'albums rated'), m === null ? '' : `${m}% genre match`].filter(Boolean).join(', ') }),
+      p.albums.length > 0 && !Scene.at(p.id) && h('div', {}, h('button', { class: 'button', onclick: () => { sheet.close(); Scene.meet(p.id); } }, 'See them on the map')),
       all.length > 8 && search,
       found.length ? list : h('p', { class: 'muted', text: all.length ? 'Nothing matches.' : `${p.name} hasn’t added any albums yet.` }),
       found.length > shown.length && h('button', { class: 'button', onclick: () => { browsing.all = true; drawBrowse(); } }, `Show all ${found.length.toLocaleString()}`),
@@ -187,7 +188,7 @@ const Friends = (() => {
   }
 
   // -------------------------------------------------------------------------
-  // Import & share: the Friends card
+  // Settings: the Friends card
   // -------------------------------------------------------------------------
   function compareWith(p) {
     App.compareWith = p.id;
@@ -219,7 +220,7 @@ const Friends = (() => {
     return h('div', { class: 'invite' }, input, h('button', { class: 'button', disabled: Boolean(waitingOn), onclick: go }, waitingOn === 'look' ? 'Looking…' : 'Add friend'));
   }
 
-  /** The card for Import & share, or null when signed out with no friend link waiting. */
+  /** The card for Settings, or null when signed out with no friend link waiting. */
   function card() {
     if (!info.signedIn) {
       if (!info.pending) return null;
@@ -231,7 +232,7 @@ const Friends = (() => {
     const list = info.profiles;
     return h('section', { class: 'card friends-card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Friends' }),
-        list.length > 0 && h('span', { class: 'muted', text: 'Compare on the map and taste profile' })),
+        list.length > 0 && h('span', { class: 'muted', text: 'Find them around your map' })),
       list.length
         ? h('ul', { class: 'profile-list' }, list.map((p) => {
           const m = match(p);
@@ -239,9 +240,9 @@ const Friends = (() => {
             face(p, 'friend-face'),
             h('div', { class: 'result-text' },
               h('span', { class: 'result-title', text: p.name }),
-              h('span', { class: 'result-sub', text: [plural(rated(p).length, 'album rated', 'albums rated'), m === null ? '' : `${m}% taste match`].filter(Boolean).join(', ') }),
+              h('span', { class: 'result-sub', text: [plural(rated(p).length, 'album rated', 'albums rated'), m === null ? '' : `${m}% genre match`].filter(Boolean).join(', ') }),
               playingLine(p)),
-            h('button', { class: 'button', onclick: () => browse(p.friend) }, 'Albums'),
+            h('button', { class: 'button', onclick: () => browse(p.id) }, 'Albums'),
             h('button', { class: 'button', onclick: () => compareWith(p) }, 'Compare'),
             armed('Remove', 'Click again to remove', () => act('remove', () => eclipse.friends.remove(p.friend), `You and ${p.name} aren’t friends any more`)));
         }))
@@ -311,13 +312,13 @@ const Friends = (() => {
     const order = [...list].sort((x, y) => Boolean(y.playing) - Boolean(x.playing) || last(y) - last(x));
     return [
       h('div', { class: 'home-head' }, h('h2', { text: 'Friends' }),
-        h('button', { class: 'link', 'data-fk': 'friends', onclick: () => App.show('import') }, plural(list.length, 'friend', 'friends'))),
+        h('button', { class: 'link', 'data-fk': 'friends', onclick: () => App.views.import.open('account') }, plural(list.length, 'friend', 'friends'))),
       h('div', { class: 'friend-cards' }, order.map((p) => {
         const recent = latest(p, 5);
         const m = match(p);
         const on = p.playing;
         return h('article', { class: `friend-card${on ? ' is-playing' : ''}` },
-          h('button', { class: 'friend-head', 'data-fk': `friend-${p.friend}`, title: `${p.name}’s albums`, onclick: () => browse(p.friend) },
+          h('button', { class: 'friend-head', 'data-fk': `friend-${p.friend}`, title: `${p.name}’s albums`, onclick: () => browse(p.id) },
             face(p, 'friend-face'),
             h('span', { class: 'result-text' },
               h('span', { class: 'result-title', text: p.name }),
@@ -351,7 +352,7 @@ const Friends = (() => {
       if (sheet.dataset.for === 'pending') { sheet.dataset.for = ''; sheet.close(); }
       if (p && pointed !== p.code) {
         pointed = p.code;
-        if (App.started) App.show('import'); else App.first = 'import';
+        if (App.started) App.views.import.open('account'); else App.first = 'import';
       }
     }
     if (sheet.dataset.for === 'browse' && info.stamp !== was.stamp) drawBrowse();
@@ -364,7 +365,7 @@ const Friends = (() => {
   document.addEventListener('eclipse:library', () => { if (sheet.dataset.for === 'browse') drawBrowse(); });
 
   return {
-    card, shareSwitch, ratingsSection, ratingsSig, home, browse,
+    card, shareSwitch, ratingsSection, ratingsSig, home, browse, match, face, playingLine,
     /** Call `fn(force)` when what this draws would look different. */
     onChange(fn) { listeners.add(fn); },
   };

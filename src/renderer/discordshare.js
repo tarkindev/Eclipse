@@ -6,7 +6,7 @@
 // account in any server or chat. Two things happen here. A command that
 // Discord sent for you arrives (through Eclipse's site) and this window draws
 // its share card, the same card the Share buttons make, and hands it back for
-// your preview in Discord. And the card on Import & share: adding Eclipse to
+// your preview in Discord. And the card on Settings: adding Eclipse to
 // Discord, the switch for this device, and, for whoever runs the site, the
 // two steps that set the command up.
 // eslint-disable-next-line no-unused-vars
@@ -24,7 +24,7 @@ const DiscordShare = (() => {
   const CARDS = {
     album: (o) => ['album', { id: o.album, review: Boolean(o.review) }],
     taste: (o, name) => ['profile', { name }],
-    map: () => ['map', {}],
+    map: () => ['map', { alone: true }], // a friend you've brought closer stays off a card for a chat
     // A friend is a profile here once this device has their albums; before that, the site answers in words.
     match: (o, name) => (App.profiles.some((p) => p.id === `friend:${o.friend}`) ? ['compare', { profileId: `friend:${o.friend}`, name }] : null),
     playing: (o) => ['playing', { song: o.song, id: o.album }],
@@ -51,7 +51,7 @@ const DiscordShare = (() => {
   }
 
   // -------------------------------------------------------------------------
-  // The card on Import & share
+  // The card on Settings
   // -------------------------------------------------------------------------
   function changed(force) { for (const fn of listeners) fn(force); }
 
@@ -149,7 +149,7 @@ const DiscordShare = (() => {
 
   return {
     card,
-    /** Import & share is being opened: ask again how things stand (the answer comes through onChange). */
+    /** Settings is being opened: ask again how things stand (the answer comes through onChange). */
     look() { eclipse.discordShare.get().then(take).catch(() => {}); },
     /** Call `fn(force)` when the card would look different. */
     onChange(fn) { listeners.add(fn); },

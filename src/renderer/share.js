@@ -439,8 +439,8 @@ const Share = (() => {
   }
 
   /** Your taste map, rendered fresh. It is a night sky on the light card too: its covers would make no sense inverted. */
-  const mapHero = (covers) => (ctx, x, y, size, theme) => {
-    const snap = App.views.map.snapshot(Math.round(size), covers);
+  const mapHero = (covers, alone) => (ctx, x, y, size, theme) => {
+    const snap = App.views.map.snapshot(Math.round(size), covers, alone);
     const r = size * 0.035;
     ctx.save();
     ctx.shadowColor = theme.shadow; ctx.shadowBlur = size * 0.1; ctx.shadowOffsetY = size * 0.03;
@@ -624,8 +624,9 @@ const Share = (() => {
         const s = App.views.map.summary();
         return { title: 'Your taste map', sub: s.compareName ? `With ${s.compareName}’s albums, as on your map` : plural(s.charted, 'album') };
       },
-      async prepare() {
-        const s = App.views.map.summary();
+      /** `alone`: only your albums, whoever's are among them on the map. */
+      async prepare({ alone } = {}) {
+        const s = App.views.map.summary(alone);
         if (!s.charted) return null;
         const [first, ...rest] = s.top;
         const covers = await mapCovers(s.covers);
@@ -633,7 +634,7 @@ const Share = (() => {
           fileName: 'My taste map',
           eyebrow: 'My taste map',
           backdrop: null,
-          hero: mapHero(covers),
+          hero: mapHero(covers, alone),
           heroScale: { story: 1.15, square: 1.2 },
           blocks: (t) => {
             const k = t.k;

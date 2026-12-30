@@ -1,11 +1,13 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Taste, Unreleased, Created, Playback, Drag, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
+/* global eclipse, App, Drawer, Taste, Unreleased, Created, Playback, Drag, Scene, Orbits, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
 
-// Home: what's playing, drawn as a record with one orbit per song and a moon
-// travelling the song that's on. Beside it, what's left to rate; under it, what
-// you rated lately; and your taste as a small sky. On this screen it stands in
-// for the now-playing strip the other screens have.
+// Home: the record that's playing, up close, with one orbit per song and a moon
+// travelling the song that's on; your map lies on the horizon behind it.
+// Beside it, what's left to rate; under it, what you rated lately. The record,
+// its orbits and the horizon are drawn in the one space (map.js); this says
+// what goes there and answers the pointer and the keyboard. On this screen it
+// stands in for the now-playing strip the other screens have.
 //
 // The system is also the player. Drop a record on the one in the middle and
 // it plays; drop it on the orbits and it waits its turn, parked on the rim
@@ -14,14 +16,6 @@
 (() => {
   const view = $('view-home');
 
-  // The orrery is drawn in a 460 × 460 box. The record takes the middle; songs
-  // orbit between R_FIRST and R_LAST. A song that isn't on the album's track
-  // list gets the stray orbit, just off the record's edge.
-  const C = 230;
-  const R_FIRST = 112;
-  const R_LAST = 208;
-  const R_STRAY = 99;
-  const R_WAIT = 220;        // where records that are up next wait, just outside the last orbit
   const WAIT_SHOWN = 9;
   const TODO_SHORT = 2;
   const TODO_LONG = 8;
@@ -32,26 +26,17 @@
   let listen = { id: null, data: null }; // the playing album's plays per song
   let pinned = null;        // the orbit you clicked: its song shows instead of the playing one
   let hovered = null;
-  let orbits = [];          // { title, n, ms, r, plays, score }
+  let orbits = [];          // { title, n, ms, t (0 the nearest orbit, 1 the farthest), plays, heat, score }
   let playingAt = -1;       // which orbit the playing song is on (-1: the stray orbit)
   let expanded = '';        // the to-do group showing its longer list
   let adding = '';          // an album being looked up before it can be rated
   let nowSig = '';
-  let lastP = 0;
 
   // ---------------------------------------------------------------- helpers
-  /** A song title without what editions add to it, for matching the player's name to the track list. */
-  const songKey = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
-    .replace(/\s*[([][^)\]]*[)\]]/g, '').replace(/\s+-\s+.*$/, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
   const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
   const times = (n) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n.toLocaleString()} times`);
   const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
   const isSingle = (a) => /^single/i.test(a.type || '');
-  function hash(str) {
-    let x = 2166136261;
-    for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); }
-    return (x >>> 0) / 4294967296;
-  }
   function day(t) {
     const d = new Date(t); const now = new Date();
     const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
@@ -78,42 +63,14 @@
   }
 
   // ----------------------------------------------------------------- the DOM
-  const svgEl = h('svg', { viewBox: '0 0 460 460' },
-    h('defs', {},
-      h('radialGradient', { id: 'home-glow' },
-        h('stop', { offset: '.55', 'stop-color': '#fff', 'stop-opacity': '.13' }),
-        h('stop', { offset: '1', 'stop-color': '#fff', 'stop-opacity': '0' })),
-      h('radialGradient', { id: 'home-grooves', gradientUnits: 'userSpaceOnUse', cx: String(C), cy: String(C), r: '2.6', spreadMethod: 'repeat' },
-        h('stop', { offset: '0', 'stop-color': '#fff', 'stop-opacity': '0' }),
-        h('stop', { offset: '.5', 'stop-color': '#fff', 'stop-opacity': '.07' }),
-        h('stop', { offset: '1', 'stop-color': '#fff', 'stop-opacity': '0' }))),
-    h('g', { class: 'void', 'aria-hidden': 'true' }, [70, 130, 190].map((r) => h('circle', { cx: String(C), cy: String(C), r: String(r) }))),
-    // Where a record you're holding can go: the middle to play now, the rim to play next.
-    h('circle', { class: 'drop-well', cx: String(C), cy: String(C), r: '96', 'aria-hidden': 'true' }),
-    h('circle', { class: 'drop-ring', cx: String(C), cy: String(C), r: String(R_WAIT), 'aria-hidden': 'true' }));
-  const orbitsEl = h('g', { class: 'orbits', tabindex: '0', role: 'slider', 'aria-label': 'Song on this album', 'aria-orientation': 'vertical' });
-  const arcEl = h('circle', { class: 'arc', cx: String(C), cy: String(C), r: '0', transform: `rotate(-90 ${C} ${C})` });
-  const moonDot = h('circle', { cx: String(C), cy: '0', r: '5.5' });
-  // A wider, invisible moon to take hold of, when the song can be moved through.
-  const moonHit = h('circle', { class: 'moon-hit', cx: String(C), cy: '0', r: '14' });
-  const moonEl = h('g', { class: 'moon' }, moonDot, moonHit);
-  const bodyLayer = h('g', { class: 'body-layer' },
-    h('circle', { cx: String(C), cy: String(C), r: '150', fill: 'url(#home-glow)' }),
-    h('circle', { class: 'vinyl', cx: String(C), cy: String(C), r: '88' }),
-    h('circle', { cx: String(C), cy: String(C), r: '85', fill: 'url(#home-grooves)' }),
-    orbitsEl,
-    h('circle', { class: 'focus-ring', cx: String(C), cy: String(C), r: String(R_LAST) }),
-    arcEl, moonEl);
-  svgEl.append(bodyLayer);
-  const labelArt = h('span', { class: 'disc-label-art' });
   const nowEl = h('div', { class: 'now' });
   const queueEl = h('aside', { class: 'upnext', 'aria-label': 'Up next', hidden: true });
   const waitingEl = h('div', { class: 'waiting' });
-  const orreryEl = h('div', { class: 'orrery' }, svgEl,
-    h('div', { class: 'disc-label', 'aria-hidden': 'true' }, labelArt, h('i')),
-    h('div', { class: 'shade', 'aria-hidden': 'true' }),
-    waitingEl,
-    h('div', { class: 'drop-hint', 'aria-hidden': 'true' }, h('span', { class: 'drop-now', text: 'Play now' }), h('span', { class: 'drop-next', text: 'Play next' })));
+  const hintNow = h('span', { class: 'drop-now', text: 'Play now' });
+  const hintNext = h('span', { class: 'drop-next', text: 'Play next' });
+  // The room the record and its orbits take up. They're drawn behind it; this is what you point at and reach with the keyboard.
+  const orreryEl = h('div', { class: 'orrery', tabindex: '0', role: 'slider', 'aria-label': 'Song on this album', 'aria-orientation': 'vertical' });
+  const systemEl = h('div', { class: 'orrery-wrap' }, orreryEl, waitingEl, h('div', { class: 'drop-hint', 'aria-hidden': 'true' }, hintNow, hintNext));
   const todoEl = h('aside', { class: 'todo', 'aria-label': 'Left to rate' });
   const tasteEl = h('aside', { class: 'home-taste', 'aria-label': 'Your taste' });
   const ratedEl = h('section', { class: 'home-rated', 'aria-label': 'Recently rated' });
@@ -122,7 +79,7 @@
   view.append(
     h('h1', { class: 'sr-only', text: 'Home' }),
     h('section', { class: 'system', 'aria-label': 'Now playing' },
-      orreryEl,
+      systemEl,
       // The embedded player's tile sits under what's playing. It is never moved: taking a frame out of the page stops it.
       h('div', { class: 'now-col' }, nowEl, Playback.embedEl)),
     h('div', { class: 'home-side' }, queueEl, todoEl, tasteEl),
@@ -146,43 +103,32 @@
   /** One orbit per song, spaced by how much of the album each song takes up. */
   function layoutSystem() {
     const a = playingAlbum();
-    const tracks = a ? a.tracks || [] : [];
-    const counts = a && listen.id === a.id && listen.data ? listen.data.tracks || [] : [];
-    const scores = a ? a.trackScores || [] : [];
-    const max = Math.max(1, ...counts);
-    const timed = tracks.length > 0 && tracks.every((t) => t.ms > 0);
-    const total = timed ? tracks.reduce((s, t) => s + t.ms, 0) : tracks.length;
-    let before = 0;
-    orbits = tracks.map((t, i) => {
-      const share = timed ? t.ms : 1;
-      const mid = (before + share / 2) / total;
-      before += share;
-      return { title: t.title, n: t.n || i + 1, ms: t.ms || 0, r: tracks.length === 1 ? (R_FIRST + R_LAST) / 2 : R_FIRST + (R_LAST - R_FIRST) * mid, plays: counts[i] || 0, heat: (counts[i] || 0) / max, score: scores[i] || null };
-    });
-    const want = songKey(media.title);
-    playingAt = media.internal && a && a.id === media.albumId && orbits[media.trackIndex] ? media.trackIndex : orbits.findIndex((o) => songKey(o.title) === want);
-    if (playingAt === -1 && want) playingAt = orbits.findIndex((o) => { const k = songKey(o.title); return k.length > 3 && (k.startsWith(want) || want.startsWith(k)); });
-    // An unreleased single is its one song, whatever the player calls it.
-    if (playingAt === -1 && a && a.id === media.singleId && orbits.length === 1) playingAt = 0;
+    orbits = Orbits.songs(a, a && listen.id === a.id && listen.data ? listen.data.tracks || [] : []);
+    playingAt = Orbits.songAt(orbits, a, media);
     if (pinned !== null && pinned >= orbits.length) pinned = null;
     if (hovered !== null && hovered >= orbits.length) hovered = null;
 
-    const pick = (i) => { pinned = pinned === i || i === playingAt ? null : i; paintOrbits(); renderNow(true); };
-    const nodes = [];
-    orbits.forEach((o, i) => {
-      nodes.push(h('circle', { class: 'orbit', cx: String(C), cy: String(C), r: o.r.toFixed(2), style: { '--heat': o.heat.toFixed(3) } }));
-      // A wide, invisible ring over the thin one, so an orbit is easy to point at.
-      const hit = h('circle', { class: 'orbit-hit', cx: String(C), cy: String(C), r: o.r.toFixed(2), 'stroke-width': Math.max(4, Math.min(12, (R_LAST - R_FIRST) / orbits.length)).toFixed(1) });
-      hit.addEventListener('pointerenter', () => { hovered = i; paintOrbits(); renderNow(true); });
-      hit.addEventListener('pointerleave', () => { if (hovered === i) { hovered = null; paintOrbits(); renderNow(true); } });
-      hit.addEventListener('click', () => pick(i));
-      nodes.push(hit);
-    });
-    if (playingAt === -1 && active()) nodes.push(h('circle', { class: 'orbit is-playing is-stray', cx: String(C), cy: String(C), r: String(R_STRAY) }));
-    fill(orbitsEl, nodes);
-    orbitsEl.setAttribute('tabindex', orbits.length ? '0' : '-1');
+    orreryEl.setAttribute('tabindex', orbits.length ? '0' : '-1');
     paintOrbits();
-    placeMoon(true);
+    stage();
+  }
+
+  /** The record that has the middle: the one playing, else one on its way to another app, else the last you played, waiting there unlit. */
+  function middle() {
+    if (active()) {
+      const a = playingAlbum();
+      return a ? { id: a.id, title: a.title, image: a.image || artwork, rating: a.rating } : { id: `now:${media.artist}|${media.album || media.title}`, title: media.album || media.title || '?', image: artwork };
+    }
+    const wait = Playback.handoff; const last = info && info.last;
+    return (wait && !wait.seen && App.byId.get(wait.id)) || (last && last.id && App.byId.get(last.id)) || null;
+  }
+  /** Tell the space what goes on the stage. */
+  function stage() {
+    Scene.onStage({
+      album: middle(), lit: active(), turning: active() && media.playing, queued: Playback.queue.length > 0,
+      rings: orbits.map((o) => ({ t: o.t, heat: o.heat, scored: Boolean(o.score) })), at: active() ? playingAt : null, shown: shownAt(), progress,
+      grabbed: Boolean(seeking) || onMoon, held: 'dragging' in document.body.dataset, over: orreryEl.dataset.over || '',
+    }, orreryEl);
   }
 
   /** The orbit whose song the panel is showing: the one pointed at, else the one clicked, else the one playing. */
@@ -190,102 +136,93 @@
 
   function paintOrbits() {
     const shown = shownAt();
-    const rings = orbitsEl.querySelectorAll('.orbit:not(.is-stray)');
-    orbits.forEach((o, i) => {
-      const el = rings[i];
-      if (!el) return;
-      el.classList.toggle('is-unscored', !o.score);
-      el.classList.toggle('is-playing', i === playingAt);
-      el.classList.toggle('is-shown', i === shown && i !== playingAt);
-    });
     const o = orbits[shown];
     if (o) {
-      orbitsEl.setAttribute('aria-valuemin', '1');
-      orbitsEl.setAttribute('aria-valuemax', String(orbits.length));
-      orbitsEl.setAttribute('aria-valuenow', String(shown + 1));
-      orbitsEl.setAttribute('aria-valuetext', `${o.n}. ${o.title}${o.score ? `, scored ${o.score.r} out of 10` : ', not scored'}`);
+      orreryEl.setAttribute('aria-valuemin', '1');
+      orreryEl.setAttribute('aria-valuemax', String(orbits.length));
+      orreryEl.setAttribute('aria-valuenow', String(shown + 1));
+      orreryEl.setAttribute('aria-valuetext', `${o.n}. ${o.title}${o.score ? `, scored ${o.score.r} out of 10` : ', not scored'}`);
     }
   }
 
-  /** Put the moon where the song is: the lit arc runs from the top of the orbit to it. */
-  function placeMoon(jump = false) {
-    if (!active() || seeking) return;
-    const p = media.durationMs ? position() / media.durationMs : 0;
-    if (jump || p < lastP - 0.02 || Math.abs(p - lastP) > 0.05) {
-      svgEl.classList.add('is-jumping');
-      requestAnimationFrame(() => requestAnimationFrame(() => svgEl.classList.remove('is-jumping')));
-    }
-    lastP = p;
-    drawMoon(p);
-    const time = nowEl.querySelector('.nt-time[data-live]');
-    if (time) time.textContent = media.durationMs ? `${clock(position())} / ${clock(media.durationMs)}` : clock(position());
-  }
+  /** How far through the song it is, 0 to 1. The space asks every time it draws. */
+  const progress = () => (seeking ? seeking.p : media.durationMs ? position() / media.durationMs : 0);
+  const sayTime = (ms) => { const time = nowEl.querySelector('.nt-time[data-live]'); if (time) time.textContent = media.durationMs ? `${clock(ms)} / ${clock(media.durationMs)}` : clock(ms); };
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  function tick() { if (!active() || seeking) return; sayTime(position()); if (still.matches || Scene.rests) Scene.wake(); }
 
-  function drawMoon(p) {
-    const r = playingAt >= 0 ? orbits[playingAt].r : R_STRAY;
-    const round = 2 * Math.PI * r;
-    arcEl.setAttribute('r', r.toFixed(2));
-    arcEl.style.strokeDasharray = `${(p * round).toFixed(2)} ${round.toFixed(2)}`;
-    moonDot.setAttribute('cy', (C - r).toFixed(2));
-    moonHit.setAttribute('cy', (C - r).toFixed(2));
-    moonEl.style.transform = `rotate(${(p * 360).toFixed(3)}deg)`;
-  }
-
-  // Dragging the moon along its orbit moves through the song, when Eclipse is the one playing it.
+  // Pointing at an orbit names its song; clicking keeps it there. Dragging the
+  // moon along its orbit moves through the song, when Eclipse is the one playing it.
   let seeking = null; // { p }
-  const turnAt = (e) => {
-    const r = svgEl.getBoundingClientRect();
-    const angle = Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
-    return (angle < 0 ? angle + 2 * Math.PI : angle) / (2 * Math.PI);
-  };
-  moonHit.addEventListener('pointerdown', (e) => {
-    if (!active() || !media.canSeek || !media.durationMs || e.button !== 0) return;
-    e.preventDefault();
-    moonHit.setPointerCapture(e.pointerId);
-    seeking = { p: lastP };
-    svgEl.classList.add('is-seeking');
-  });
-  moonHit.addEventListener('pointermove', (e) => {
-    if (!seeking) return;
-    let p = turnAt(e);
-    // The top of the orbit is both the start and the end: the moon stops there instead of jumping across.
-    if (Math.abs(p - seeking.p) > 0.5) p = seeking.p > 0.5 ? 1 : 0;
-    seeking.p = p;
-    drawMoon(p);
-    const time = nowEl.querySelector('.nt-time[data-live]');
-    if (time) time.textContent = `${clock(p * media.durationMs)} / ${clock(media.durationMs)}`;
-  });
-  const endSeek = (e, go) => {
-    if (!seeking) return;
-    const p = Math.min(0.999, seeking.p);
-    seeking = null;
-    svgEl.classList.remove('is-seeking');
-    try { moonHit.releasePointerCapture(e.pointerId); } catch { /* already let go */ }
-    if (go && active() && media.durationMs) {
-      media = { ...media, positionMs: p * media.durationMs, receivedAt: Date.now() };
-      lastP = p;
-      Playback.seek(p * media.durationMs);
-    }
-    placeMoon(true);
-  };
-  moonHit.addEventListener('pointerup', (e) => endSeek(e, true));
-  moonHit.addEventListener('pointercancel', (e) => endSeek(e, false));
-
-  function renderLabel() {
-    const a = playingAlbum();
-    const src = artwork || (a && a.image) || '';
-    const letter = h('span', { class: 'cover-letter', text: ((active() && (media.album || media.title)) || '?').trim().charAt(0).toUpperCase() });
-    if (labelArt.dataset.src === src && labelArt.dataset.letter === letter.textContent) return;
-    labelArt.dataset.src = src;
-    labelArt.dataset.letter = letter.textContent;
-    const img = src && h('img', { src, alt: '', referrerpolicy: 'no-referrer' });
-    if (img) img.addEventListener('error', () => img.remove());
-    fill(labelArt, letter, img);
+  let onMoon = false;
+  const canSeek = () => active() && media.canSeek && media.durationMs;
+  const reach = (e) => (e.pointerType === 'mouse' ? 7 : 16);
+  function hoverOn(i, moon) {
+    if (hovered === i && onMoon === moon) return;
+    const song = hovered !== i; hovered = i; onMoon = moon;
+    if (song) { paintOrbits(); renderNow(true); }
+    stage();
   }
+  orreryEl.addEventListener('pointermove', (e) => {
+    if (seeking) {
+      let p = Scene.turnAt(e.clientX, e.clientY);
+      // The far side of the orbit is both the start and the end: the moon stops there instead of jumping across.
+      if (Math.abs(p - seeking.p) > 0.5) p = seeking.p > 0.5 ? 1 : 0;
+      seeking.p = p; sayTime(p * media.durationMs); Scene.wake();
+      return;
+    }
+    if (e.pointerType !== 'mouse') return;
+    const on = Scene.stageAt(e.clientX, e.clientY);
+    orreryEl.style.cursor = !on ? '' : on.moon && canSeek() ? 'grab' : on.record || orbits[on.ring] ? 'pointer' : '';
+    hoverOn(on && orbits[on.ring] ? on.ring : null, Boolean(on && on.moon && canSeek()));
+  });
+  orreryEl.addEventListener('pointerleave', () => { if (!seeking) hoverOn(null, false); });
+  let sought = false;
+  orreryEl.addEventListener('pointerdown', (e) => {
+    sought = false; if (e.button !== 0 || !canSeek()) return;
+    const on = Scene.stageAt(e.clientX, e.clientY, reach(e)); if (!on || !on.moon) return;
+    e.preventDefault(); orreryEl.setPointerCapture(e.pointerId);
+    seeking = { p: progress() }; orreryEl.classList.add('is-seeking'); stage();
+  });
+  const endSeek = (go) => {
+    if (!seeking) return;
+    const p = Math.min(0.999, seeking.p); seeking = null; sought = true; orreryEl.classList.remove('is-seeking');
+    if (go && canSeek()) { media = { ...media, positionMs: p * media.durationMs, receivedAt: Date.now() }; Playback.seek(p * media.durationMs); }
+    stage(); tick();
+  };
+  orreryEl.addEventListener('pointerup', () => endSeek(true));
+  orreryEl.addEventListener('pointercancel', () => endSeek(false));
+  orreryEl.addEventListener('touchmove', (e) => { if (seeking && e.cancelable) e.preventDefault(); }, { passive: false });
+  orreryEl.addEventListener('click', (e) => {
+    if (sought) { sought = false; return; }
+    const on = Scene.stageAt(e.clientX, e.clientY, e.pointerType === 'touch' ? 16 : 7); const m = middle();
+    if (on && on.record) { if (m && App.byId.has(m.id)) Drawer.open(m.id); return; }
+    if (!on || !orbits[on.ring]) return;
+    pinned = pinned === on.ring || on.ring === playingAt ? null : on.ring; paintOrbits(); renderNow(true); stage();
+  });
+
+  // The map on the horizon: point at a genre to light it, click to go there. (By keyboard, the Taste map's own tab.)
+  const onHorizon = (e) => (e.target.closest('button, a, input, iframe, .orrery, .now-col, .home-side, .home-lower') || 'dragging' in document.body.dataset ? null : Scene.horizonAt(e.clientX, e.clientY));
+  view.addEventListener('pointermove', (e) => { if (e.pointerType !== 'mouse') return; const w = onHorizon(e); Scene.point(w); view.style.cursor = w ? 'pointer' : ''; });
+  view.addEventListener('pointerleave', () => Scene.point(null));
+  view.addEventListener('click', (e) => { const w = onHorizon(e); if (w) Scene.visit(w); });
+
+  /** Put what belongs to the system, but is part of the page, where the space has it. */
+  function settle() {
+    if (App.active !== 'home') return;
+    Scene.settle();
+    const waiting = [...waitingEl.children]; const spots = Scene.rimSpots([...waiting.map((_, i) => 0.13 + i * 0.045), 0.5]); if (!spots.length) return;
+    waiting.forEach((el, i) => { el.style.left = `${spots[i][0].toFixed(1)}px`; el.style.top = `${spots[i][1].toFixed(1)}px`; });
+    hintNext.style.top = `${spots[waiting.length][1].toFixed(1)}px`;
+  }
+  new ResizeObserver(settle).observe(orreryEl);
+  document.addEventListener('eclipse:space', settle);
+  new MutationObserver(() => { if (App.active === 'home') stage(); }).observe(document.body, { attributes: true, attributeFilter: ['data-dragging'] });
+  new MutationObserver(stage).observe(orreryEl, { attributes: true, attributeFilter: ['data-over'] });
 
   // ------------------------------------------------------------ what's on
   async function command(action) {
-    if (action === 'playPause' && active()) { media = { ...media, playing: !media.playing, positionMs: position(), receivedAt: Date.now() }; setState(); renderNow(true); }
+    if (action === 'playPause' && active()) { media = { ...media, playing: !media.playing, positionMs: position(), receivedAt: Date.now() }; setState(); renderNow(true); stage(); }
     const res = await eclipse.media.command(action);
     if (!res.ok) toast(res.error || 'That didn’t work');
   }
@@ -358,7 +295,7 @@
         !live && pinned !== null && hovered === null
           ? h('span', { class: 'nt-links' },
             a && o && h('button', { class: 'link', 'data-fk': 'play-song', title: `Play ${a.title} from this song`, onclick: () => Playback.play({ id: a.id, from: shown }) }, 'Play it'),
-            h('button', { class: 'link', 'data-fk': 'unpin', onclick: () => { pinned = null; paintOrbits(); renderNow(true); } }, 'Back to what’s playing'))
+            h('button', { class: 'link', 'data-fk': 'unpin', onclick: () => { pinned = null; paintOrbits(); renderNow(true); stage(); } }, 'Back to what’s playing'))
           : h('span', { text: scoreNote })),
       rings);
   }
@@ -441,12 +378,12 @@
     return h('div', { class: 'now-empty' },
       h('h2', { text: media.status === 'loading' ? 'Listening for music' : 'Nothing playing' }),
       h('p', { text: TOUCH.matches ? 'Hold a record, then drop it here to play it, with a song on every orbit.' : WEB ? 'Drag a record here to play it, with a song on every orbit.' : 'Drag a record here to play it. Or play something in Spotify, a browser or Media Player and it takes its place, with a song on every orbit.' }),
-      lastRow);
+      lastRow,
+      mine && h('div', { class: 'now-actions' }, h('button', { class: 'button', 'data-fk': 'last-play', onclick: () => Playback.play({ id: mine.id }) }, 'Play it again')));
   }
 
   function setState() {
     view.dataset.state = !active() ? 'empty' : media.playing ? 'playing' : 'paused';
-    view.toggleAttribute('data-seek', active() && Boolean(media.canSeek));
   }
 
   // ---------------------------------------------------------------- Up next
@@ -473,20 +410,18 @@
         h('button', { class: 'link', 'data-fk': 'q-clear', onclick: () => Playback.clear() }, 'Clear')),
       h('ul', {}, rows.slice(0, TODO_LONG)),
       rows.length > TODO_LONG && h('p', { class: 'todo-sub', text: `And ${(rows.length - TODO_LONG).toLocaleString()} more after these.` })));
-    // Parked on the rim, clockwise from the top right, in the order they'll play.
+    // Parked on the rim, clockwise from the right, in the order they'll play. settle() puts them there.
     fill(waitingEl, q.slice(0, WAIT_SHOWN).map((item, i) => {
       const e = entry(item);
       if (!e) return null;
-      const angle = ((-62 + i * 13.5) * Math.PI) / 180;
       const img = e.a.image && h('img', { src: e.a.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
       if (img) img.addEventListener('error', () => img.remove());
       return h('button', {
         class: 'waiting-rec', title: `${i === 0 ? 'Next' : 'Up next'}: ${e.title}. Click to play it now.`, 'aria-label': `Play ${e.title} now`,
-        style: { left: `${(50 + (R_WAIT / 460) * 100 * Math.cos(angle)).toFixed(2)}%`, top: `${(50 + (R_WAIT / 460) * 100 * Math.sin(angle)).toFixed(2)}%` },
         onclick: () => Playback.jump(item.qid),
       }, img, h('i'));
     }), q.length > WAIT_SHOWN && h('span', { class: 'waiting-more', text: `+${q.length - WAIT_SHOWN}` }));
-    view.toggleAttribute('data-queued', q.length > 0);
+    settle();
   }
 
   // ----------------------------------------------------------- left to rate
@@ -561,15 +496,17 @@
         h('p', { class: 'todo-empty', text: 'Nothing rated yet. Search for an album in the bar at the top, or bring in ratings you already have.' }),
         h('div', { class: 'empty-actions' },
           h('button', { class: 'button button-primary', 'data-fk': 'search', onclick: () => $('find').focus() }, 'Search albums'),
-          h('button', { class: 'button', 'data-fk': 'import', onclick: () => App.show('import') }, 'Import ratings'))));
+          h('button', { class: 'button', 'data-fk': 'import', onclick: () => App.views.import.open('music') }, 'Import ratings'))));
       return;
     }
+    /** The album's cover, where its record lands when you come to Home. */
+    const landing = (a) => { const c = cover(a); c.dataset.slot = a.id; return c; };
     const wrap = h('div', { class: 'rises-wrap' },
       h('div', { class: 'rises' }, recent.map((a) => h('button', {
         class: `rise${isSingle(a) ? ' is-single' : ''}`, 'data-fk': `rise-${a.id}`, 'data-rec': a.id, title: `${a.title}, by ${a.artist}`,
         style: { '--up': (0.04 + (a.rating / 10) * 0.42).toFixed(3) }, onclick: () => Drawer.open(a.id),
       },
-      h('span', { class: 'rise-art' }, disc(), cover(a)),
+      h('span', { class: 'rise-art' }, disc(), landing(a)),
       h('span', { class: 'rise-text' },
         h('span', { class: 'rise-title', text: a.title }),
         h('span', { class: 'rise-artist', text: a.artist }),
@@ -589,82 +526,20 @@
   }
 
   // ------------------------------------------------------------- your taste
-  const SKY = { w: 300, h: 168, rx: 118, ry: 50 };
-
-  /** Every rated album as a star, pulled toward its genre families around the rim, like the Taste map in small. */
-  function skyStars(rated) {
-    const ring = Taste.RING;
-    const cx = SKY.w / 2; const cy = SKY.h / 2;
-    const stars = [];
-    for (const a of rated) {
-      let x = 0; let y = 0; let w = 0;
-      for (const g of a.genres.slice(0, 4)) {
-        const i = ring.indexOf(Taste.familyOf(g.name));
-        if (i === -1) continue;
-        const angle = -Math.PI / 2 + (i / ring.length) * Math.PI * 2;
-        x += Math.cos(angle) * g.w; y += Math.sin(angle) * g.w; w += g.w;
-      }
-      if (!w) continue;
-      const ja = hash(a.id) * Math.PI * 2; const jr = 0.06 + hash(`${a.id}r`) * 0.2;
-      stars.push({ a, x: cx + ((x / w) * 0.74 + Math.cos(ja) * jr) * SKY.rx, y: cy + ((y / w) * 0.74 + Math.sin(ja) * jr) * SKY.ry });
-    }
-    // Nudge overlapping stars apart, and keep them all inside the rim.
-    for (let pass = 0; pass < 40; pass++) {
-      for (let i = 0; i < stars.length; i++) {
-        for (let j = i + 1; j < stars.length; j++) {
-          const p = stars[i]; const q = stars[j];
-          const dx = q.x - p.x; const dy = q.y - p.y;
-          const d = Math.hypot(dx, dy) || 0.01;
-          if (d < 8) { const m = (8 - d) / d / 2; p.x -= dx * m; p.y -= dy * m; q.x += dx * m; q.y += dy * m; }
-        }
-      }
-      for (const p of stars) {
-        const ex = (p.x - cx) / (SKY.rx - 6); const ey = (p.y - cy) / (SKY.ry - 6);
-        const e = Math.hypot(ex, ey);
-        if (e > 1) { p.x = cx + ((p.x - cx) / e); p.y = cy + ((p.y - cy) / e); }
-      }
-    }
-    return stars;
-  }
-
   function renderTaste() {
     const rated = App.albums.filter((a) => a.rating);
     const head = h('div', { class: 'home-head' }, h('h2', { text: 'Your taste' }),
       rated.length >= 3 && h('button', { class: 'link', 'data-fk': 'profile', onclick: () => App.show('taste') }, 'Taste profile'));
     if (!rated.length) {
-      keepFocus(tasteEl, () => fill(tasteEl, head, h('p', { class: 'todo-empty', text: 'Every album you rate becomes a star here, placed by its genres. Rate a few and the sky fills in.' })));
+      keepFocus(tasteEl, () => fill(tasteEl, head, h('p', { class: 'todo-empty', text: 'Every album you rate joins the map behind your record, in orbit around its genre.' })));
       return;
     }
-    const cx = SKY.w / 2; const cy = SKY.h / 2;
-    const stars = skyStars(rated);
-    const here = playingAlbum();
-    const families = [...Taste.vector(rated.filter((a) => a.genres.length), 'family')].sort((a, b) => b[1] - a[1]).map(([f]) => f).filter((f) => f !== 'Other').slice(0, 3);
-    const named = [];
-    let sx = 0; let sy = 0; let sw = 0;
-    for (const p of stars) { const w = Math.max(0, p.a.rating - 4) ** 2 || 0.2; sx += p.x * w; sy += p.y * w; sw += w; }
-    const sky = h('svg', { viewBox: `0 0 ${SKY.w} ${SKY.h}`, role: 'img', 'aria-label': `${plural(stars.length, 'rated album')} as stars, grouped by genre` },
-      h('ellipse', { class: 'sky-rim', cx: String(cx), cy: String(cy), rx: String(SKY.rx), ry: String(SKY.ry) }),
-      stars.map((p) => h('circle', { class: 'sky-star', cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (0.7 + p.a.rating * 0.17).toFixed(2), 'fill-opacity': (0.16 + p.a.rating * 0.084).toFixed(2) })),
-      stars.filter((p) => here && p.a.id === here.id).map((p) => h('circle', { class: 'sky-here', cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: '6' })),
-      sw > 0 && h('g', { class: 'sky-center' },
-        h('circle', { cx: (sx / sw).toFixed(1), cy: (sy / sw).toFixed(1), r: '4.5' }),
-        h('circle', { cx: (sx / sw + 1.1).toFixed(1), cy: (sy / sw - 0.8).toFixed(1), r: '3.4', style: { fill: 'var(--color-bg)' } })),
-      families.map((f) => {
-        const angle = -Math.PI / 2 + (Taste.RING.indexOf(f) / Taste.RING.length) * Math.PI * 2;
-        const x = Math.max(2, Math.min(SKY.w - 2, cx + Math.cos(angle) * (SKY.rx + 8)));
-        let y = Math.max(10, Math.min(SKY.h - 3, cy + Math.sin(angle) * (SKY.ry + 12) + 4));
-        // Neighbouring families sit close on the rim: step a name clear of one already placed.
-        for (const q of named) if (Math.abs(q.x - x) < 76 && Math.abs(q.y - y) < 11) y = q.y + (y >= cy ? 11 : -11);
-        named.push({ x, y });
-        return h('text', { class: 'sky-family', x: x.toFixed(1), y: y.toFixed(1), 'text-anchor': Math.abs(Math.cos(angle)) < 0.35 ? 'middle' : Math.cos(angle) > 0 ? 'end' : 'start', text: f });
-      }));
     const avg = rated.reduce((s, a) => s + a.rating, 0) / rated.length / 2;
     const genres = Taste.groupBy(rated.filter((a) => a.genres.length), (a) => a.genres.slice(0, 4).map((g) => g.name)).sort((a, b) => b.count - a.count).slice(0, 3).map((g) => g.name);
     const mostly = genres.length ? ` Mostly ${genres.length > 1 ? `${genres.slice(0, -1).join(', ')} and ${genres[genres.length - 1]}` : genres[0]}.` : '';
     const counts = Array.from({ length: 10 }, (_, i) => rated.filter((a) => a.rating === i + 1).length);
     const max = Math.max(1, ...counts);
     keepFocus(tasteEl, () => fill(tasteEl, head,
-      h('button', { class: 'sky', 'data-fk': 'sky', title: 'Open the taste map', onclick: () => App.show('map') }, sky),
       h('p', { class: 'taste-line' }, h('strong', { text: rated.length.toLocaleString() }), ` album${rated.length === 1 ? '' : 's'} rated, `, h('strong', { text: avg.toFixed(2) }), ` stars on average.${mostly}`),
       h('div', { class: 'spread', role: 'img', 'aria-label': `How you rate: ${counts.map((c, i) => `${(i + 1) / 2} stars ${c}`).join(', ')}` },
         counts.map((c, i) => h('div', { class: 'spread-col', title: `${formatRating(i + 1)} stars: ${plural(c, 'album')}` },
@@ -677,10 +552,11 @@
   function renderSystem(force = false) {
     const a = playingAlbum();
     const sig = JSON.stringify([active(), media.status, media.trackKey, a && [a.id, a.tracks.map((t) => [t.title, t.ms]), a.trackScores], listen.id, listen.data && listen.data.tracks]);
-    if (force || sig !== systemSig) { systemSig = sig; layoutSystem(); } else placeMoon();
-    renderLabel();
+    if (force || sig !== systemSig) { systemSig = sig; layoutSystem(); }
     setState();
     renderNow();
+    stage();
+    settle();
   }
 
   /** The playing album's plays per song, for how bright each orbit is. */
@@ -699,7 +575,7 @@
     const res = await eclipse.listening.home();
     if (!res || !res.ok) return;
     info = res;
-    if (App.active === 'home') { renderTodo(); renderNow(); }
+    if (App.active === 'home') { renderTodo(); renderSystem(); }
   }, 200);
 
   /** Your friends: the song each has on, and what they rated last. Not there until you have one. */
@@ -719,7 +595,7 @@
   }
 
   // Arrow keys walk the orbits; Escape goes back to the playing song.
-  orbitsEl.addEventListener('keydown', (e) => {
+  orreryEl.addEventListener('keydown', (e) => {
     if (!orbits.length) return;
     const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
     if (step) {
@@ -733,10 +609,11 @@
     hovered = null;
     paintOrbits();
     renderNow(true);
+    stage();
   });
 
-  // The moon moves once a second while music plays and this screen is showing.
-  setInterval(() => { if (App.active === 'home' && active() && media.playing && !document.hidden) placeMoon(); }, 1000);
+  // The clock moves once a second while music plays and this screen is showing.
+  setInterval(() => { if (App.active === 'home' && active() && media.playing && !document.hidden) tick(); }, 1000);
 
   let lastAlbumId = null;
   function onMedia(state) {
@@ -752,7 +629,7 @@
   eclipse.media.onArtwork(({ trackKey, dataUrl }) => {
     if (trackKey && media.trackKey && trackKey !== media.trackKey) return;
     artwork = dataUrl || '';
-    if (App.active === 'home') renderLabel();
+    if (App.active === 'home') stage();
   });
   eclipse.media.get().then(({ state, artwork: art }) => {
     if (art && art.dataUrl) artwork = art.dataUrl;
@@ -762,7 +639,7 @@
   // Up next changed, or a record went over to another app.
   document.addEventListener('eclipse:queue', () => { if (App.active === 'home') { renderQueue(); renderSystem(); } });
   // The middle of the system plays a record now; out to the rim, it plays next. So does dropping it on the list.
-  Drag.zone(orreryEl, Drag.radial(orreryEl, 100 / C, 228 / C));
+  Drag.zone(orreryEl, Scene.dropAt);
   Drag.zone(queueEl, Drag.box(queueEl, 'next'));
   eclipse.library.onChange(() => loadInfo());
   Friends.onChange(() => { if (App.active === 'home') renderFriends(); });
@@ -771,6 +648,6 @@
 
   App.register('home', {
     update,
-    activate() { loadInfo(); loadListening(); placeMoon(true); },
+    activate() { loadInfo(); loadListening(); },
   });
 })();

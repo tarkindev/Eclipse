@@ -2,7 +2,7 @@
 
 /* global eclipse, App, Friends, h, toast, WEB */
 
-// Your account: the card at the top of Import & share (signing in, how sync
+// Your account: the card at the top of Settings (signing in, how sync
 // is doing, the owner's invite links), and the two questions that come with
 // it: what to do with a library that's already on a device you sign in on,
 // and whether it stays when you sign out.
@@ -12,7 +12,7 @@ const Account = (() => {
   let renaming = false;
   let waitingOn = '';   // the button whose answer is on its way
   let greeted = false;
-  let pointed = false;  // Import & share has been opened for an invite or a sign-in that went wrong
+  let pointed = false;  // Settings has been opened for an invite or a sign-in that went wrong
   let invitesAt = 0;    // when the invite list was last asked for
   const listeners = new Set();
 
@@ -149,7 +149,7 @@ const Account = (() => {
         h('button', { class: 'button', disabled: Boolean(waitingOn), onclick: () => act('invite', () => eclipse.account.invite()) }, waitingOn === 'invite' ? 'Making…' : 'Make an invite link')));
   }
 
-  /** The card for Import & share, or null where this Eclipse has no accounts. */
+  /** The card for Settings, or null where this Eclipse has no accounts. */
   function card() {
     if (!info || !info.available) return null;
     const a = info.account;
@@ -205,9 +205,17 @@ const Account = (() => {
     for (const fn of listeners) fn(force);
   }
 
+  /** Your picture (or initial) on the Settings button, once you're signed in. */
+  const button = document.getElementById('me'); const plain = [...button.childNodes]; let worn = '';
+  function wear() {
+    const a = info.account; const now = a ? `${a.picture || ''}|${a.name}` : ''; if (now === worn) return;
+    worn = now; button.replaceChildren(...(a ? [face(a)] : plain)); button.title = a ? `Settings, signed in as ${a.name}` : 'Settings';
+  }
+
   function take(next) {
     const was = info;
     info = next;
+    wear();
     if (info.asking && sheet.dataset.for !== 'asking') ask();
     else if (!info.asking && sheet.dataset.for === 'asking') sheet.close();
     // Just signed in: say so. (The web app comes back from signing in as a fresh page.)
@@ -216,7 +224,7 @@ const Account = (() => {
     // Arriving by an invite link, or back from a sign-in that didn't work: open the screen where signing in is.
     if (!pointed && info.available && !info.account && (info.invited || info.notice)) {
       pointed = true;
-      if (App.started) App.show('import'); else App.first = 'import'; // before the first screen is up, it becomes the first
+      if (App.started) App.views.import.open('account'); else App.first = 'import'; // before the first screen is up, it becomes the first
     }
     changed();
   }
