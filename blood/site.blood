@@ -1,0 +1,861 @@
+/// What Eclipse's site decides: which changes it takes, what a friend is shown, what is playing now, and what the
+/// /eclipse command in Discord answers in words. The database, the requests and the cookies are the site's own (cloud/).
+namespace eclipse
+
+/// An answer that refuses: the status, words the app can show, and a short name the app can tell it by.
+fn refuse(status: f64, why: str, code: str) -> Val {
+    let v = obj()
+    v.set("refuse", list([n(status), s(why), s(code)]))
+    v
+}
+
+/// Text from outside, kept on one line with nothing unprintable in it, trimmed and cut.
+pub fn tidy(t: str, max: u64) -> str {
+    let out = std.text.with_capacity(t.len())
+    let from: u64 = 0
+    let gap = false
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 32 || c == 127 {
+            if !gap { out.push(t[from..i]); out.push(" ") }
+            gap = true
+        } else {
+            if gap { from = i }
+            gap = false
+        }
+    }
+    if !gap { out.push(t[from..t.len()]) }
+    cut(trim(out), max).to_owned()
+}
+
+fn told(v: Val, key: str, max: u64) -> str { tidy(v.at(key).or_blank(), max) }
+
+/// An address on the web a picture can be shown from, or nothing.
+pub fn web_address(v: Val, max: u64) -> str {
+    let t = v.or_empty()
+    if t.len() < 10 || std.text.ascii_lower_str(std.text.concat(cut(t, 8), "")) != "https://" { return "" }
+    let i: u64 = 8
+    while i < t.len() && (std.text.is_ascii_alnum(t.byte(i)) || t.byte(i) == '.' || t.byte(i) == '-') { i += 1 }
+    if i == 8 || i == t.len() || t.byte(i) != '/' { return "" }
+    std.text.concat(cut(t, max), "")
+}
+
+/// A whole number from 0 to `most`.
+fn whole(x: f64, most: f64) -> f64 { max(0.0, min(most, round(or0(x)))) }
+fn or_null(x: f64) -> Val { if or0(x) == 0.0 { null() } else { n(x) } }
+
+/// A part's text, read: an object or a list, or nothing.
+fn read_part(t: Val) -> Val needs { Host } {
+    if t.nil() { return null() }
+    let v = Val.parse(std.bytes.of_str(t.str_of())) catch { _ => return null() }
+    if v.is_obj() || v.is_list() { v } else { null() }
+}
+
+// ---------------------------------------------------------------------------
+// How things are written: the ids, codes and keys the site is given
+// ---------------------------------------------------------------------------
+
+fn made_of(t: str, least: u64, most: u64, extra: str) -> bool {
+    if t.len() < least || t.len() > most { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        let ok = false
+        for k in 0..extra.len() { if extra.byte(k) == c { ok = true } }
+        if !ok { return false }
+    }
+    true
+}
+fn hex(t: str, size: u64) -> bool {
+    if t.len() != size { return false }
+    for i in 0..t.len() { if !std.text.is_ascii_hexdigit(t.byte(i)) { return false } }
+    true
+}
+fn no_capitals(t: str) -> bool { for i in 0..t.len() { if std.text.is_ascii_upper(t.byte(i)) { return false } }; true }
+fn all_digits(t: str, least: u64, most: u64) -> bool {
+    if t.len() < least || t.len() > most { return false }
+    for i in 0..t.len() { if !std.text.is_ascii_digit(t.byte(i)) { return false } }
+    true
+}
+/// The Windows app comes back to an address on its own computer, and nowhere else.
+fn app_back(t: str) -> bool {
+    let head = "http://127.0.0.1:"
+    let tail = "/callback"
+    if !t.starts_with(head) || !t.ends_with(tail) || t.len() < head.len() + tail.len() { return false }
+    all_digits(t[head.len()..t.len() - tail.len()], 2, 5)
+}
+/// A cover's file name: 24 hex digits and what kind of picture it is.
+fn cover_type(t: str) -> str {
+    if t.len() < 28 || !hex(t[0..24], 24) || !no_capitals(t[0..24]) { return "" }
+    match t[24..t.len()] { ".jpg" => "image/jpeg", ".png" => "image/png", ".webp" => "image/webp", _ => "" }
+}
+
+pub fn well_formed(kind: str, t: str) -> bool {
+    match kind {
+        "device" => hex(t, 8) && no_capitals(t)
+        "code" => made_of(t, 10, 40, "_-")
+        "account" => made_of(t, 8, 40, "_-")
+        "art" => made_of(t, 1, 24, "") && no_capitals(t)
+        "discord" => all_digits(t, 5, 25)
+        "key" => hex(t, 64)
+        "signature" => hex(t, 128)
+        "challenge" => made_of(t, 43, 43, "_-")
+        "app" => app_back(t)
+        "id" => made_of(t, 1, 100, "_ .:|+@-")
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
+const SYNCED: [str; 7] = ["album", "profile", "wrapped", "log", "history", "spotify", "pref"]
+/// A part's text; the database takes 2 MB a row.
+const MAX_PART: u64 = 1800000
+/// A device's clock may run this far ahead, no further.
+const AHEAD_MS: f64 = 60000.0
+
+/// One change a device sent, [kind, id, part, when, text], as it is kept.
+pub fn checked_change(it: Val) -> Val needs { Host } {
+    let kind = it.nth(0)
+    let id = it.nth(1).str_of()
+    let part = it.nth(2).str_of()
+    let named = made_of(id, 1, 120, "_ .:|+@-") && made_of(part, 1, 120, "_ .:|+@-")
+    if !(kind.kind is .Str) || !one_of(kind.text, SYNCED) || !named { return refuse(400.0, "Not something Eclipse syncs.", "") }
+    let text = it.nth(4)
+    if !(text.kind is .Str) || units(text.text) > MAX_PART { return refuse(413.0, "That part is too large to sync.", "") }
+    let at = round(it.nth(3).num())
+    if !(at > 0.0) { return refuse(400.0, "A change needs its time.", "") }
+    list([kind, s(id), s(part), n(min(at, Host.now() + AHEAD_MS)), text])
+}
+
+/// The changes in a request's body, checked, as the text the database is given: how many, a new line, then the list.
+/// Or "!", the status and why not.
+fn changes(body: [u8]) -> str needs { Host } {
+    let b = Val.parse(body) catch { _ => return "!400\nExpected JSON." }
+    let items = b.at("items")
+    if !items.is_list() || items.count() > 2000 { return "!400\nExpected a list of changes." }
+    let out = list([])
+    for it in items.vals {
+        let c = checked_change(it)
+        if c.sub("refuse") is .Some(r) { return "!${r.nth(0).str_of()}\n${r.nth(1).text}" }
+        out.add(c)
+    }
+    let text = json_answer(out)
+    "${out.count()}\n${text[1..text.len()]}"
+}
+
+/// How many of the parts found go in one answer, by how long each is (null: it goes without its text).
+fn that_fit(sizes: [Val]) -> f64 {
+    let bytes: f64 = 0.0
+    let k: f64 = 0.0
+    for size in sizes {
+        if k >= 400.0 || bytes > 262144.0 { break }
+        k += 1.0
+        bytes += size.num0()
+    }
+    k
+}
+
+// ---------------------------------------------------------------------------
+// What's playing
+// ---------------------------------------------------------------------------
+
+const MINUTE: f64 = 60000.0
+
+/// A device's report, kept as it will be shown. `at` is when the position was true, by this site's clock.
+pub fn playing_song(p: Val, sent: Val, now: f64) -> Val {
+    let title = told(p, "title", 300)
+    if title.len() == 0 { return null() }
+    let day = 24.0 * 60.0 * MINUTE
+    let long = whole(p.f("durationMs"), day)
+    let when = sent.num0()
+    let took = p.f0("receivedAt")
+    let age = max(0.0, min(day, when - (if took != 0.0 { took } else { when })))
+    let v = obj()
+    v.set("title", s(title))
+    v.set("artist", s(told(p, "artist", 300)))
+    v.set("album", s(told(p, "album", 300)))
+    v.set("albumArtist", s(told(p, "albumArtist", 300)))
+    v.set("app", s(told(p, "app", 60)))
+    v.set("image", s(web_address(p.at("image"), 600)))
+    // Whether the device knows it for music (it names an album, or the library has it): a video in a browser isn't friends' business.
+    v.set("music", b(p.on("music")))
+    v.set("playing", b(p.on("playing")))
+    v.set("positionMs", n(whole(p.f("positionMs"), if long > 0.0 { long } else { day })))
+    v.set("durationMs", n(long))
+    v.set("at", n(now - age))
+    v
+}
+
+/// Whether a report still stands: nothing says a device stopped when it is simply switched off. A song with no length, or
+/// one paused, is forgotten 15 minutes after it was last said; one with a length, 2 minutes after it would have ended.
+fn stands(song: Val, t: f64, now: f64) -> bool {
+    if song.on("playing") && song.on("durationMs") { return now < song.f("at") + (song.f("durationMs") - song.f("positionMs")) + 2.0 * MINUTE }
+    now - t < 15.0 * MINUTE
+}
+
+/// Of a person's devices, the one to show: one that is playing before one that is paused, then the latest.
+/// `heard` leaves only music that is playing, which is all that is shown to anyone else.
+pub fn device_to_show(rows: [Val], now: f64, heard: bool) -> Val needs { Host } {
+    let best = null()
+    let best_t = 0.0
+    for r in rows {
+        let song = read_part(r.at("v"))
+        if song.nil() || (heard && !(song.on("playing") && song.on("music"))) || !stands(song, r.f("t"), now) { continue }
+        let better = best.nil() || (song.on("playing") && !best.on("playing")) || (song.on("playing") == best.on("playing") && r.f("t") > best_t)
+        if !better { continue }
+        song.set("device", r.at("device"))
+        song.set("artKey", r.at("art_key"))
+        best_t = r.f("t")
+        best = song
+    }
+    best
+}
+
+/// A device's report: what to keep for it ({ song, artKey }; no song when nothing plays).
+fn report(b: Val, now: f64) -> Val {
+    if !well_formed("device", b.at("device").str_of()) { return refuse(400.0, "Which device?", "") }
+    let v = obj()
+    v.set("song", playing_song(b.at("playing"), b.at("sent"), now))
+    let key = b.t("artKey")
+    v.set("artKey", s(if well_formed("art", key) { key } else { "" }))
+    v
+}
+
+/// What a person's device is told: what their other devices play, who their friends are, and what those play.
+fn live_answer(a: Val, now: f64) -> Val needs { Host } {
+    let v = obj()
+    v.set("now", n(now))
+    v.set("share", b(a.at("me").nth(0).on("share_playing")))
+    v.set("link", s(a.at("link").nth(0).t("code")))
+    v.set("playing", device_to_show(a.items("mine"), now, false))
+    let friends = list([])
+    for f in a.items("friends") {
+        let one = obj()
+        for key in ["id", "name", "picture", "since", "rev"] { one.set(key, f.at(key)) }
+        let theirs: Vec<Val> = []
+        // A friend's song only while it plays, only while they share it, and only when it is known to be music.
+        if f.on("share_playing") { for r in a.items("theirs") { if r.t("account") == f.t("id") { theirs.push(r.clone()) } } }
+        let p = device_to_show(theirs, now, true)
+        if p.nil() { one.set("playing", null()) } else {
+            let song = obj()
+            for key in ["title", "artist", "album", "image", "device", "artKey"] { song.set(key, p.at(key)) }
+            one.set("playing", song)
+        }
+        friends.add(one)
+    }
+    v.set("friends", friends)
+    v
+}
+
+// ---------------------------------------------------------------------------
+// A friend's albums
+// ---------------------------------------------------------------------------
+
+/// A picture kept on the person's own devices can't be shown; the one found for the album can.
+fn shown_cover(o: Val) -> str { let t = web_address(o.at("image"), 600); if t.len() > 0 { t } else { web_address(o.at("autoImage"), 600) } }
+
+fn mbid_of(v: Val) -> Val {
+    let t = v.or_empty()
+    if t.len() != 36 { return s("") }
+    for i in 0..36 { if !std.text.is_ascii_hexdigit(t.byte(i)) && t.byte(i) != '-' { return s("") } }
+    s(t)
+}
+
+/// What a friend is shown of a part of an album. Anything not named here stays with its owner.
+pub fn shown_part(part: str, o: Val) -> Val {
+    let v = obj()
+    match part {
+        "info" => {
+            v.set("title", s(told(o, "title", 300)))
+            v.set("artist", s(told(o, "artist", 300)))
+            v.set("year", or_null(o.f("year")))
+            v.set("type", s(told(o, "type", 60)))
+            v.set("mbid", mbid_of(o.at("mbid")))
+        }
+        "rating" => { v.set("rating", or_null(o.f("rating"))); v.set("ratedAt", or_null(o.f("ratedAt"))) }
+        "genres" => {
+            let kept = list([])
+            let k: u64 = 0
+            for g in o.items("genres") {
+                k += 1
+                if k > 12 { break }
+                let name = told(g, "name", 60)
+                if name.len() == 0 { continue }
+                let w = g.f0("w")
+                let one = obj()
+                one.set("name", s(name))
+                one.set("w", n(if w == 0.0 { 1.0 } else { w }))
+                kept.add(one)
+            }
+            v.set("genres", kept)
+        }
+        "cover" => v.set("image", s(shown_cover(o)))
+        _ => {}
+    }
+    v
+}
+
+/// What changed in a friend's albums, from the rows found: up to 300, the number to ask after next, and whether there is more.
+fn friend_albums(rows: [Val], rev: f64, after: f64) -> Val needs { Host } {
+    let more = rows.len() > 300
+    let items = list([])
+    let last = 0.0
+    let k: u64 = 0
+    for r in rows {
+        if k == 300 { break }
+        k += 1
+        last = r.f("rev")
+        let part = r.t("part")
+        let o = if part == "gone" { obj() } else { read_part(r.at("v")) }
+        if !o.nil() { items.add(list([r.at("id"), r.at("part"), r.at("t"), shown_part(part, o)])) }
+    }
+    let v = obj()
+    // With nothing more to send, the friend's own count is where to ask from next, however much else of theirs changed meanwhile.
+    v.set("rev", n(if more { last } else { max(max(rev, last), after) }))
+    v.set("more", b(more))
+    v.set("items", items)
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Signing in
+// ---------------------------------------------------------------------------
+
+/// Who Discord or Google says somebody is: { subject, name, picture }, or nothing when it named nobody.
+fn person(provider: str, u: Val) -> Val {
+    let id = if provider == "google" { u.t("sub") } else { u.t("id") }
+    if id.len() == 0 || (provider == "discord" && !well_formed("discord", id)) { return null() }
+    let name = match provider {
+        "discord" => if u.on("global_name") { u.t("global_name") } else { u.t("username") }
+        "google" => if u.on("name") { u.t("name") } else { u.t("given_name") }
+        _ => u.t("name")
+    }
+    let picture = match provider {
+        "discord" => if u.on("avatar") { "https://cdn.discordapp.com/avatars/${id}/${u.t("avatar")}.png?size=128" } else { "" }
+        "google" => u.t("picture")
+        _ => ""
+    }
+    let shown = tidy(name, 60)
+    let v = obj()
+    v.set("subject", s(tidy(id, 100)))
+    v.set("name", s(if shown.len() > 0 { shown } else { "Listener" }))
+    v.set("picture", s(web_address(s(picture), 500)))
+    v
+}
+
+/// The token in an Authorization header.
+fn bearer(t: str) -> str { if t.starts_with("Bearer ") && made_of(t[7..t.len()], 20, 100, "_-") { std.text.concat(t[7..t.len()], "") } else { "" } }
+
+/// A cookie by its name, from a Cookie header.
+fn cookie_in(header: str, name: str) -> str {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= header.len() {
+        if i == header.len() || header.byte(i) == ';' {
+            let part = header[from..i]
+            let k: u64 = 0
+            while k < part.len() && part.byte(k) != '=' { k += 1 }
+            if k > 0 && k < part.len() && trim(part[0..k]) == name { return trimmed(part[k + 1..part.len()]) }
+            from = i + 1
+        }
+        i += 1
+    }
+    ""
+}
+
+/// A cookie only this site's own requests carry, that the page's scripts can't read.
+fn cookie_set(name: str, value: str, age: str, path: str, secure: bool) -> str {
+    "${name}=${value}; Path=${path}; Max-Age=${age}; HttpOnly; SameSite=Lax${if secure { "; Secure" } else { "" }}"
+}
+
+// ---------------------------------------------------------------------------
+// Discord: a person's albums as their devices last synced them
+// ---------------------------------------------------------------------------
+
+struct Shared {
+    id: str
+    title: str = ""
+    artist: str = ""
+    key: str = ""
+    year: Val = Val {}
+    rating: f64 = 0.0
+    rated_at: f64 = 0.0
+    genres: Vec<str> = []
+    image: str = ""
+    review: str = ""
+    gone: f64 = 0.0
+    yours: f64 = 0.0
+}
+
+fn Shared.read(mut a: Shared, part: str, o: Val) {
+    match part {
+        "info" => {
+            a.title = told(o, "title", 300)
+            a.artist = told(o, "artist", 300)
+            a.key = told(o, "key", 400)
+            a.year = or_null(o.f("year"))
+        }
+        "rating" => { a.rating = whole(o.f("rating"), 10.0); a.rated_at = o.f0("ratedAt") }
+        "genres" => {
+            a.genres = []
+            let k: u64 = 0
+            for g in o.items("genres") {
+                k += 1
+                if k > 12 { break }
+                let name = told(g, "name", 60)
+                if name.len() > 0 { a.genres.push(name) }
+            }
+        }
+        "cover" => a.image = shown_cover(o)
+        "review" => a.review = told(o, "review", 5000)
+        _ => {}
+    }
+}
+
+/// The key albums are matched by.
+fn Shared.matched(a: Shared) -> str needs { Host } { if a.key.len() > 0 { a.key.clone() } else { album_key(a.artist, a.title) } }
+
+fn shared_albums(rows: [Val]) -> Vec<Shared> needs { Host } {
+    let all: Vec<Shared> = []
+    let at = Map.new<str, u64>()
+    for r in rows {
+        let id = r.t("id")
+        let i = at.lookup(id) ?? all.len()
+        if i == all.len() { at.insert(id.clone(), i); all.push(Shared { id: id.clone() }) }
+        let part = r.t("part")
+        let t = r.f0("t")
+        if part == "gone" { all[i].gone = t }
+        // Parts only the person changes: one of these newer than an album's removal means it is still theirs (as in sync.blood).
+        if part == "rating" || part == "review" || part == "songs" { all[i].yours = max(all[i].yours, t) }
+        let o = read_part(r.at("v"))
+        if !o.nil() { all[i].read(part, o) }
+    }
+    all.retain({ a => a.title.len() > 0 && a.artist.len() > 0 && !(a.gone != 0.0 && a.yours <= a.gone) })
+    all
+}
+
+/// What the database is asked for when something is typed: it narrows roughly, and `found_albums` checks the names.
+fn like_typed(typed: Val) -> str needs { Host } {
+    let q = fold(tidy(typed.or_blank(), 80))
+    let out = "%"
+    let from: u64 = 0
+    for i in 0..q.len() { if q.byte(i) == '\\' || q.byte(i) == '%' || q.byte(i) == '_' { out.push(q[from..i]); out.push("\\"); from = i } }
+    out.push(q[from..q.len()])
+    out.push("%")
+    out
+}
+
+/// Rated albums whose title or artist has what was typed, in the order given.
+fn found_albums(rows: [Val], typed: Val, most: f64) -> Vec<Shared> needs { Host } {
+    let q = fold(tidy(typed.or_blank(), 80))
+    let out: Vec<Shared> = []
+    for r in rows {
+        let info = read_part(r.at("v"))
+        let rated = read_part(r.at("rated"))
+        if info.nil() || !(rated.f("rating") > 0.0) { continue }
+        let a = Shared { id: r.t("id") }
+        a.read("info", info)
+        a.read("rating", rated)
+        if a.title.len() == 0 || a.artist.len() == 0 { continue }
+        if q.len() > 0 && !fold("${a.title} ${a.artist}").contains(q) { continue }
+        out.push(a)
+        if out.len().to_f64() >= most { break }
+    }
+    out
+}
+
+fn brief(a: Shared) -> Val {
+    let v = obj()
+    v.set("id", s(a.id))
+    v.set("title", s(a.title))
+    v.set("rating", n(a.rating))
+    v
+}
+
+/// The album a command names: the one picked, or the first that has what was typed.
+fn album_asked(typed: str, picked: Val, found: Val) -> Val needs { Host } {
+    let hits = shared_albums(picked.vals)
+    if hits.len() == 0 { hits = found_albums(found.vals, s(typed), 1.0) }
+    if hits.len() == 0 {
+        return refuse(404.0, if typed.len() > 0 { "No album you\u{2019}ve rated matches \u{201c}${clip(typed, 80)}\u{201d}. Pick one from the suggestions as you type." } else { "Which album?" }, "")
+    }
+    if hits[0].rating == 0.0 { return refuse(400.0, "Rate ${clip(hits[0].title, 100)} in Eclipse to share it.", "") }
+    brief(hits[0])
+}
+
+/// The suggestions as an album's name is typed.
+fn album_choices(rows: [Val], typed: Val) -> Val needs { Host } {
+    let out = list([])
+    for a in found_albums(rows, typed, 25.0) {
+        if units(a.id) > 100 { continue }
+        let v = obj()
+        v.set("name", s(clip("${a.title} \u{b7} ${a.artist}", 100)))
+        v.set("value", s(a.id))
+        out.add(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Discord: the answer in words, for when no Eclipse is open to draw the card
+// ---------------------------------------------------------------------------
+
+const RATING_WORDS: [str; 11] = ["", "Awful", "Bad", "Poor", "Weak", "Okay", "Decent", "Good", "Great", "Excellent", "Masterpiece"]
+
+/// Cut to a length, with "…" where it was cut.
+pub fn clip(t: str, max: u64) -> str {
+    if units(t) <= max { return t.clone() }
+    let kept = cut(t, max - 1)
+    std.text.concat(kept[0..back_space(kept, kept.len())], "\u{2026}")
+}
+
+/// Words as Discord shows them plainly: its own marks (bold, links and so on) written out.
+pub fn plainly(t: str) -> str {
+    let out = std.text.with_capacity(t.len() + 8)
+    let from: u64 = 0
+    for i in 0..t.len() {
+        let mark = match t.byte(i) { '\\' | '*' | '_' | '~' | '`' | '|' | '[' | ']' | '(' | ')' | '<' | '>' | '#' => true, _ => false }
+        if mark { out.push(t[from..i]); out.push("\\"); from = i }
+    }
+    out.push(t[from..t.len()])
+    out
+}
+
+fn stars(rating: f64) -> str {
+    let out = ""
+    let k = rating.to_u64()
+    for _ in 0..k / 2 { out.push("\u{2605}") }
+    if k % 2 == 1 { out.push("\u{bd}") }
+    out
+}
+fn out_of_5(rating: f64) -> str { num_text(rating / 2.0) }
+
+/// A count as people write it: 1,234.
+pub fn grouped(x: u64) -> str {
+    let t = num_text(x.to_f64())
+    let out = ""
+    for i in 0..t.len() {
+        if i > 0 && (t.len() - i) % 3 == 0 { out.push(",") }
+        out.push(t[i..i + 1])
+    }
+    out
+}
+fn albums_counted(x: u64) -> str { "${grouped(x)} ${if x == 1 { "album" } else { "albums" }}" }
+
+fn embed(title: str) -> Val { let e = obj(); e.set("title", s(clip(title, 250))); e }
+fn author(name: str) -> Val { let v = obj(); v.set("name", s(clip(name, 250))); v }
+fn thumbnail(url: str) -> Val { let v = obj(); v.set("url", s(url)); v }
+fn footer(extra: str) -> Val { let v = obj(); v.set("text", s(if extra.len() > 0 { "${extra} \u{b7} Eclipse" } else { "Eclipse" })); v }
+fn field(name: str, value: str, inline: bool) -> Val {
+    let v = obj()
+    v.set("name", s(name))
+    v.set("value", s(value))
+    if inline { v.set("inline", b(true)) }
+    v
+}
+fn message(move e: Val) -> Val { let v = obj(); v.set("embeds", list([e])); v }
+
+/// The parts of a text that say something, a line each.
+fn lines(parts: [str]) -> str {
+    let out = ""
+    for p in parts { if p.len() > 0 { if out.len() > 0 { out.push("\n") }; out.push(p) } }
+    out
+}
+
+fn album_words(name: str, wanted: str, with_review: bool, rows: [Val]) -> Val needs { Host } {
+    for a in shared_albums(rows) {
+        if a.id != wanted { continue }
+        if a.rating == 0.0 { return refuse(400.0, "Rate ${clip(a.title, 100)} in Eclipse to share it.", "") }
+        let e = obj()
+        e.set("author", author("${name}\u{2019}s rating"))
+        e.set("title", s(clip(a.title, 250)))
+        e.set("description", s(lines([
+            "by ${plainly(clip(a.artist, 300))}",
+            "${stars(a.rating)}  ${RATING_WORDS[a.rating.to_u64()]}, ${out_of_5(a.rating)} out of 5",
+            if with_review && a.review.len() > 0 { "\n\u{201c}${plainly(clip(a.review, 1500))}\u{201d}" } else { "" },
+        ])))
+        if a.image.len() > 0 { e.set("thumbnail", thumbnail(a.image)) }
+        let about = if a.year.nil() { "" } else { a.year.str_of() }
+        let k: u64 = 0
+        for g in a.genres { if k == 2 { break }; k += 1; if about.len() > 0 { about.push(", ") }; about.push(g) }
+        e.set("footer", footer(about))
+        return message(e)
+    }
+    refuse(404.0, "That album isn\u{2019}t in your library any more.", "")
+}
+
+fn taste_words(name: str, rows: [Val]) -> Val needs { Host } {
+    let rated = shared_albums(rows)
+    rated.retain({ a => a.rating != 0.0 })
+    if rated.len() < 3 {
+        return refuse(400.0, "Rate at least 3 albums in Eclipse to share your taste${if rated.len() > 0 { " (you have ${rated.len()})" } else { "" }}.", "")
+    }
+    let counts: Vec<(str, u64)> = []
+    let at = Map.new<str, u64>()
+    let sum = 0.0
+    for a in rated {
+        sum += a.rating
+        let k: u64 = 0
+        for g in a.genres {
+            if k == 4 { break }
+            k += 1
+            let i = at.lookup(g) ?? counts.len()
+            if i == counts.len() { at.insert(g.clone(), i); counts.push((g.clone(), 1)) } else { counts[i].1 += 1 }
+        }
+    }
+    counts.sort_by({ x, y => if x.1 != y.1 { if x.1 > y.1 { .Less } else { .Greater } } else if x.0 < y.0 { .Less } else { .Greater } })
+    let total = rated.len()
+    rated.sort_by({ x, y => if x.rating != y.rating { by(y.rating, x.rating) } else { by(y.rated_at, x.rated_at) } })
+    let e = embed("${name}\u{2019}s taste")
+    let mean = ""
+    std.text.push_f64(mut mean, sum / total.to_f64() / 2.0, 2)
+    e.set("description", s("**${albums_counted(total)}** rated \u{b7} **${mean}\u{2605}** on average"))
+    let fields = list([])
+    let genres: Vec<str> = []
+    for c in counts { if genres.len() == 5 { break }; genres.push("${plainly(c.0)} (${c.1})") }
+    if genres.len() > 0 { fields.add(field("Top genres", lines(genres), true)) }
+    let best: Vec<str> = []
+    let cover = ""
+    for a in rated {
+        if best.len() == 5 { break }
+        best.push("${stars(a.rating)} ${plainly(clip(a.title, 80))}, by ${plainly(clip(a.artist, 60))}")
+        if cover.len() == 0 { cover = a.image.clone() }
+    }
+    fields.add(field("Highest rated", clip(lines(best), 1000), true))
+    e.set("fields", fields)
+    if cover.len() > 0 { e.set("thumbnail", thumbnail(cover)) }
+    e.set("footer", footer(""))
+    message(e)
+}
+
+/// Of a friend, only what friends are shown anywhere: albums with ratings.
+fn match_words(name: str, other: str, my_rows: [Val], their_rows: [Val]) -> Val needs { Host } {
+    let mine = shared_albums(my_rows)
+    let theirs = shared_albums(their_rows)
+    let at = Map.new<str, u64>()
+    for i in 0..theirs.len() { at.insert(theirs[i].matched(), i) }
+    let both: Vec<(u64, u64, f64)> = []
+    let shared: u64 = 0
+    let cover = ""
+    for i in 0..mine.len() {
+        let .Some(j) = at.lookup(mine[i].matched()) else { continue }
+        shared += 1
+        if shared == 1 { cover = mine[i].image.clone() }
+        if mine[i].rating != 0.0 && theirs[j].rating != 0.0 { both.push((i, j, mine[i].rating + theirs[j].rating)) }
+    }
+    both.sort_by({ x, y => by(y.2, x.2) })
+    if both.len() > 0 { cover = mine[both[0].0].image.clone() }
+    let e = embed("${name} & ${other}")
+    e.set("description", s("**${albums_counted(shared)}** in common \u{b7} **${grouped(both.len())}** rated by both"))
+    let fields = list([])
+    if both.len() > 0 {
+        let love: Vec<str> = []
+        for x in both {
+            if love.len() == 5 { break }
+            love.push("${plainly(clip(mine[x.0].title, 70))}, by ${plainly(clip(mine[x.0].artist, 50))}: ${stars(mine[x.0].rating)} and ${stars(theirs[x.1].rating)}")
+        }
+        fields.add(field("We both love", clip(lines(love), 1000), false))
+    }
+    e.set("fields", fields)
+    if cover.len() > 0 { e.set("thumbnail", thumbnail(cover)) }
+    e.set("footer", footer("Taste match"))
+    message(e)
+}
+
+/// `picture`: the one the playing device sent, when there is one ("attachment://…").
+fn playing_words(name: str, song: Val, wanted: str, rows: [Val], picture: str) -> Val needs { Host } {
+    let rating = 0.0
+    let cover = ""
+    if wanted.len() > 0 { for a in shared_albums(rows) { if a.id == wanted { rating = a.rating; cover = a.image.clone() } } }
+    let e = obj()
+    e.set("author", author("${name} is playing"))
+    e.set("title", s(clip(song.t("title"), 250)))
+    let about = lines([
+        if song.on("artist") { "by ${plainly(clip(song.t("artist"), 300))}" } else { "" },
+        if song.on("album") { "on ${plainly(clip(song.t("album"), 300))}" } else { "" },
+        if rating > 0.0 { "${stars(rating)}  the album, ${out_of_5(rating)} out of 5" } else { "" },
+    ])
+    if about.len() > 0 { e.set("description", s(about)) }
+    // The song's own picture when any device can load it by its address, then the one the playing device sent, then the album's cover.
+    let shown = if song.on("image") { song.t("image") } else if picture.len() > 0 { picture.clone() } else { cover }
+    if shown.len() > 0 { e.set("thumbnail", thumbnail(shown)) }
+    e.set("footer", footer(""))
+    message(e)
+}
+
+/// What is asked for beside the thing itself: the card's shape and colours.
+fn look_asked(format: Val, theme: Val) -> Val {
+    let v = obj()
+    v.set("format", s(if one_of(format.str_of(), ["wide", "square", "story"]) { format.str_of() } else { "wide" }))
+    v.set("theme", s(if one_of(theme.str_of(), ["dark", "light"]) { theme.str_of() } else { "dark" }))
+    v
+}
+
+fn song_key(p: Val) -> str needs { Host } { if p.on("album") { album_key(if p.on("albumArtist") { p.t("albumArtist") } else { p.t("artist") }, p.t("album")) } else { "" } }
+
+// ---------------------------------------------------------------------------
+// Friends, on the person's own device
+// ---------------------------------------------------------------------------
+
+/// A short name for a song, the same wherever it is worked out: what its picture is filed under.
+pub fn short_key(t: str) -> str {
+    let h: u64 = 0
+    let g: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        i += d.len
+        let c: u32 = d.c
+        if c > 0xffff {
+            let hi: u64 = (0xd800 + ((c - 0x10000) >> 10)).to_u64()
+            h = (h * 31 + hi) % 4294967296
+            g = (g * 131 + hi) % 4294967296
+            c = 0xdc00 + ((c - 0x10000) & 0x3ff)
+        }
+        h = (h * 31 + c.to_u64()) % 4294967296
+        g = (g * 131 + c.to_u64()) % 4294967296
+    }
+    std.text.concat(base36(h), base36(g))
+}
+
+/// The code in a friend link, however it was pasted: the whole link, or just the code.
+pub fn friend_code(from: str) -> str {
+    let t = trim(from)
+    for i in 0..t.len() {
+        if (t.byte(i) != '?' && t.byte(i) != '&') || !has_at(t, i + 1, "friend=") { continue }
+        let k = i + 8
+        while k < t.len() && k < i + 48 && (std.text.is_ascii_alnum(t.byte(k)) || t.byte(k) == '_' || t.byte(k) == '-') { k += 1 }
+        if k - (i + 8) >= 10 { return std.text.concat(t[i + 8..k], "") }
+    }
+    if well_formed("code", std.text.concat(t, "")) { std.text.concat(t, "") } else { "" }
+}
+
+/// What tells one song (and place in it) from another. A jump of more than 4 seconds is a change; a song moving along isn't.
+fn same_song(parts: [Val], started: f64) -> str {
+    let out = ""
+    for p in parts { out.push(p.or_blank()); out.push("\u{1}") }
+    out.push(num_text(round(started / 4000.0)))
+    out
+}
+
+/// What another of your devices plays, as one text to compare.
+fn relay_mark(p: Val) -> str {
+    if p.nil() { return "" }
+    same_song([p.at("device"), p.at("title"), p.at("artist"), p.at("album"), p.at("playing"), p.at("durationMs"), p.at("artKey")], p.f("at") - p.f("positionMs"))
+}
+
+fn cut_at(p: Val, key: str, max: u64) -> Val { s(std.text.concat(cut(p.at(key).or_blank(), max), "")) }
+
+/// What this device plays, for the site: { sig: to compare with what was last said, artKey, playing }.
+fn said(p: Val, now: f64) -> Val {
+    let v = obj()
+    if p.nil() { v.set("sig", s("")); v.set("artKey", s("")); v.set("playing", null()); return v }
+    let took = p.f0("receivedAt")
+    let at = if took != 0.0 { took } else { now }
+    let image = p.t("image")
+    v.set("sig", s(same_song([p.at("trackKey"), p.at("playing"), p.at("durationMs"), s(image), b(p.on("music"))], at - p.f0("positionMs"))))
+    v.set("artKey", s(short_key(cut(p.at("trackKey").or_blank(), 300))))
+    let song = obj()
+    song.set("title", cut_at(p, "title", 300))
+    song.set("artist", cut_at(p, "artist", 300))
+    song.set("album", cut_at(p, "album", 300))
+    song.set("albumArtist", cut_at(p, "albumArtist", 300))
+    song.set("app", cut_at(p, "appName", 60))
+    song.set("image", s(if image.starts_with("https://") { image.clone() } else { "" }))
+    song.set("music", b(p.on("music")))
+    song.set("playing", b(p.on("playing")))
+    song.set("positionMs", n(round(p.f0("positionMs"))))
+    song.set("durationMs", n(round(p.f0("durationMs"))))
+    song.set("receivedAt", n(at))
+    v.set("playing", song)
+    v
+}
+
+fn or_blank(v: Val) -> Val { if v.truthy() { v.clone() } else { s("") } }
+fn or_none(v: Val) -> Val { if v.truthy() { v.clone() } else { null() } }
+
+/// Each friend as a profile, the way a saved profile is: their albums with ratings and genres. `on`: what each plays, by id.
+fn friend_profiles(friends: Val, on: Val) -> Val needs { Host } {
+    let order: Vec<u64> = []
+    for i in 0..friends.vals.len() { order.push(i) }
+    order.sort_by({ x, y =>
+        let c = by(friends.vals[x].f("since"), friends.vals[y].f("since"))
+        if c is .Equal { if friends.keys[x] < friends.keys[y] { .Less } else { .Greater } } else { c }
+    })
+    let out = list([])
+    for i in order {
+        let id = friends.keys[i].clone()
+        let f = friends.vals[i].clone()
+        let albums = list([])
+        let theirs = f.at("albums")
+        for k in 0..theirs.vals.len() {
+            let a = theirs.vals[k].clone()
+            if !a.on("title") || !a.on("artist") { continue }
+            let v = obj()
+            v.set("id", s(theirs.keys[k]))
+            v.set("key", s(album_key(a.t("artist"), a.t("title"))))
+            v.set("mbid", or_blank(a.at("mbid")))
+            v.set("title", a.at("title"))
+            v.set("artist", a.at("artist"))
+            v.set("year", or_none(a.at("year")))
+            v.set("type", or_blank(a.at("type")))
+            v.set("image", or_blank(a.at("image")))
+            v.set("genres", if a.at("genres").is_list() { a.at("genres") } else { list([]) })
+            v.set("rating", or_none(a.at("rating")))
+            v.set("review", s(""))
+            v.set("ratedAt", or_none(a.at("ratedAt")))
+            v.set("plays", n(0.0))
+            v.set("enrich", s("done"))
+            albums.add(v)
+        }
+        let v = obj()
+        v.set("id", s("friend:${id}"))
+        v.set("friend", s(id))
+        v.set("name", f.at("name"))
+        v.set("picture", f.at("picture"))
+        v.set("source", s("Friend"))
+        v.set("since", f.at("since"))
+        v.set("albums", albums)
+        v.set("playing", if on.has(id) { on.at(id) } else { null() })
+        out.add(v)
+    }
+    out
+}
+
+fn site_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    let one = a.nth(0)
+    match name {
+        "site.is" => .Some(b(well_formed(one.text, a.nth(1).or_blank())))
+        "site.clean" => .Some(s(tidy(one.or_blank(), a.nth(1).num().to_u64())))
+        "site.clip" => .Some(s(clip(one.or_blank(), a.nth(1).num().to_u64())))
+        "site.change" => .Some(checked_change(one))
+        "site.fit" => .Some(n(that_fit(one.vals)))
+        "site.cover" => .Some(s(cover_type(one.or_blank())))
+        "site.report" => .Some(report(one, a.nth(1).num()))
+        "site.live" => .Some(live_answer(one, a.nth(1).num()))
+        "site.playing" => .Some(device_to_show(one.vals, a.nth(1).num(), true))
+        "site.after" => .Some(n(whole(one.num(), 9007199254740991.0)))
+        "site.albums" => .Some(friend_albums(one.vals, a.nth(1).num(), a.nth(2).num()))
+        "site.person" => .Some(person(one.text, a.nth(1)))
+        "site.bearer" => .Some(s(bearer(one.or_empty())))
+        "site.cookie" => .Some(s(cookie_in(one.or_empty(), a.nth(1).text)))
+        "site.setCookie" => .Some(s(cookie_set(one.text, a.nth(1).text, a.nth(2).str_of(), a.nth(3).text, a.nth(4).truthy())))
+        "discord.like" => .Some(s(like_typed(one)))
+        "discord.album" => .Some(album_asked(one.text, a.nth(1), a.nth(2)))
+        "discord.choices" => .Some(album_choices(one.vals, a.nth(1)))
+        "discord.look" => .Some(look_asked(one, a.nth(1)))
+        "discord.songKey" => .Some(s(song_key(one)))
+        "discord.albumWords" => .Some(album_words(one.text, a.nth(1).or_empty(), a.nth(2).truthy(), a.vals[3].vals))
+        "discord.tasteWords" => .Some(taste_words(one.text, a.vals[1].vals))
+        "discord.matchWords" => .Some(match_words(one.text, a.nth(1).text, a.vals[2].vals, a.vals[3].vals))
+        "discord.playingWords" => .Some(playing_words(one.text, a.nth(1), a.nth(2).or_empty(), a.vals[3].vals, a.nth(4).or_empty()))
+        "friends.code" => .Some(s(friend_code(one.or_empty())))
+        "friends.relay" => .Some(s(relay_mark(one)))
+        "friends.said" => .Some(said(one, a.nth(1).num()))
+        "friends.profiles" => .Some(friend_profiles(a.vals[0], a.vals[1]))
+        _ => .None
+    }
+}

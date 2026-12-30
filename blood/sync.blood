@@ -1,0 +1,406 @@
+/// Keeping a device and its account the same. Everything that syncs is cut into parts, each named
+/// "kind/id/part"; a stamp remembers when each last changed and a fingerprint of what it said then: [time, fingerprint,
+/// waiting to be sent]. Of two changes to the same part the later wins, on every device and on the site alike, so they all
+/// end the same. The app fetches and sends; what changed, what wins and what becomes one album are worked out here.
+namespace eclipse
+
+/// An album's parts and the fields each holds. Every field not named here (or kept on the device) is its `info`.
+const PARTS: [str; 6] = ["rating", "review", "genres", "tracks", "songs", "cover"]
+const HOLDS: [str; 6] = [
+    "rating ratedAt ratingLog",
+    "review reviewedAt",
+    "genres genresEdited",
+    "tracks trackState tracksEdited",
+    "trackRatings",
+    "image autoImage autoBy autoFor customImage playerCover",
+]
+/// Parts only you change. One of these newer than an album's removal means you still want the album.
+const YOURS: [str; 3] = ["rating", "review", "songs"]
+const GONE: str = "1"
+
+fn is_info(key: str) -> bool {
+    if key == "id" || key == "files" { return false }
+    for held in HOLDS { for k in held.split(" ") { if k == key { return false } } }
+    true
+}
+
+/// The names of the fields a part holds, or nothing for a part there isn't.
+fn fields_of(a: Val, part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if part == "info" {
+        for k in a.keys { if is_info(k) { out.push(k.clone()) } }
+        out.sort_by({ x, y => if x < y { .Less } else if y < x { .Greater } else { .Equal } })
+    } else { for i in 0..PARTS.len() { if PARTS[i] == part { for k in HOLDS[i].split(" ") { out.push(std.text.concat(k, "")) } } } }
+    out
+}
+
+fn packed(a: Val, part: str) -> Val {
+    let out = obj()
+    for k in fields_of(a, part) { if a.has(k) { out.keys.push(k.clone()); out.vals.push(a.at(k)) } }
+    out
+}
+
+fn text_of(v: Val) -> str {
+    let out = std.bytes.Bytes.new()
+    put(mut out, v)
+    std.text.from_utf8_lossy(out)
+}
+
+/// A part that says nothing yet isn't sent until it does.
+fn blank(a: Val, part: str) -> bool {
+    match part {
+        "rating" => !a.on("rating") && a.items("ratingLog").len() == 0
+        "review" => !a.on("review")
+        "genres" => a.items("genres").len() == 0 && !a.on("genresEdited")
+        "tracks" => a.at("trackState").is_text("pending") && a.items("tracks").len() == 0
+        "songs" => a.at("trackRatings").keys.len() == 0
+        _ => !a.on("autoImage") && !a.on("customImage") && !a.on("autoFor")
+    }
+}
+
+/// When a part last changed, as far as the album itself says. Used once, when a library first meets an account.
+fn born(a: Val, part: str) -> f64 {
+    match part {
+        "rating" => a.f0("ratedAt")
+        "review" => a.f0("reviewedAt")
+        "songs" => { let t = 0.0; for r in a.at("trackRatings").vals { t = max(t, r.f0("at")) }; t }
+        _ => 0.0
+    }
+}
+
+/// A fingerprint of a text (53 bits), enough to tell whether a part changed. It's made of the text as JavaScript counts
+/// it, and must never come out different: every device remembers the ones it made.
+pub fn mark(t: str) -> str {
+    let h1: u32 = 0xdeadbeef
+    let h2: u32 = 0x41c6ce57
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        i += d.len
+        let second: u32 = 0
+        let first: u32 = d.c
+        if first > 0xffff { second = 0xdc00 + ((first - 0x10000) & 0x3ff); first = 0xd800 + ((first - 0x10000) >> 10) }
+        h1 = (h1 ^ first).wrapping_mul(2654435761)
+        h2 = (h2 ^ first).wrapping_mul(1597334677)
+        if second > 0 { h1 = (h1 ^ second).wrapping_mul(2654435761); h2 = (h2 ^ second).wrapping_mul(1597334677) }
+    }
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2246822507) ^ (h2 ^ (h2 >> 13)).wrapping_mul(3266489909)
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2246822507) ^ (h1 ^ (h1 >> 13)).wrapping_mul(3266489909)
+    let x: u64 = (h2 & 0x1fffff).to_u64() * 4294967296 + h1.to_u64()
+    base36(x)
+}
+
+pub fn base36(from: u64) -> str {
+    let x = from
+    if x == 0 { return "0" }
+    let digits: Vec<u8> = []
+    while x > 0 {
+        let r = (x % 36).to_u8()
+        digits.push(if r < 10 { '0' + r } else { 'a' + (r - 10) })
+        x = x / 36
+    }
+    digits.reverse()
+    std.text.from_utf8_lossy(digits)
+}
+
+fn one_part(a: Val, part: str, added: f64) -> Val {
+    let text = text_of(packed(a, part))
+    let at = born(a, part)
+    list([s(part), s(text), s(mark(text)), n(if at != 0.0 { at } else { added })])
+}
+
+/// Each album's parts, [part, text, fingerprint, when it says it last changed], from [album, the parts that have a stamp].
+pub fn album_parts(rows: [Val]) -> Val {
+    let out = list([])
+    for row in rows {
+        let a = row.nth(0)
+        let had = row.nth(1)
+        let added = if a.f0("addedAt") != 0.0 { a.f("addedAt") } else { 1.0 }
+        let parts = list([])
+        parts.add(one_part(a, "info", added))
+        for p in PARTS { if !blank(a, p) || had.vals.any({ h => h.is_text(p) }) { parts.add(one_part(a, p, added)) } }
+        out.add(parts)
+    }
+    out
+}
+
+/// "kind/id/part" apart. An id never has a slash in it.
+fn key_parts(key: str) -> (str, str, str) {
+    let i = key.find("/") catch { NotFound => return (key.clone(), "", "") }
+    let j = key.rfind("/") catch { NotFound => i }
+    (std.text.concat(key[0..i], ""), if j > i { std.text.concat(key[i + 1..j], "") } else { "" }, std.text.concat(key[j + 1..key.len()], ""))
+}
+
+/// What a part says once the thing it was about is gone.
+pub fn empty_part(kind: str, part: str) -> str { if kind == "album" && part == "gone" { GONE.clone() } else if kind == "profile" { "null" } else { "[]" } }
+
+fn stamp(t: f64, m: str, waiting: bool) -> Val { list([n(t), s(m), n(if waiting { 1.0 } else { 0.0 })]) }
+
+/// Changes to the stamps, in order: [key, stamp], or [key, null] for one that goes.
+struct Stamps { index: Map<str, u64>, stamps: Vec<Val>, changes: Val }
+
+fn Stamps.of(from: Val) -> Stamps {
+    let index = Map.new<str, u64>()
+    for i in 0..from.keys.len() { index.insert(from.keys[i].clone(), i) }
+    Stamps { index, stamps: from.vals.clone(), changes: list([]) }
+}
+fn Stamps.get(st: Stamps, key: str) -> Val { if st.index.lookup(key) is .Some(i) { st.stamps[i].clone() } else { nothing() } }
+/// When a part last changed here, or 0.
+fn Stamps.time(st: Stamps, key: str) -> f64 { let v = st.get(key); if v.is_list() { v.nth(0).num() } else { 0.0 } }
+fn Stamps.put(mut st: Stamps, key: str, move v: Val) {
+    st.changes.add(list([s(key), v.clone()]))
+    let i = st.index.ensure(key.clone(), st.stamps.len())
+    if i == st.stamps.len() { st.stamps.push(v) } else { st.stamps[i] = v }
+}
+fn Stamps.drop(mut st: Stamps, key: str) { if st.get(key).is_list() { st.put(key, null()) } }
+
+/// What changed here since the last look: a part that did gets the time, and waits to be sent. `here` is
+/// [key, fingerprint, born] for everything there is, `albums` the ids of the albums. In a `fresh` library, one meeting
+/// its account for the first time, each part gets the time it says it was last changed. Gives the changes to the stamps.
+pub fn look_over(here: [Val], from: Val, albums: [Val], now: f64, fresh: bool) -> Val {
+    let st = Stamps.of(from)
+    let known = Set.new<str>()
+    for row in here {
+        let key = row.vals[0].text.clone()
+        let m = row.vals[1].text.clone()
+        let _ = known.insert(key.clone())
+        let old = st.get(key)
+        if !old.is_list() {
+            let at = row.nth(2).num0()
+            st.put(key, stamp(if fresh { max(1.0, min(if at == 0.0 { 1.0 } else { at }, now)) } else { now }, m, true))
+        } else if old.nth(1).text != m { st.put(key, stamp(max(now, old.nth(0).num() + 1.0), m, true)) }
+    }
+    // What was here at the last look and isn't now.
+    let ids = Set.new<str>()
+    for id in albums { let _ = ids.insert(id.text.clone()) }
+    let removed: Vec<str> = []
+    for key in from.keys {
+        if known.contains(key) { continue }
+        let (kind, id, part) = key_parts(key)
+        if kind == "album" {
+            if part == "gone" || ids.contains(id) { continue }
+            if !removed.contains(id) { removed.push(id) }
+            st.drop(key)
+        } else if kind == "wrapped" || kind == "pref" { st.drop(key) } else {
+            let m = mark(empty_part(kind, part))
+            let old = st.get(key)
+            if old.nth(1).text != m { st.put(key, stamp(max(now, old.nth(0).num() + 1.0), m, true)) }
+        }
+    }
+    for id in removed { st.put("album/$id/gone", stamp(now, mark(GONE), true)) }
+    st.changes
+}
+
+/// Albums in what was pulled ([kind, id, part, time]) that aren't here and can't be made from it alone: one that came
+/// without its info, or one removed here that a later rating brings back. They are fetched whole before anything is applied.
+pub fn missing_albums(items: [Val], from: Val, albums: [Val]) -> Val {
+    let st = Stamps.of(from)
+    let here = Set.new<str>()
+    for id in albums { let _ = here.insert(id.text.clone()) }
+    let index = Map.new<str, u64>()
+    let seen: Vec<(str, Val)> = []
+    for it in items {
+        let id = it.nth(1).text
+        if !it.nth(0).is_text("album") || here.contains(id) { continue }
+        let i = index.ensure(id.clone(), seen.len())
+        if i == seen.len() { seen.push((id, obj())) }
+        seen[i].1.set(it.nth(2).text, it.nth(3))
+    }
+    let out = list([])
+    for x in seen {
+        let gone = max(st.time("album/${x.0}/gone"), x.1.f0("gone"))
+        let back = YOURS.any({ p => x.1.f0(p) > gone })
+        if if gone != 0.0 { back } else { !x.1.has("info") } { out.add(s(x.0)) }
+    }
+    out
+}
+
+/// One part of an album as it came: its name, when it changed, and what it says.
+struct Part { name: str, t: f64, value: Val }
+
+fn part_from(name: str, t: f64, text: str) -> Part needs { Host } { Part { name: name.clone(), t, value: Val.parse(std.bytes.of_str(text)) catch { std.json.Bad { .. } => nothing() } } }
+fn time_in(parts: Vec<Part>, name: str) -> f64 { for p in parts { if p.name == name { return p.t } }; 0.0 }
+
+/// The library while what was pulled goes in.
+struct Taking {
+    st: Stamps
+    index: Map<str, u64>
+    albums: Vec<Val>          // null for one that's gone
+    names: Vec<(str, str)>    // each one's MusicBrainz id and key
+    touched: Vec<str>
+    done: Val                 // [key, time, still to send?]: stamped once everything is in place
+    now: f64
+    clock: f64
+}
+
+fn Taking.find(k: Taking, id: str) -> Val { if k.index.lookup(id) is .Some(i) { k.albums[i].clone() } else { null() } }
+fn Taking.keep(mut k: Taking, id: str, move a: Val) {
+    if !k.touched.contains(id) { k.touched.push(id.clone()) }
+    let names = (a.t("mbid"), a.t("key"))
+    let i = match k.index.lookup(id) { .Some(i) => if k.albums[i].is_obj() { i } else { k.albums.len() }, .None => k.albums.len() }
+    if i == k.albums.len() { k.index.insert(id.clone(), i); k.albums.push(a); k.names.push(names) } else { k.albums[i] = a; k.names[i] = names }
+}
+fn Taking.remove(mut k: Taking, id: str) {
+    if k.index.lookup(id) is .Some(i) { k.albums[i] = null(); k.names[i] = ("", ""); if !k.touched.contains(id) { k.touched.push(id.clone()) } }
+}
+/// Forgets an album's parts and says when it went.
+fn Taking.retire(mut k: Taking, id: str) {
+    k.st.drop("album/$id/info")
+    for p in PARTS { k.st.drop("album/$id/$p") }
+}
+
+/// The same album already here under any id, or null.
+fn Taking.twin(k: Taking, info: Val) -> Val needs { Host } {
+    let mbid = info.t("mbid")
+    if mbid.len() > 0 { for i in 0..k.names.len() { if k.albums[i].is_obj() && k.names[i].0 == mbid { return k.albums[i].clone() } } }
+    let key = if info.on("key") { info.t("key") } else { album_key(info.t("artist"), info.t("title")) }
+    for i in 0..k.names.len() { if k.albums[i].is_obj() && k.names[i].1 == key { return k.albums[i].clone() } }
+    null()
+}
+
+/// Puts parts on an album (making it when it isn't here).
+fn Taking.put(mut k: Taking, id: str, parts: Vec<Part>, send: bool) needs { Host } {
+    let a = k.find(id)
+    let fields = obj()
+    let drop: Vec<Val> = []
+    for p in parts {
+        let known = p.name == "info" || PARTS.any({ x => x == p.name })
+        if !known || !plain_object(p.value) { continue }
+        if p.name == "info" {
+            for i in 0..p.value.keys.len() { if is_info(p.value.keys[i]) { fields.set(p.value.keys[i], p.value.vals[i].clone()) } }
+            if a.is_obj() { for f in fields_of(a, "info") { drop.push(s(f)) } }
+        } else { for f in fields_of(a, p.name) { if p.value.has(f) { fields.set(f, p.value.at(f)) }; drop.push(s(f)) } }
+        k.done.add(list([s("album/$id/${p.name}"), n(p.t), n(if send { 1.0 } else { 0.0 })]))
+    }
+    k.keep(id, synced_entry(a, id, fields, drop, k.clock))
+}
+
+/// `mine` is here and the account has the same album under another id. The one added first keeps its id and takes the later
+/// of each part; the other id is retired. Every device works this out the same way.
+fn Taking.unify(mut k: Taking, mine: Val, their_id: str, theirs: Vec<Part>, info: Val) needs { Host } {
+    let my_id = mine.t("id")
+    let mine_added = mine.f0("addedAt")
+    let theirs_added = info.f0("addedAt")
+    let newer: Vec<Part> = []
+    if mine_added < theirs_added || (mine_added == theirs_added && my_id < their_id) {
+        // Mine stays. What is newer in theirs comes over, and goes back out under this id.
+        for p in theirs { if p.t > k.st.time("album/$my_id/${p.name}") { newer.push(p.clone()) } }
+        if !newer.is_empty() { k.put(my_id, newer, true) }
+        k.st.put("album/$their_id/gone", stamp(k.now, mark(GONE), true))
+        return
+    }
+    // Theirs stays. It is made here, takes what is newer in mine, and mine goes.
+    let names: Vec<str> = ["info"]
+    for p in PARTS { names.push(p.clone()) }
+    for name in names {
+        let t = k.st.time("album/$my_id/$name")
+        if t > time_in(theirs, name) { newer.push(Part { name: name.clone(), t, value: packed(mine, name) }) }
+    }
+    k.remove(my_id)
+    k.retire(my_id)
+    k.st.put("album/$my_id/gone", stamp(k.now, mark(GONE), true))
+    k.put(their_id, theirs, false)
+    if !newer.is_empty() { k.put(their_id, newer, true) }
+    let files = mine.at("files")
+    if files.keys.len() > 0 {
+        let a = k.find(their_id)
+        a.set("files", files)
+        k.keep(their_id, a)
+    }
+}
+
+/// Takes what other devices changed. Given { items: [kind, id, part, time, text], stamps, texts: what the parts say here that
+/// changed at the same time, albums, wholes: { id: [part, time, text] }, now, clock }. Gives { stamps: the changes to them, albums: { id: the
+/// album, or null when it goes }, done, others: the winning parts that aren't an album's, taken: how many won }.
+pub fn take(given: Val) -> Val needs { Host } {
+    let k = Taking { st: Stamps.of(given.at("stamps")), index: Map.new<str, u64>(), albums: [], names: [], touched: [], done: list([]), now: given.f("now"), clock: given.f("clock") }
+    for a in given.items("albums") { k.index.insert(a.t("id"), k.albums.len()); k.names.push((a.t("mbid"), a.t("key"))); k.albums.push(a.clone()) }
+
+    // The later change of each part wins; a tie goes to the larger text, as it does on the site.
+    let groups: Vec<(str, Vec<Part>)> = []
+    let at = Map.new<str, u64>()
+    let others = list([])
+    let taken: u64 = 0
+    for it in given.items("items") {
+        let v = it.nth(4)
+        if !(v.kind is .Str) { continue }
+        let (kind, id, part, t) = (it.nth(0).str_of(), it.nth(1).str_of(), it.nth(2).str_of(), it.nth(3).num())
+        let key = "$kind/$id/$part"
+        let old = k.st.get(key)
+        if old.is_list() {
+            let had = old.nth(0).num()
+            if had > t { continue }
+            if had == t {
+                let m = mark(v.text)
+                if old.nth(1).text == m { k.st.put(key, stamp(t, m, false)); continue }
+                if !(given.at("texts").t(key) < v.text) { continue }
+            }
+        }
+        taken += 1
+        if kind != "album" { others.add(it.clone()); continue }
+        let i = at.ensure(id.clone(), groups.len())
+        if i == groups.len() { groups.push((id, [])) }
+        groups[i].1.retain({ p => p.name != part })
+        groups[i].1.push(part_from(part, t, v.text))
+    }
+
+    // Albums removed on another device go first: one removed and added again is a new album.
+    let settled = Set.new<str>()
+    for g in groups {
+        let gone = time_in(g.1, "gone")
+        if gone == 0.0 { continue }
+        k.st.put("album/${g.0}/gone", stamp(gone, mark(GONE), false))
+        if YOURS.any({ p => max(k.st.time("album/${g.0}/$p"), time_in(g.1, p)) > gone }) { continue } // rated or reviewed since: it stays
+        k.remove(g.0)
+        k.retire(g.0)
+        let _ = settled.insert(g.0.clone())
+    }
+
+    for g in groups {
+        if settled.contains(g.0) { continue }
+        let id = g.0.clone()
+        let parts = g.1.clone()
+        parts.retain({ p => p.name != "gone" })
+        if parts.is_empty() { continue }
+        if k.find(id).is_obj() { k.put(id, parts, false); continue }
+        // Not here. Removed here, and nothing of yours since: it stays removed.
+        let gone = k.st.time("album/$id/gone")
+        if gone != 0.0 && !YOURS.any({ p => time_in(parts, p) > gone }) { continue }
+        if given.at("wholes").sub(id) is .Some(whole) {
+            parts = []
+            for row in whole.vals { parts.push(part_from(row.nth(0).text, row.nth(1).num(), row.nth(2).str_of())) }
+            let theirs = time_in(parts, "gone")
+            parts.retain({ p => p.name != "gone" })
+            if theirs != 0.0 && !YOURS.any({ p => time_in(parts, p) > theirs }) { continue }
+        }
+        let info = null()
+        for p in parts { if p.name == "info" { info = p.value.clone() } }
+        if !info.on("title") || !info.on("artist") { continue }
+        // The same album added on two devices has two ids. It becomes one album.
+        let twin = k.twin(info)
+        if twin.is_obj() { k.unify(twin, id, parts, info) } else { k.put(id, parts, false) }
+    }
+
+    let albums = obj()
+    for id in k.touched { albums.keys.push(id.clone()); albums.vals.push(k.find(id)) }
+    let out = obj()
+    out.set("stamps", k.st.changes.clone())
+    out.set("albums", albums)
+    out.set("done", k.done.clone())
+    out.set("others", others)
+    out.set("taken", nu(taken))
+    out
+}
+
+/// Questions about sync.
+fn sync_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    match name {
+        "sync.albums" => .Some(album_parts(a.vals[0].vals))
+        "sync.marks" => { let out = list([]); for t in a.vals[0].vals { out.add(s(mark(t.text))) }; .Some(out) }
+        "sync.empty" => .Some(s(empty_part(a.nth(0).text, a.nth(1).text)))
+        "sync.look" => .Some(look_over(a.vals[0].vals, a.vals[1], a.vals[2].vals, a.nth(3).num(), a.nth(4).truthy()))
+        "sync.missing" => .Some(missing_albums(a.vals[0].vals, a.vals[1], a.vals[2].vals))
+        "sync.take" => .Some(take(a.vals[0]))
+        _ => .None
+    }
+}

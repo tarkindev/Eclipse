@@ -14,7 +14,7 @@
 // devices and for your friends.
 
 const { EventEmitter } = require('./emitter');
-const { albumKey } = require('./store');
+const blood = require('./blood');
 const host = require('./host');
 
 const FILE = 'friends.json';
@@ -22,17 +22,6 @@ const PARTS = ['info', 'rating', 'genres', 'cover'];
 const ARTS_KEPT = 24;
 const SAY_AFTER_MS = 1200;         // a song change settles before it is said
 const SAY_AGAIN_MS = 4 * 60_000;   // while something plays, it is said again this often, so it isn't taken for stopped
-const DRIFT_MS = 4000;             // a jump in the song (a seek) is worth saying; this much isn't
-
-const text = (s, max = 300) => String(s == null ? '' : s).slice(0, max);
-
-/** A short name for a song, the same wherever it is worked out: what its picture is filed under. */
-function shortKey(s) {
-  let h = 0;
-  let g = 0;
-  for (let i = 0; i < s.length; i++) { h = (Math.imul(h, 31) + s.charCodeAt(i)) >>> 0; g = (Math.imul(g, 131) + s.charCodeAt(i)) >>> 0; }
-  return h.toString(36) + g.toString(36);
-}
 
 class Friends extends EventEmitter {
   /**
@@ -173,7 +162,7 @@ class Friends extends EventEmitter {
     if (JSON.stringify([...this.playing]) !== before) changed = true;
 
     const relay = live.playing ? { ...live.playing, receivedAt: live.playing.at - this.offset } : null;
-    const sig = (p) => (p ? [p.device, p.title, p.artist, p.album, p.playing, p.durationMs, p.artKey, Math.round((p.at - p.positionMs) / DRIFT_MS)].join('\u0001') : '');
+    const sig = (p) => blood.call('friends.relay', p);
     if (sig(relay) !== sig(this.relay)) { this.relay = relay; this.emit('relay'); }
     return changed;
   }
@@ -236,21 +225,9 @@ class Friends extends EventEmitter {
   /** Each friend as a profile, the way a saved profile is: their albums with ratings and genres. */
   profiles() {
     if (!this.me) return [];
-    return Object.entries(this.data.list).sort((a, b) => a[1].since - b[1].since || (a[0] < b[0] ? -1 : 1)).map(([id, f]) => {
-      const albums = [];
-      for (const [albumId, a] of Object.entries(f.albums)) {
-        if (!a.title || !a.artist) continue;
-        albums.push({
-          id: albumId, key: albumKey(a.artist, a.title), mbid: a.mbid || '', title: a.title, artist: a.artist, year: a.year || null, type: a.type || '',
-          image: a.image || '', genres: Array.isArray(a.genres) ? a.genres : [], rating: a.rating || null, review: '', ratedAt: a.ratedAt || null, plays: 0, enrich: 'done',
-        });
-      }
-      const p = this.playing.get(id);
-      return {
-        id: `friend:${id}`, friend: id, name: f.name, picture: f.picture, source: 'Friend', since: f.since, albums,
-        playing: p ? { title: p.title, artist: p.artist, album: p.album, image: this.artOf(id, p) } : null,
-      };
-    });
+    const on = {};
+    for (const [id, p] of this.playing) on[id] = { title: p.title, artist: p.artist, album: p.album, image: this.artOf(id, p) };
+    return blood.call('friends.profiles', this.data.list, on);
   }
 
   info() {
@@ -295,11 +272,7 @@ class Friends extends EventEmitter {
   }
 
   /** The code in a friend link, however it was pasted: the whole link, or just the code. */
-  static codeOf(textOrLink) {
-    const s = String(textOrLink || '').trim();
-    const m = /[?&]friend=([A-Za-z0-9_-]{10,40})/.exec(s) || /^([A-Za-z0-9_-]{10,40})$/.exec(s);
-    return m ? m[1] : '';
-  }
+  static codeOf(textOrLink) { return blood.call('friends.code', textOrLink); }
 
   /** Whose friend link this is, before saying yes to it. Signed out, it waits until you sign in. */
   async look(link) {
@@ -375,19 +348,12 @@ class Friends extends EventEmitter {
     if (!this.me) return;
     const s = this.current;
     const now = Date.now();
-    const sig = s ? [s.trackKey, s.playing, s.durationMs, s.image || '', Boolean(s.music), Math.round(((s.receivedAt || now) - (s.positionMs || 0)) / DRIFT_MS)].join('\u0001') : '';
+    // What to say, and what tells it from the last thing said: a jump in the song (a seek) is worth saying, a song moving along isn't.
+    const { sig, artKey, playing } = blood.call('friends.said', s && { ...s, art: undefined }, now);
     const due = s && s.playing && this.said && now - this.said.at >= SAY_AGAIN_MS - 5000;
     if (this.said && this.said.sig === sig && !due) { if (s && s.playing) this.sayTimer = setTimeout(() => this.say().catch(() => {}), SAY_AGAIN_MS); return; }
     if (!s && !(this.said && this.said.sig)) { this.said = { sig: '', at: now }; return; } // nothing was playing, and nothing is
-    const artKey = s ? shortKey(text(s.trackKey)) : '';
-    const body = {
-      device: this.sync.state.device, sent: now, artKey,
-      playing: s && {
-        title: text(s.title), artist: text(s.artist), album: text(s.album), albumArtist: text(s.albumArtist), app: text(s.appName, 60),
-        image: /^https:\/\//.test(s.image || '') ? s.image : '', music: Boolean(s.music),
-        playing: Boolean(s.playing), positionMs: Math.round(s.positionMs || 0), durationMs: Math.round(s.durationMs || 0), receivedAt: s.receivedAt || now,
-      },
-    };
+    const body = { device: this.sync.state.device, sent: now, artKey, playing };
     let res;
     try { res = await this.sync.ask('/api/live', this.json('POST', body)); } catch { this.sayTimer = setTimeout(() => this.say().catch(() => {}), 30_000); return; }
     this.said = { sig, at: now };

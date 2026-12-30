@@ -19,25 +19,29 @@
 // Apple (iTunes lookup) and Deezer have public APIs. Spotify's Web API is used
 // when Spotify sync is connected; otherwise its public page is read. Bandcamp
 // pages carry their details as JSON-LD.
+//
+// What a link points at and what each service's answer says are rules
+// (blood/links.blood). This file does the asking.
 
 const mb = require('./musicbrainz');
+const blood = require('./blood');
 
 const PAGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
-const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Short links that redirect to a full one.
-const SHORT_HOSTS = /^(spotify\.link|link\.deezer\.com|deezer\.page\.link|on\.soundcloud\.com|soundcloud\.app\.goo\.gl)$/i;
 const UNRELEASED_TYPE = 'Single · Unreleased';
-// SoundCloud's own pages, which sit where an uploader's name would.
-const SOUNDCLOUD_PAGES = /^(discover|search|stream|upload|you|charts|settings|pages|people|feed|notifications|messages|terms-of-use|imprint|popular|stations|tags|mobile|pro|jobs)$/i;
-const YOUTUBE_ID = /^[\w-]{11}$/;
-
-const yearOf = (d) => parseInt(String(d || '').slice(0, 4), 10) || null;
-const TYPE_NAMES = { single: 'Single', ep: 'EP', album: 'Album', compilation: 'Album · Compilation' };
-const kindOfName = (name) => { const m = /\s+-\s+(single|ep)$/i.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; };
 
 /** Whether text looks like a link this module might handle. */
-function looksLikeLink(text) {
-  return /^(https?:\/\/\S+|spotify:(album|track):\w+)$/i.test(String(text || '').trim());
+const looksLikeLink = (text) => blood.call('link.looks', String(text || ''));
+
+/** An address taken apart, or null when it isn't one. */
+function apart(raw) {
+  try {
+    const u = new URL(raw);
+    return {
+      href: u.toString(), web: /^https?:$/.test(u.protocol), host: u.hostname,
+      parts: u.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p)),
+      i: u.searchParams.get('i'), v: u.searchParams.get('v'),
+    };
+  } catch { return null; }
 }
 
 /**
@@ -47,72 +51,7 @@ function looksLikeLink(text) {
  */
 function parseLink(text) {
   const raw = String(text || '').trim();
-  const uri = /^spotify:(album|track):([A-Za-z0-9]{10,40})$/.exec(raw);
-  if (uri) return { service: 'spotify', kind: uri[1] === 'track' ? 'song' : 'album', id: uri[2] };
-  let u;
-  try { u = new URL(raw); } catch { return null; }
-  if (!/^https?:$/.test(u.protocol)) return null;
-  const host = u.hostname.toLowerCase().replace(/^www\./, '');
-  const parts = u.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p));
-
-  if (SHORT_HOSTS.test(host)) return { short: u.toString() };
-
-  if (/(^|\.)music\.apple\.com$/.test(host) || host === 'itunes.apple.com') {
-    // /{country}/album/{slug}/{id}?i={song}, /{country}/song/{slug}/{id}; the slug is optional.
-    const country = /^[a-z]{2}$/i.test(parts[0] || '') ? parts[0].toLowerCase() : 'us';
-    const at = parts.findIndex((p) => p === 'album' || p === 'song');
-    if (at < 0) return null;
-    const id = [...parts.slice(at + 1)].reverse().map((p) => p.replace(/^id/, '')).find((p) => /^\d+$/.test(p));
-    if (!id) return null;
-    const songId = u.searchParams.get('i');
-    if (parts[at] === 'song') return { service: 'apple', kind: 'song', id, country };
-    if (songId && /^\d+$/.test(songId)) return { service: 'apple', kind: 'song', id: songId, country };
-    return { service: 'apple', kind: 'album', id, country };
-  }
-
-  if (host === 'open.spotify.com' || host === 'play.spotify.com') {
-    const at = parts.findIndex((p) => p === 'album' || p === 'track');
-    const id = at >= 0 && parts[at + 1];
-    if (!id || !/^[A-Za-z0-9]{10,40}$/.test(id)) return null;
-    return { service: 'spotify', kind: parts[at] === 'track' ? 'song' : 'album', id };
-  }
-
-  if (host === 'deezer.com' || /\.deezer\.com$/.test(host)) {
-    const at = parts.findIndex((p) => p === 'album' || p === 'track');
-    const id = at >= 0 && parts[at + 1];
-    if (!id || !/^\d+$/.test(id)) return null;
-    return { service: 'deezer', kind: parts[at] === 'track' ? 'song' : 'album', id };
-  }
-
-  if (/\.bandcamp\.com$/.test(host)) {
-    if (parts[0] !== 'album' && parts[0] !== 'track') return null;
-    return { service: 'bandcamp', kind: parts[0] === 'track' ? 'song' : 'album', id: `https://${host}/${parts[0]}/${encodeURIComponent(parts[1] || '')}` };
-  }
-
-  if (host === 'soundcloud.com' || host === 'm.soundcloud.com') {
-    // /{uploader}/{track}, with /s-… after it for a private link. A set is a playlist, not a song.
-    const [user, track, secret] = parts;
-    if (!user || !track || parts.length > 3 || SOUNDCLOUD_PAGES.test(user)) return null;
-    if (/^(sets|tracks|albums|likes|reposts|popular-tracks|followers|following|comments)$/i.test(track)) return null;
-    if (secret && !/^s-\w+$/.test(secret)) return null;
-    return { service: 'soundcloud', kind: 'song', id: `https://soundcloud.com/${[user, track, secret].filter(Boolean).map(encodeURIComponent).join('/')}` };
-  }
-
-  if (host === 'youtu.be' || /^(m\.|music\.)?youtube\.com$/.test(host)) {
-    const id = host === 'youtu.be' ? parts[0]
-      : parts[0] === 'watch' ? u.searchParams.get('v')
-        : /^(shorts|live|embed)$/.test(parts[0] || '') ? parts[1] : '';
-    if (!id || !YOUTUBE_ID.test(id)) return null;
-    return { service: 'youtube', kind: 'song', id };
-  }
-
-  if (host === 'musicbrainz.org' || /\.musicbrainz\.org$/.test(host)) {
-    const kinds = { 'release-group': 'album', release: 'release', recording: 'recording' };
-    const kind = kinds[parts[0]];
-    if (!kind || !MBID.test(parts[1] || '')) return null;
-    return { service: 'musicbrainz', kind, id: parts[1].toLowerCase() };
-  }
-  return null;
+  return blood.call('link.parse', raw, apart(raw));
 }
 
 async function getJSON(url, headers = {}) {
@@ -136,50 +75,22 @@ async function getPage(url) {
 // ---------------------------------------------------------------------------
 
 async function fromApple(link) {
-  const body = await getJSON(`https://itunes.apple.com/lookup?${new URLSearchParams({ id: link.id, country: link.country })}`);
-  const r = body && (body.results || [])[0];
-  if (!r) return null;
-  const image = r.artworkUrl100 ? String(r.artworkUrl100).replace(/\/\d+x\d+bb\.(jpg|png)$/, '/600x600bb.jpg') : '';
-  const base = { artist: r.artistName || '', year: yearOf(r.releaseDate), image };
-  if (r.wrapperType === 'track') {
-    return { ...base, kind: 'song', song: r.trackName || '', title: mb.stripKind(r.collectionName), albumKind: kindOfName(r.collectionName) || 'album' };
-  }
-  return { ...base, kind: 'album', title: mb.stripKind(r.collectionName), type: kindOfName(r.collectionName) || 'album' };
+  return blood.call('link.apple', await getJSON(`https://itunes.apple.com/lookup?${new URLSearchParams({ id: link.id, country: link.country })}`));
 }
 
 async function fromDeezer(link) {
   const check = (b) => { if (b && b.error) { if (b.error.code === 800) return null; throw new Error(b.error.message || 'Deezer error'); } return b; };
-  if (link.kind === 'album') {
-    const a = check(await getJSON(`https://api.deezer.com/album/${link.id}`));
-    if (!a) return null;
-    return { kind: 'album', artist: (a.artist && a.artist.name) || '', title: a.title || '', year: yearOf(a.release_date), image: a.cover_xl || '', type: a.record_type || '' };
-  }
-  const t = check(await getJSON(`https://api.deezer.com/track/${link.id}`));
-  if (!t) return null;
+  const a = check(await getJSON(`https://api.deezer.com/${link.kind === 'album' ? 'album' : 'track'}/${link.id}`));
+  if (!a) return null;
   let albumKind = '';
-  if (t.album && t.album.id) {
-    try { const a = check(await getJSON(`https://api.deezer.com/album/${t.album.id}`)); albumKind = (a && a.record_type) || ''; } catch { /* the song alone is enough */ }
+  if (link.kind === 'song' && a.album && a.album.id) {
+    try { const on = check(await getJSON(`https://api.deezer.com/album/${a.album.id}`)); albumKind = (on && on.record_type) || ''; } catch { /* the song alone is enough */ }
   }
-  return {
-    kind: 'song', artist: (t.artist && t.artist.name) || '', song: t.title_short || t.title || '', title: (t.album && t.album.title) || '',
-    year: yearOf(t.release_date), image: (t.album && t.album.cover_xl) || '', albumKind,
-  };
+  return blood.call('link.deezer', link.kind, a, albumKind);
 }
 
 async function fromSpotifyApi(link, spotify) {
-  if (link.kind === 'album') {
-    const a = await spotify.api(`https://api.spotify.com/v1/albums/${link.id}`);
-    return {
-      kind: 'album', artist: ((a.artists || [])[0] || {}).name || '', title: a.name || '', year: yearOf(a.release_date),
-      image: ((a.images || [])[0] || {}).url || '', type: a.album_type || '',
-    };
-  }
-  const t = await spotify.api(`https://api.spotify.com/v1/tracks/${link.id}`);
-  const al = t.album || {};
-  return {
-    kind: 'song', artist: ((t.artists || [])[0] || {}).name || '', song: t.name || '', title: al.name || '', year: yearOf(al.release_date),
-    image: ((al.images || [])[0] || {}).url || '', albumKind: al.album_type || '',
-  };
+  return blood.call('link.spotify', link.kind, await spotify.api(`https://api.spotify.com/v1/${link.kind === 'album' ? 'albums' : 'tracks'}/${link.id}`));
 }
 
 /**
@@ -190,22 +101,7 @@ async function fromSpotifyApi(link, spotify) {
  */
 async function fromSpotifyPage(link) {
   const page = await getPage(`https://open.spotify.com/embed/${link.kind === 'song' ? 'track' : 'album'}/${link.id}`);
-  if (!page) return null;
-  const data = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(page.html);
-  let e = null;
-  try { e = JSON.parse(data[1]).props.pageProps.state.data.entity; } catch { return null; }
-  if (!e) return null;
-  const images = ((e.visualIdentity && e.visualIdentity.image) || []).filter((i) => i && /^https:/.test(i.url || ''));
-  const image = (images.sort((x, y) => (y.maxWidth || 0) - (x.maxWidth || 0))[0] || {}).url || '';
-  const artist = ((e.artists || [])[0] || {}).name || e.subtitle || '';
-  const year = yearOf(e.releaseDate && e.releaseDate.isoString);
-  const name = e.name || e.title || '';
-  if (link.kind === 'album') {
-    // Spotify calls a release of up to three songs a single.
-    const count = Array.isArray(e.trackList) ? e.trackList.length : 0;
-    return { kind: 'album', artist, title: name, year, image, type: count && count <= 3 ? 'single' : '' };
-  }
-  return { kind: 'song', artist, song: name, title: '', year, image, albumKind: '' };
+  return page && blood.call('link.embed', link.kind, page.html);
 }
 
 async function fromSpotify(link, spotify) {
@@ -220,25 +116,11 @@ async function fromSpotify(link, spotify) {
  * MusicBrainz, which lists the Bandcamp pages of many releases. Failing that,
  * the link itself is a guess: the artist's subdomain and the title's slug.
  */
-function bandcampGuess(link) {
-  const u = new URL(link.id);
-  const words = (s) => decodeURIComponent(s || '').replace(/[-_]+/g, ' ').trim();
-  const artist = words(u.hostname.split('.')[0]);
-  const title = words(u.pathname.split('/')[2]);
-  return link.kind === 'album'
-    ? { kind: 'album', artist, title, year: null, image: '', type: '' }
-    : { kind: 'song', artist, song: title, title: '', year: null, image: '', albumKind: '' };
-}
+const bandcampGuess = (link) => blood.call('link.bandcamp', link);
 
 // ---------------------------------------------------------------------------
 // SoundCloud and YouTube
 // ---------------------------------------------------------------------------
-
-// What uploaders add to a title that isn't its name. Version marks ("OG",
-// "V2", "snippet") stay: with unreleased songs they tell recordings apart.
-const TITLE_NOISE = /\s*[([{][^)\]}]*\b(official|video|audio|lyrics?|visuali[sz]er|unreleased|leak(ed)?|prod|produced|hq|hd|4k|free)\b[^)\]}]*[)\]}]/gi;
-const TITLE_TAIL = /\s*(?:[-–—|*]\s*)?\*?\b(unreleased|leak(ed)?|official (music )?video|official audio|lyrics?)\b\*?\s*$/i;
-const unquote = (s) => String(s || '').trim().replace(/^["“”'‘’]+|["“”'‘’]+$/g, '').trim();
 
 /**
  * The artist and song a title most likely names: { artist, song }. `uploader`
@@ -246,19 +128,7 @@ const unquote = (s) => String(s || '').trim().replace(/^["“”'‘’]+|["“�
  * says the names come from a file's or a service's own tags, so the artist is
  * the artist and a dash in the title is part of it.
  */
-function guessSong(title, uploader = '', tagged = false) {
-  let t = String(title || '').replace(/[\r\n\t]+/g, ' ').replace(TITLE_NOISE, '').trim();
-  for (let i = 0; i < 3 && TITLE_TAIL.test(t); i++) t = t.replace(TITLE_TAIL, '').trim();
-  if (tagged) return { artist: String(uploader || '').trim().slice(0, 300), song: (t || String(title || '').trim()).slice(0, 300) };
-  const by = String(uploader || '').replace(/\s+-\s+Topic$/i, '').replace(/\s*VEVO$/i, '').replace(/\s+Official$/i, '').trim();
-  // "Artist - Song", or Artist "Song".
-  const dash = /^(.+?)\s+[-–—]\s+(.+)$/.exec(t);
-  const quoted = !dash && /^(.+?)\s+["“]([^"”]+)["”]\s*(.*)$/.exec(t);
-  const clean = (s) => unquote(s).slice(0, 300);
-  if (dash && clean(dash[1]) && clean(dash[2])) return { artist: clean(dash[1]), song: clean(dash[2]) };
-  if (quoted && clean(quoted[1])) return { artist: clean(quoted[1]), song: clean(`${quoted[2]} ${quoted[3]}`) };
-  return { artist: clean(by), song: clean(t) || clean(title) };
-}
+const guessSong = (title, uploader = '', tagged = false) => blood.call('link.guess', String(title || ''), String(uploader || ''), tagged);
 
 /** The best picture YouTube has of a video that crops to a square without bars. */
 async function youtubeImage(id) {
@@ -280,11 +150,7 @@ async function fromYoutube(link) {
 async function fromSoundcloud(link) {
   const e = await getJSON(`https://soundcloud.com/oembed?${new URLSearchParams({ format: 'json', url: link.id })}`);
   if (!e || !e.title) return null;
-  // oEmbed titles read "Song by Uploader".
-  const by = String(e.author_name || '');
-  const title = by && e.title.endsWith(` by ${by}`) ? e.title.slice(0, -(by.length + 4)) : e.title;
-  const image = /^https:/.test(e.thumbnail_url || '') && !/placeholder/i.test(e.thumbnail_url) ? e.thumbnail_url : '';
-  return { ...guessSong(title, by), image, url: link.id, kind: 'song' };
+  return blood.call('link.soundcloud', e, link.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -293,11 +159,7 @@ async function fromSoundcloud(link) {
 const choice = (album, role) => album && { ...album, enriched: Boolean(album.mbid), role };
 
 /** A choice for the window: an album as search gives it, with what it is (`role`). */
-function fromService(info, role) {
-  const title = role === 'single' ? info.song : info.title;
-  const kind = role === 'single' ? 'single' : info.kind === 'album' ? (info.type || 'album') : (info.albumKind || 'album');
-  return { title, artist: info.artist, year: info.year, type: TYPE_NAMES[kind] || 'Album', image: info.image, genres: [], role };
-}
+const fromService = (info, role) => blood.call('link.offer', info, role);
 
 /**
  * Resolve a link to the albums it could add.

@@ -7,7 +7,10 @@
 // its host (host.js) and carries the window's calls to it.
 
 const { app, BrowserWindow, globalShortcut, ipcMain, protocol } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
+// Eclipse's rules (the blood folder) first: everything after this asks them.
+require('../core/blood').start(new WebAssembly.Module(fs.readFileSync(path.join(__dirname, '..', 'core', 'eclipse.wasm'))));
 const host = require('../core/host');
 const { desktopHost, jpeg } = require('./host');
 const core = require('../core/app');

@@ -11,6 +11,7 @@
 // away rather than deleted when a cover changes.
 
 const host = require('./host');
+const blood = require('./blood');
 const mb = require('./musicbrainz');
 
 const USER_AGENT = 'Eclipse/0.2.0 (desktop music rating app)';
@@ -73,74 +74,28 @@ async function getJSON(provider, url, priority) {
 // ---------------------------------------------------------------------------
 // Providers
 // ---------------------------------------------------------------------------
-const year = (s) => parseInt(String(s || '').slice(0, 4), 10) || null;
-const itunesSize = (url, px) => String(url).replace(/\/\d+x\d+bb\.(jpg|png)$/, `/${px}x${px}bb.jpg`);
-const stripKind = (s) => String(s || '').replace(/\s+-\s+(single|ep)$/i, '');
-const plainQuery = (album) => `${album.artist || ''} ${album.title || ''}`.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
-
 /** Which provider an image link comes from, or '' for anything else. */
-function providerOf(url) {
-  const s = String(url || '');
-  if (/^https:\/\/coverartarchive\.org\//i.test(s)) return 'caa';
-  if (/^https:\/\/[a-z0-9-]+\.mzstatic\.com\//i.test(s)) return 'itunes';
-  if (/^https:\/\/[a-z0-9-]+\.dzcdn\.net\//i.test(s)) return 'deezer';
-  return '';
-}
+const providerOf = (url) => blood.call('lib.provider', String(url || ''));
 
-async function searchItunes(album, query, priority) {
-  const term = (query || plainQuery(album)).slice(0, 200);
-  if (!term) return [];
-  const body = await getJSON('itunes', `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'album', limit: '24' })}`, priority);
-  return ((body && body.results) || [])
-    .filter((r) => r.artworkUrl100)
-    .map((r) => ({
-      provider: 'itunes',
-      title: stripKind(r.collectionName),
-      artist: r.artistName || '',
-      label: stripKind(r.collectionName),
-      sub: [r.artistName, year(r.releaseDate)].filter(Boolean).join(' · '),
-      image: itunesSize(r.artworkUrl100, 600),
-      thumb: itunesSize(r.artworkUrl100, 250),
-    }));
-}
+const ASK = {
+  itunes: (term) => `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'album', limit: '24' })}`,
+  deezer: (q) => `https://api.deezer.com/search/album?${new URLSearchParams({ q, limit: '24' })}`,
+};
 
-async function searchDeezer(album, query, priority) {
-  const url = (q) => `https://api.deezer.com/search/album?${new URLSearchParams({ q, limit: '24' })}`;
-  const quoted = (s) => `"${String(s || '').replace(/"/g, ' ').trim()}"`;
+/** Albums with artwork on Apple Music or Deezer. A search that finds nothing is followed by a looser one, when there is one. */
+async function searchStore(provider, album, query, priority) {
   let body = null;
-  if (!query && album.artist && album.title) body = await getJSON('deezer', url(`artist:${quoted(album.artist)} album:${quoted(album.title)}`), priority);
-  if (!body || !(body.data || []).length) {
-    const q = query || plainQuery(album);
-    if (!q) return [];
-    body = await getJSON('deezer', url(q), priority);
+  for (const q of blood.call('cover.asks', provider, album, query)) {
+    body = await getJSON(provider, ASK[provider](q), priority);
+    if (body && ((body.results || body.data || []).length)) break;
   }
-  return ((body && body.data) || [])
-    // Albums without artwork have an empty md5_image and a placeholder link.
-    .filter((d) => d.md5_image && d.cover_big)
-    .map((d) => ({
-      provider: 'deezer',
-      title: d.title || '',
-      artist: (d.artist && d.artist.name) || '',
-      label: d.title || '',
-      sub: [d.artist && d.artist.name, d.record_type && d.record_type !== 'album' ? d.record_type.toUpperCase() : ''].filter(Boolean).join(' · '),
-      image: d.cover_big,
-      thumb: d.cover_medium || d.cover_big,
-    }));
+  return blood.call('cover.found', provider, body);
 }
 
 /** Every edition of the album with artwork on the Cover Art Archive. */
 async function searchCaa(album, priority) {
   if (!album.mbid) return [];
-  const releases = await mb.releaseCovers(album.mbid, priority);
-  return releases.slice(0, 100).map((r) => ({
-    provider: 'caa',
-    title: r.title,
-    artist: album.artist || '',
-    label: [year(r.date), r.country && r.country !== 'XW' ? r.country : 'Worldwide'].filter(Boolean).join(' · '),
-    sub: [r.formats.join(' + '), r.disambiguation].filter(Boolean).join(' · ') || r.title,
-    image: `https://coverartarchive.org/release/${r.id}/front-500`,
-    thumb: `https://coverartarchive.org/release/${r.id}/front-250`,
-  }));
+  return blood.call('cover.found', 'caa', await mb.releaseCovers(album.mbid, priority), album);
 }
 
 /**
@@ -154,16 +109,15 @@ async function search(provider, album, query = '') {
     if (!a.mbid) return { results: [], note: 'This album isn’t matched on MusicBrainz, so its editions can’t be listed. Try Apple Music or Deezer, or Re-tag the album first.' };
     return { results: await searchCaa(a, true) };
   }
-  if (provider === 'itunes') return { results: await searchItunes(a, q, true) };
-  if (provider === 'deezer') return { results: await searchDeezer(a, q, true) };
+  if (ASK[provider]) return { results: await searchStore(provider, a, q, true) };
   throw new Error('Unknown cover provider');
 }
 
 // ---------------------------------------------------------------------------
 // Automatic covers
 // ---------------------------------------------------------------------------
-const same = (x, y) => mb.normalize(x) && mb.normalize(x) === mb.normalize(y);
-const matches = (album) => (r) => same(album.title, r.title) && same(album.artist, r.artist);
+/** The cover of the album found that is this one, or ''. */
+const inStore = async (provider, album) => blood.call('cover.of', await searchStore(provider, album, '', false), album);
 
 const AUTO = {
   async caa(album) {
@@ -180,14 +134,8 @@ const AUTO = {
     if (res.status >= 200 && res.status < 400) return url;
     throw new Error(`Cover Art Archive returned HTTP ${res.status}`);
   },
-  async itunes(album) {
-    const hit = (await searchItunes(album, '', false)).find(matches(album));
-    return hit ? hit.image : '';
-  },
-  async deezer(album) {
-    const hit = (await searchDeezer(album, '', false)).find(matches(album));
-    return hit ? hit.image : '';
-  },
+  itunes: (album) => inStore('itunes', album),
+  deezer: (album) => inStore('deezer', album),
 };
 
 /**
@@ -206,13 +154,7 @@ async function autoCover(album, preferred) {
 }
 
 /** Larger versions of a cover for share cards, best first, ending with the link itself. */
-function largerVersions(url) {
-  const caa = /^(https:\/\/coverartarchive\.org\/(?:release-group|release)\/[0-9a-f-]{36}\/front)(?:-\d+)?$/i.exec(url);
-  if (caa) return [`${caa[1]}-1200`, `${caa[1]}-500`, url];
-  if (providerOf(url) === 'itunes' && /\/\d+x\d+bb\.jpg$/.test(url)) return [itunesSize(url, 1200), url];
-  if (providerOf(url) === 'deezer' && /\/\d+x\d+-[^/]+\.jpg$/.test(url)) return [url.replace(/\/\d+x\d+-/, '/1000x1000-'), url];
-  return [url];
-}
+const largerVersions = (url) => blood.call('cover.larger', url);
 
 // ---------------------------------------------------------------------------
 // Covers you add yourself

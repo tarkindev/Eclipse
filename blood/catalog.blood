@@ -1,0 +1,399 @@
+/// What to ask MusicBrainz for, and what to make of its answers. (The requests themselves are JavaScript's.)
+namespace eclipse
+
+/// Free-form tags carry noise; curated genres don't, but albums without any fall back to tags.
+const TAG_NOISE: [str; 31] = ["seen live", "favorite", "favourite", "album i own", "albums i own", "owned", "vinyl", "cd", "my ", "to listen", "check out", "awesome", "good", "best", "beautiful"
+    "male vocalist", "female vocalist", "british", "american", "english", "uk", "usa", "us", "canadian", "australian", "german", "french", "japanese", "swedish", "irish", "scottish"]
+const VIDEO: [str; 6] = ["dvd", "bluray", "blu-ray", "vhs", "video", "laserdisc"]
+
+fn noise(t: str) -> bool {
+    for w in TAG_NOISE { if has_at(t, 0, w) { return true } }
+    let d: u64 = 0
+    while d < t.len() && digit(t.byte(d)) { d += 1 }
+    (d == 4 && t.len() == 4) || (d >= 2 && d <= 4 && t.len() == d + 1 && std.text.ascii_lower(t.byte(d)) == 's')
+}
+
+/// Genres with how much each counts, the most voted for at `scale`.
+pub fn genres(from: Val, scale: f64) -> Val needs { Host } {
+    let kept: Vec<(str, f64)> = []
+    if from.is_list() { for t in from.vals { if t.on("name") && t.f0("count") > 0.0 && !noise(trimmed(t.t("name"))) { kept.push((t.t("name"), t.f("count"))) } } }
+    kept.sort_by({ a, c => by(c.1, a.1) })
+    let out = list([])
+    for t in kept {
+        if out.count() == 8 { break }
+        let g = obj()
+        g.set("name", s(lower(trimmed(t.0))))
+        g.set("w", n(round(t.1 / kept[0].1 * scale * 100.0) / 100.0))
+        out.add(g)
+    }
+    out
+}
+
+/// The curated genres when there are any, else the tags.
+fn genres_of(v: Val, scale: f64) -> Val needs { Host } { genres(if v.items("genres").len() > 0 { v.at("genres") } else { v.at("tags") }, scale) }
+
+pub fn artist_name(credit: Val) -> str {
+    let out = ""
+    if credit.is_list() { for c in credit.vals { out.push(c.t("name")); out.push(c.t("joinphrase")) } }
+    trimmed(out)
+}
+
+/// The year a date starts with, or null.
+pub fn year_of(date: str) -> Val {
+    let y = or0(parse_int(cut(date, 4)))
+    if y == 0.0 { null() } else { n(y) }
+}
+
+/// A release group as an album.
+pub fn album_from(rg: Val) -> Val needs { Host } {
+    let kinds = rg.t("primary-type")
+    for k in rg.items("secondary-types") { if k.truthy() { if kinds.len() > 0 { kinds.push(" \u{b7} ") }; kinds.push(k.str_of()) } }
+    let out = obj()
+    out.set("mbid", rg.at("id"))
+    out.set("title", s(rg.t("title")))
+    out.set("artist", s(artist_name(rg.at("artist-credit"))))
+    out.set("year", year_of(rg.t("first-release-date")))
+    out.set("type", s(kinds))
+    out.set("image", s("https://coverartarchive.org/release-group/${rg.at("id").str_of()}/front-250"))
+    out.set("genres", genres_of(rg, 1.0))
+    out
+}
+
+/// A release group looked up in full, with its artist's genres when it has none.
+pub fn album_details(rg: Val) -> Val needs { Host } {
+    let album = album_from(rg)
+    if album.items("genres").len() == 0 {
+        let artist = rg.at("artist-credit").nth(0).at("artist")
+        if artist.is_obj() { album.set("genres", genres_of(artist, 0.6)) }
+    }
+    album
+}
+
+// ---------------------------------------------------------------------------
+// Searching
+// ---------------------------------------------------------------------------
+
+/// Text as MusicBrainz's search takes it literally.
+fn escaped(t: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < t.len() {
+        if t.matches_at(i, "&&") || t.matches_at(i, "||") { out.push("\\"); out.push(t[i..i + 2]); i += 2; continue }
+        let w = std.text.decode_char(t, i).len
+        if w == 1 && "+-!(){}[]^\"~*?:\\/".contains(t[i..i + 1]) { out.push("\\") }
+        out.push(t[i..i + w])
+        i += w
+    }
+    out
+}
+
+fn quoted(t: str) -> str { "\"${trimmed(t.replace("\"", " ").replace("\\", " "))}\"" }
+
+/// The query for albums and EPs, singles, or all three (`kind`). "" when there's nothing to look for.
+pub fn album_query(q: str, kind: str) -> str {
+    let want = line(q, 200)
+    if want.len() == 0 { return "" }
+    let what = match kind {
+        "single" => "primarytype:single"
+        "all" => "(primarytype:album OR primarytype:ep OR primarytype:single)"
+        _ => "(primarytype:album OR primarytype:ep)" // albums include EPs, as they always have
+    }
+    "(${escaped(want)}) AND $what"
+}
+
+/// The albums a search found, re-ranked so the canonical release beats bootlegs and namesakes. In
+/// "all", a single ranks a little below an album that matches as well, so album searches stay on top.
+pub fn albums_found(body: Val, kind: str) -> Val needs { Host } {
+    let groups = body.items("release-groups")
+    let ranked: Vec<(u64, f64)> = []
+    for i in 0..groups.len() {
+        let releases = groups[i].items("releases")
+        if releases.len() > 0 && releases.all({ r => r.at("status").is_text("Bootleg") }) { continue }
+        ranked.push((i, groups[i].f0("score") + 14.0 * std.f64.log10(1.0 + groups[i].f0("count")) - (if kind == "all" && groups[i].at("primary-type").is_text("Single") { 6.0 } else { 0.0 })))
+    }
+    ranked.sort_by({ a, c => by(c.1, a.1) })
+    let out = list([])
+    for r in ranked { if out.count() < 12 { out.add(album_from(groups[r.0])) } }
+    out
+}
+
+/// The query for songs by name ("song artist" works): every word has to be in the song's title or
+/// its artist's name. One word alone is taken for a title: as an artist's name it would match everything they recorded.
+pub fn song_query(q: str) -> str {
+    let words: Vec<str> = []
+    for w in words_of(line(q, 200)) { if words.len() < 12 { words.push(escaped(w)) } }
+    if words.is_empty() { return "" }
+    if words.len() == 1 { return "recording:${words[0]}" }
+    let out = ""
+    for w in words {
+        if out.len() > 0 { out.push(" AND ") }
+        out.push("(recording:$w OR artist:$w)")
+    }
+    out
+}
+
+/// A release's date, padded so that a year alone sorts after its full dates.
+fn date_of(t: str) -> str {
+    let out = if t.len() > 0 { t.clone() } else { "9999" }
+    while out.len() < 10 { out.push("~") }
+    out
+}
+
+/// `top` is the most releases any one recording had, unknown until a second one turns up.
+struct Song_ { title: Val, artist: str, ms: f64, album: str, year: Val, score: f64, n: f64, top: f64, studio: bool, date: str }
+
+fn Song_.rank(x: Song_) -> f64 { x.score + 16.0 * std.f64.log10(1.0 + x.n) + (if x.studio { 4.0 } else { 0.0 }) }
+
+/// The songs a search found: [{ title, artist, ms, album, year }]. A song has many recordings (live
+/// takes, remasters, every compilation it's on), so they are folded into one row per song and artist:
+/// the recording that matched best, with the earliest official album it's on.
+pub fn songs_found(body: Val, q: str) -> Val needs { Host } {
+    let want = normalize(line(q, 200))
+    let index = Map.new<str, u64>()
+    let songs: Vec<Song_> = []
+    for rec in body.items("recordings") {
+        let artist = artist_name(rec.at("artist-credit"))
+        if !rec.on("title") || artist.len() == 0 || rec.on("video") { continue }
+        let releases = rec.items("releases")
+        let first: i64 = -1
+        let studio = false
+        let official: f64 = 0.0
+        for i in 0..releases.len() {
+            if releases[i].on("status") && !releases[i].at("status").is_text("Official") { continue }
+            official += 1.0
+            let own = releases[i].at("release-group").items("secondary-types").len() == 0
+            if studio && !own { continue }
+            if (own && !studio) || first < 0 || compare(date_of(releases[i].t("date")), date_of(releases[first.to_u64()].t("date"))) is .Less { first = i.to_i64() }
+            if own { studio = true }
+        }
+        if releases.len() > 0 && official == 0.0 { continue } // only on bootlegs
+        let on = if first < 0 { nothing() } else { releases[first.to_u64()].clone() }
+        let title = normalize(rec.t("title"))
+        let row = Song_ {
+            title: rec.at("title"), ms: rec.f0("length"), album: on.t("title"), year: year_of(on.t("date")), score: rec.f0("score") + (if title == want { 12.0 } else { 0.0 })
+            n: official, top: std.f64.NAN, studio, date: if first < 0 { "9999" } else { date_of(on.t("date")) }, artist: artist.clone()
+        }
+        let i = index.ensure("$title|${normalize(artist)}", songs.len())
+        if i == songs.len() { songs.push(row); continue }
+        // One song: the earliest album it's on, the length of its most released recording, and all its releases.
+        if row.studio && (!songs[i].studio || row.date < songs[i].date) {
+            songs[i].album = row.album.clone()
+            songs[i].year = row.year.clone()
+            songs[i].date = row.date.clone()
+            songs[i].studio = true
+        }
+        if row.ms != 0.0 && (songs[i].ms == 0.0 || row.n > songs[i].top) { songs[i].ms = row.ms }
+        songs[i].top = max(if songs[i].top > 0.0 { songs[i].top } else { songs[i].n }, row.n)
+        songs[i].score = max(songs[i].score, row.score)
+        songs[i].n += row.n
+    }
+    // A song that came out on many releases is the one people mean, ahead of a namesake.
+    songs.sort_by({ a, c => by(c.rank(), a.rank()) })
+    let out = list([])
+    for x in songs {
+        if out.count() == 20 { break }
+        let v = obj()
+        v.set("title", x.title.clone())
+        v.set("artist", s(x.artist))
+        v.set("ms", n(x.ms))
+        v.set("album", s(x.album))
+        v.set("year", x.year.clone())
+        out.add(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Finding one album or song
+// ---------------------------------------------------------------------------
+
+fn wanted_title(title: str) -> str { drop_editions(std.text.concat(strip_kind(title), ""), SEARCHED_EDITIONS, true) }
+
+pub fn find_query(artist: str, title: str) -> str { "releasegroup:${quoted(wanted_title(title))} AND artist:${quoted(artist)}" }
+
+/// Which of the albums found is the one named, or "" when nothing matches confidently. `kind` ("album",
+/// "single" or "ep") says which to prefer when titles tie, such as a single named after its album.
+pub fn best_match(body: Val, artist: str, title: str, kind: str) -> str needs { Host } {
+    let want = normalize(wanted_title(title))
+    let who = normalize(artist)
+    let type = match kind { "single" => "Single", "ep" => "EP", _ => "Album" }
+    let best = ""
+    let most: f64 = 0.0
+    for rg in body.items("release-groups") {
+        let score = rg.f0("score")
+        if normalize(rg.t("title")) == want { score += 30.0 }
+        if normalize(artist_name(rg.at("artist-credit"))) == who { score += 20.0 }
+        if rg.at("primary-type").is_text(type) { score += 8.0 }
+        if rg.items("secondary-types").len() > 0 { score -= 10.0 }
+        score += 6.0 * std.f64.log10(1.0 + rg.f0("count"))
+        if score >= 110.0 && score > most { best = rg.t("id"); most = score }
+    }
+    best
+}
+
+pub fn single_query(artist: str, song: str) -> str { "releasegroup:${quoted(song)} AND artist:${quoted(artist)} AND primarytype:single" }
+
+/// A song's single: the artist's official Single named like it, the most released then the earliest. Null when there's none.
+pub fn single_found(body: Val, artist: str, song: str) -> Val needs { Host } {
+    let want = normalize(song)
+    let who = normalize(artist)
+    let groups = body.items("release-groups")
+    let best: i64 = -1
+    for i in 0..groups.len() {
+        let rg = groups[i]
+        if !rg.at("primary-type").is_text("Single") || rg.items("secondary-types").len() > 0 || normalize(rg.t("title")) != want || normalize(artist_name(rg.at("artist-credit"))) != who { continue }
+        if rg.items("releases").all({ r => r.on("status") && !r.at("status").is_text("Official") }) { continue }
+        if best >= 0 {
+            let had = groups[best.to_u64()]
+            let more = rg.f0("count") - had.f0("count")
+            if more < 0.0 || (more == 0.0 && !(compare(date_of(rg.t("first-release-date")), date_of(had.t("first-release-date"))) is .Less)) { continue }
+        }
+        best = i.to_i64()
+    }
+    if best < 0 { null() } else { album_from(groups[best.to_u64()]) }
+}
+
+/// status:official leaves out the many live bootlegs of a popular song. (Excluding live or compilation
+/// releases here would drop the studio recording too: a recording matches with all its releases.)
+pub fn recording_query(artist: str, song: str) -> str { "recording:${quoted(song)} AND artist:${quoted(artist)} AND (primarytype:album OR primarytype:ep) AND status:official" }
+
+/// The album a song is on, as a release group id, or "". Only the artist's own official studio albums and
+/// EPs count. The album most editions of the song are on wins (the canonical one has many), then the earliest.
+pub fn album_of(body: Val, song: str, artist: str) -> str needs { Host } {
+    let want = normalize(song)
+    let who = normalize(artist)
+    let index = Map.new<str, u64>()
+    let groups: Vec<(str, str, f64)> = [] // id, earliest date, editions
+    for rec in body.items("recordings") {
+        if normalize(rec.t("title")) != want { continue }
+        for rel in rec.items("releases") {
+            let rg = rel.at("release-group")
+            if !rg.on("id") || (rel.on("status") && !rel.at("status").is_text("Official")) || rg.items("secondary-types").len() > 0 { continue }
+            if !rg.at("primary-type").is_text("Album") && !rg.at("primary-type").is_text("EP") { continue }
+            if normalize(artist_name(if rel.on("artist-credit") { rel.at("artist-credit") } else { rec.at("artist-credit") })) != who { continue }
+            let date = date_of(rel.t("date"))
+            let i = index.ensure(rg.t("id"), groups.len())
+            if i == groups.len() { groups.push((rg.t("id"), date.clone(), 0.0)) }
+            groups[i].2 += 1.0
+            if date < groups[i].1 { groups[i].1 = date }
+        }
+    }
+    groups.sort_by({ a, c => if a.2 != c.2 { by(c.2, a.2) } else { compare(a.1, c.1) } })
+    if groups.is_empty() { "" } else { groups[0].0.clone() }
+}
+
+/// The names to look an artist up by: the whole credit, then the first act of it ("A & B", "A feat. B").
+pub fn artist_names(name: str) -> Val {
+    let full = trimmed(name)
+    let at = feat_at(full)
+    let cuts = joins(full)
+    if !cuts.is_empty() && cuts[0] < at { at = cuts[0] }
+    let lead = trimmed(full[0..at])
+    let out = list([])
+    if full.len() > 0 { out.add(s(full)) }
+    if lead.len() > 0 && lead != full { out.add(s(lead)) }
+    out
+}
+pub fn artist_query(who: str) -> str { "artist:${quoted(who)}" }
+pub fn artist_found(body: Val, who: str) -> str needs { Host } {
+    let want = normalize(who)
+    for a in body.items("artists") { if a.f0("score") >= 85.0 && normalize(a.t("name")) == want { return a.t("id") } }
+    ""
+}
+
+// ---------------------------------------------------------------------------
+// What else MusicBrainz says about an album
+// ---------------------------------------------------------------------------
+
+/// What a web page is linked to: { releaseGroup, release, recording } ids, each "" when none.
+pub fn page_links(body: Val) -> Val {
+    let out = obj()
+    for kind in [("releaseGroup", "release_group"), ("release", "release"), ("recording", "recording")] {
+        let id = ""
+        for r in body.items("relations") { if id.len() == 0 { id = r.at(kind.1).t("id") } }
+        out.set(kind.0, s(id))
+    }
+    out
+}
+
+fn dated(r: Val) -> str { if r.on("date") { r.t("date") } else { "9999" } }
+
+/// The pages an album's releases are linked to: where it streams and where it's sold, the original edition's first.
+pub fn stream_links(body: Val) -> Val needs { Host } {
+    let releases = body.at("releases").vals.clone()
+    releases.sort_by({ a, c => compare(dated(a), dated(c)) })
+    let seen = Set.new<str>()
+    let out = list([])
+    for r in releases { for rel in r.items("relations") { let to = rel.at("url").t("resource"); if to.len() > 0 && seen.insert(to.clone()) { out.add(s(to)) } } }
+    out
+}
+
+/// The editions of an album that have front artwork, oldest first.
+pub fn covers_of(body: Val) -> Val needs { Host } {
+    let rows: Vec<Val> = []
+    for r in body.items("releases") {
+        let art = r.at("cover-art-archive")
+        if !art.on("front") || art.on("darkened") { continue }
+        let v = obj()
+        v.set("id", r.at("id"))
+        for k in ["title", "date", "country", "disambiguation"] { v.set(k, s(r.t(k))) }
+        let formats: Vec<str> = []
+        for m in r.items("media") { let f = m.t("format"); if f.len() > 0 && !formats.contains(f) { formats.push(f) } }
+        let all = list([])
+        for f in formats { all.add(s(f)) }
+        v.set("formats", all)
+        rows.push(v)
+    }
+    rows.sort_by({ a, c => compare(dated(a), dated(c)) })
+    list(rows)
+}
+
+/// The track list of an album's original edition: the earliest of its releases. When several came out
+/// that day, the most common track count wins (the standard edition, not the deluxe one).
+/// Gives { release, date, tracks: [{ n, title, ms }] }, or null when no tracks are listed.
+pub fn track_list(releases: Val) -> Val {
+    let editions: Vec<Val> = []
+    for r in releases.vals {
+        let media: Vec<u64> = []
+        let audio: Vec<u64> = []
+        let all = r.items("media")
+        for i in 0..all.len() {
+            if all[i].items("tracks").len() == 0 { continue }
+            media.push(i)
+            if !has_any(all[i].t("format"), VIDEO) { audio.push(i) }
+        }
+        let tracks = list([])
+        let at: u64 = 0
+        for i in if audio.is_empty() { media } else { audio } {
+            for t in all[i].items("tracks") {
+                at += 1
+                let title = std.text.concat(cut(trimmed(if t.on("title") { t.t("title") } else { t.at("recording").t("title") }), 300), "")
+                if title.len() == 0 { continue }
+                let v = obj()
+                v.set("n", nu(at))
+                v.set("title", s(title))
+                v.set("ms", n(if t.f0("length") != 0.0 { t.f("length") } else { t.at("recording").f0("length") }))
+                tracks.add(v)
+            }
+        }
+        if tracks.count() == 0 { continue }
+        let e = obj()
+        e.set("release", r.at("id"))
+        e.set("date", s(r.t("date")))
+        e.set("tracks", tracks)
+        editions.push(e)
+    }
+    if editions.is_empty() { return null() }
+    let first = date_of(editions[0].t("date"))
+    for e in editions { let d = date_of(e.t("date")); if d < first { first = d } }
+    editions.retain({ e => date_of(e.t("date")) == first })
+    let best: u64 = 0
+    let most: u64 = 0
+    for i in 0..editions.len() {
+        let len = editions[i].items("tracks").len()
+        let same: u64 = 0
+        for e in editions { if e.items("tracks").len() == len { same += 1 } }
+        if same > most || (same == most && len < editions[best].items("tracks").len()) { best = i; most = same }
+    }
+    editions[best].clone()
+}

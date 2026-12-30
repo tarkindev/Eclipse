@@ -1,0 +1,808 @@
+/// The library: what an album entry holds and how each thing you do to it changes it. Every rule takes
+/// an entry and gives the changed one; the app keeps the entries. (`image` and other links arrive already
+/// checked to be https links, or "".)
+namespace eclipse
+
+const MAX_REVIEW: u64 = 5000
+const MAX_GENRES: u64 = 10
+const MAX_TRACKS: u64 = 400
+const MAX_HEARD: u64 = 12
+const MAX_RATING_LOG: u64 = 40
+const SETTLE: f64 = 600000.0 // ratings this close together count as one
+const LOCAL_COVER: str = "eclipse-cover://local/"
+
+/// Text on one line, trimmed, up to a length.
+pub fn line(t: str, max: u64) -> str {
+    let out = ""
+    let gap = false
+    let i: u64 = 0
+    while i < t.len() {
+        let w = std.text.decode_char(t, i).len
+        let c = t.byte(i)
+        if c == 9 || c == 10 || c == 13 { if !gap { out.push(" ") }; gap = true } else { out.push(t[i..i + w]); gap = false }
+        i += w
+    }
+    std.text.concat(cut(trim(out), max), "")
+}
+fn word_of(v: Val, key: str) -> str { line(v.t(key), 300) }
+fn low(t: str) -> str needs { Host } { trimmed(lower(trimmed(t))) }
+
+fn put_all(mut a: Val, more: Val) { for i in 0..more.keys.len() { a.set(more.keys[i], more.vals[i].clone()) } }
+
+/// A rating from 1 to 10, or null.
+fn rating_from(v: Val) -> Val {
+    if v.nil() || (v.kind is .Str && v.text.len() == 0) { return null() }
+    let x = min(10.0, max(1.0, round(v.num())))
+    if std.f64.is_nan(x) { null() } else { n(x) }
+}
+
+fn year_from(v: Val) -> Val { let y = parse_int(v.str_of()); if y > 1000.0 && y < 3000.0 { n(y) } else { null() } }
+
+pub fn clean_genres(from: Val) -> Val needs { Host } {
+    let out = list([])
+    if !from.is_list() { return out }
+    let seen = Set.new<str>()
+    for g in from.vals {
+        let name = lower(line(if g.is_obj() && g.on("name") { g.t("name") } else { g.or_empty() }, 60))
+        if name.len() == 0 || !seen.insert(name.clone()) { continue }
+        let w = g.f("w")
+        let v = obj()
+        v.set("name", s(name))
+        v.set("w", n(if std.f64.is_finite(w) && w > 0.0 { min(1.0, w) } else { 1.0 }))
+        out.add(v)
+        if out.count() >= MAX_GENRES { break }
+    }
+    out
+}
+
+/// Which provider an image link comes from, or "" for anything else.
+pub fn provider_of(url: str) -> str {
+    if has_at(url, 0, "https://coverartarchive.org/") { return "caa" }
+    if !has_at(url, 0, "https://") { return "" }
+    let i: u64 = 8
+    while i < url.len() && (std.text.is_ascii_alnum(url.byte(i)) || url.byte(i) == '-') { i += 1 }
+    if i == 8 { "" } else if has_at(url, i, ".mzstatic.com/") { "itunes" } else if has_at(url, i, ".dzcdn.net/") { "deezer" } else { "" }
+}
+
+pub fn is_local_cover(t: str) -> bool { t.starts_with(LOCAL_COVER) }
+
+/// The cover shown: yours when you've picked one, else the automatic one.
+fn show_cover(mut a: Val) { a.set("image", s(if a.on("customImage") { a.t("customImage") } else { a.t("autoImage") })) }
+fn auto_cover(mut a: Val, image: str, provider: str) { a.set("autoImage", s(image)); a.set("autoBy", s(provider)) }
+
+/// A new entry's cover: `autoImage`, found by the cover providers, and `customImage`, one you picked (a
+/// link, or a file kept with Eclipse). `autoFor` is the provider the automatic cover was last looked up for.
+fn cover_fields(mut a: Val, image: str) {
+    a.set("customImage", s(""))
+    auto_cover(mut a, image, provider_of(image))
+    a.set("autoFor", s(""))
+}
+
+fn plain_object(v: Val) -> bool { v.is_obj() || v.is_list() }
+
+/// Brings an album saved by an older version up to date.
+pub fn upgrade(mut a: Val) {
+    if !(a.at("autoImage").kind is .Str) { let image = a.t("image"); cover_fields(mut a, image) }
+    if !(a.at("customImage").kind is .Str) { a.set("customImage", s("")) }
+    if !a.at("tracks").is_list() { a.set("tracks", list([])) }
+    if !(a.at("trackState").kind is .Str) { a.set("trackState", s("pending")) }
+    if !(a.at("tracksEdited").kind is .Bool) { a.set("tracksEdited", b(false)) }
+    if !plain_object(a.at("trackRatings")) { a.set("trackRatings", obj()) }
+    if !a.at("files").is_obj() { a.set("files", obj()) }
+    show_cover(mut a)
+}
+
+// The track list of the album's original edition, from MusicBrainz, or your own when `tracksEdited`
+// (MusicBrainz then never replaces it): `tracks` is [{ n, title, ms, own }], `trackState` is "pending",
+// "done" or "none". `own` marks a track you added or renamed: its plays count from any album by the artist.
+fn list_of_tracks(mut a: Val, move tracks: Val, state: str, edited: bool) {
+    a.set("tracks", tracks)
+    a.set("trackState", s(state))
+    a.set("tracksEdited", b(edited))
+}
+fn no_tracks(mut a: Val) { list_of_tracks(mut a, list([]), "pending", false) }
+fn one_song(mut a: Val) {
+    let t = obj()
+    t.set("n", n(1.0))
+    t.set("title", a.at("title"))
+    t.set("ms", n(0.0))
+    t.set("own", b(true))
+    list_of_tracks(mut a, list([t]), "done", true)
+}
+
+/// Whether a kind says "unreleased".
+fn says_unreleased(t: str) -> bool {
+    for i in 0..t.len() { if has_at(t, i, "unreleased") && (i == 0 || !wordy(t.byte(i - 1))) && (i + 10 == t.len() || !wordy(t.byte(i + 10))) { return true } }
+    false
+}
+/// An unreleased single: a song that never came out officially (a leak, a loosie, a demo). MusicBrainz doesn't
+/// list it, so nothing is looked up for it but its artist's genres, and it keeps the cover it came with.
+pub fn is_unreleased(type: str) -> bool { has_at(type, 0, "single") && (type.len() == 6 || !wordy(type.byte(6))) && says_unreleased(type) }
+fn unreleased(a: Val) -> bool { !a.on("custom") && is_unreleased(a.t("type")) }
+
+pub fn album_key(artist: str, title: str) -> str needs { Host } { "${normalize(artist)}|${normalize(title)}" }
+/// An album you created has a key of its own, so it sits beside the release it's an edition of.
+pub fn custom_key(artist: str, title: str) -> str needs { Host } { "custom:${plain(artist)}|${plain(title)}" }
+
+/// A checked album from any source (a search result, an importer, a profile file), or nothing without a title and artist.
+pub fn clean_album(a: Val) -> Val needs { Host } {
+    let title = word_of(a, "title")
+    let artist = word_of(a, "artist")
+    if title.len() == 0 || artist.len() == 0 { return null() }
+    let id = a.t("mbid")
+    let mbid = id.len() == 36
+    for c in std.bytes.of_str(id) { let l = std.text.ascii_lower(c); if !digit(l) && !(l >= 'a' && l <= 'f') && l != '-' { mbid = false } }
+    let plays = parse_int(a.at("plays").str_of())
+    let rated = a.f("ratedAt")
+    let out = obj()
+    out.set("key", s(album_key(artist, title)))
+    out.set("mbid", s(if mbid { std.text.ascii_lower_str(id) } else { "" }))
+    out.set("title", s(title))
+    out.set("artist", s(artist))
+    out.set("year", year_from(a.at("year")))
+    out.set("type", s(line(a.t("type"), 60))) // MusicBrainz's release type: "Album", "Single", "EP", "Album · Live"…
+    out.set("image", s(a.t("image")))
+    out.set("genres", clean_genres(a.at("genres")))
+    out.set("rating", rating_from(a.at("rating")))
+    out.set("review", s(std.text.concat(cut(a.t("review"), MAX_REVIEW), "")))
+    out.set("ratedAt", if or0(rated) == 0.0 { null() } else { n(rated) })
+    out.set("plays", n(if plays > 0.0 { plays } else { 0.0 }))
+    out
+}
+
+/// Fills in details an entry is missing from another copy of the album.
+fn fill_in(mut a: Val, from: Val) {
+    for k in ["mbid", "year", "type"] { if !a.on(k) && from.on(k) { a.set(k, from.at(k)) } }
+    if !a.on("autoImage") && from.on("image") { auto_cover(mut a, from.t("image"), provider_of(from.t("image"))); show_cover(mut a) }
+}
+fn better_copy(mut a: Val, from: Val) {
+    fill_in(mut a, from)
+    if a.items("genres").len() == 0 && from.items("genres").len() > 0 { a.set("genres", from.at("genres")) }
+    if from.f("plays") > a.f("plays") { a.set("plays", from.at("plays")) }
+}
+
+/// A new entry for a checked album. `raw_done` says it came already looked up in full; `import`ed ones are dated now when they carry a rating without a date.
+pub fn new_entry(album: Val, id: str, source: str, now: f64, enriched: bool, imported: bool) -> Val {
+    let a = obj()
+    a.set("id", s(id))
+    put_all(mut a, album)
+    cover_fields(mut a, album.t("image"))
+    if unreleased(a) { one_song(mut a) } else { no_tracks(mut a) }
+    a.set("trackRatings", obj())
+    a.set("source", s(source))
+    a.set("addedAt", n(now))
+    let known = a.on("mbid") && a.items("genres").len() > 0
+    if imported { a.set("ratedAt", if !a.on("rating") { null() } else if a.on("ratedAt") { a.at("ratedAt") } else { n(now) }) }
+    a.set("enrich", s(if known && (enriched || imported) { "done" } else { "pending" }))
+    a
+}
+
+fn heard_from(h: Val) -> Val {
+    let track = word_of(h, "track")
+    if track.len() == 0 { return null() }
+    let v = obj()
+    v.set("track", s(track))
+    v.set("artist", s(word_of(h, "artist")))
+    v.set("album", s(word_of(h, "album")))
+    v
+}
+
+/// A new unreleased single. Its track list is the song itself, marked as your own so its plays count whatever
+/// album a player names. `heardAs` is how players have named it: a video's title is rarely the song's.
+pub fn unreleased_entry(raw: Val, id: str, source: str, now: f64) -> Val needs { Host } {
+    let given = raw.clone()
+    given.set("type", s("Single \u{b7} Unreleased"))
+    for k in ["mbid", "genres", "rating", "review", "plays"] { given.drop_key(k) }
+    let album = clean_album(given)
+    if !album.is_obj() { return null() }
+    let a = new_entry(album, id, source, now, false, false)
+    let heard = heard_from(raw.at("heard"))
+    a.set("heardAs", list(if heard.is_obj() { [heard] } else { [] }))
+    a.set("link", s(std.text.concat(cut(raw.t("link"), 500), "")))
+    a.set("files", obj())
+    a
+}
+
+/// The entry with one more name players use for it, or null when it has it already.
+pub fn remember_heard(a: Val, raw: Val) -> Val needs { Host } {
+    let heard = heard_from(raw)
+    if !heard.is_obj() { return null() }
+    let names = if a.at("heardAs").is_list() { a.at("heardAs") } else { list([]) }
+    for h in names.vals { if low(h.t("track")) == low(heard.t("track")) && low(h.t("artist")) == low(heard.t("artist")) && low(h.t("album")) == low(heard.t("album")) { return null() } }
+    names.add(heard)
+    if names.count() > MAX_HEARD { let _ = names.vals.try_remove(0) }
+    let out = a.clone()
+    out.set("heardAs", names)
+    out
+}
+
+fn refused(why: str) -> Val { let v = obj(); v.set("error", s(why)); v }
+
+/// The entry for an album of your own: { title, artist, year, type, tracks, genres }, or { error }. Its details are
+/// yours, and nothing is looked up for it but its artist's genres.
+pub fn created_entry(raw: Val, id: str, source: str, now: f64) -> Val needs { Host } {
+    let title = word_of(raw, "title")
+    let artist = word_of(raw, "artist")
+    if title.len() == 0 || artist.len() == 0 { return refused("An album needs a title and an artist.") }
+    let kind = line(raw.t("type"), 60)
+    let genres = clean_genres(raw.at("genres"))
+    let a = obj()
+    a.set("id", s(id))
+    a.set("key", s(custom_key(artist, title)))
+    a.set("mbid", s(""))
+    a.set("title", s(title))
+    a.set("artist", s(artist))
+    a.set("year", year_from(raw.at("year")))
+    a.set("type", s(if kind.len() > 0 { kind } else { "Album" }))
+    a.set("image", s(""))
+    a.set("enrich", s(if genres.count() > 0 { "done" } else { "pending" }))
+    a.set("genres", genres)
+    a.set("rating", null())
+    a.set("review", s(""))
+    a.set("ratedAt", null())
+    a.set("plays", n(0.0))
+    cover_fields(mut a, "")
+    a.set("trackRatings", obj())
+    a.set("custom", b(true))
+    a.set("source", s(source))
+    a.set("addedAt", n(now))
+    put_tracks(mut a, raw.at("tracks"))
+    a
+}
+
+/// An album you created with its title, artist, year and kind changed, and its track list when one is given; or { error }.
+pub fn updated_entry(was: Val, raw: Val) -> Val needs { Host } {
+    if !was.on("custom") { return refused("That isn\u{2019}t an album you created.") }
+    let title = word_of(raw, "title")
+    let artist = word_of(raw, "artist")
+    if title.len() == 0 || artist.len() == 0 { return refused("An album needs a title and an artist.") }
+    let kind = line(raw.t("type"), 60)
+    let a = was.clone()
+    a.set("title", s(title))
+    a.set("artist", s(artist))
+    a.set("key", s(custom_key(artist, title)))
+    a.set("year", year_from(raw.at("year")))
+    a.set("type", s(if kind.len() > 0 { kind } else { "Album" }))
+    if raw.at("tracks").is_list() { put_tracks(mut a, raw.at("tracks")) }
+    // Its genres are its artist's, unless they came from somewhere better or you set them.
+    if low(was.t("artist")) != low(artist) && a.items("genres").len() == 0 { a.set("enrich", s("pending")) }
+    a
+}
+
+/// The genres several albums share, strongest first: what an album made of their songs starts with.
+pub fn blend_genres(albums: [Val]) -> Val {
+    let index = Map.new<str, u64>()
+    let sums: Vec<(str, f64)> = []
+    for a in albums { for g in a.items("genres") {
+        let i = index.ensure(g.t("name"), sums.len())
+        if i == sums.len() { sums.push((g.t("name"), 0.0)) }
+        sums[i].1 += g.f("w")
+    } }
+    sums.sort_by({ x, y => by(y.1, x.1) })
+    let out = list([])
+    for g in sums {
+        if out.count() == 8 { break }
+        let v = obj()
+        v.set("name", s(g.0))
+        v.set("w", n(round(g.1 / sums[0].1 * 100.0) / 100.0))
+        out.add(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Which entry something playing is
+// ---------------------------------------------------------------------------
+
+fn track_by(a: Val, t: Val) -> str needs { Host } { name_key(if t.on("artist") { t.t("artist") } else { a.t("artist") }) }
+
+/// Of the albums you created, the one a playing track is on: { id, track } (`track`, its place in the list, is null
+/// when the album is named but doesn't list the song), or null. A track that names the album is on it; one that
+/// names no album (a video, a file without tags) is matched by song and artist. A track that names another album is left to the usual matching.
+pub fn claim_created(albums: [Val], p: Val) -> Val needs { Host } {
+    if !p.on("track") { return null() }
+    let k = track_key(p.t("track"))
+    let who = name_key(p.t("artist"))
+    let said = low(p.t("album"))
+    for a in albums {
+        if said.len() > 0 && low(a.t("title")) != said { continue }
+        let tracks = a.items("tracks")
+        let found = null()
+        let mine = compatible(name_key(a.t("artist")), who)
+        for i in 0..tracks.len() {
+            let fits = compatible(track_by(a, tracks[i]), who)
+            if fits { mine = true }
+            if fits && p.on("artist") && track_key(tracks[i].t("title")) == k { found = nu(i); break }
+        }
+        if found.nil() && !(said.len() > 0 && mine) { continue }
+        let v = obj()
+        v.set("id", a.at("id"))
+        v.set("track", found)
+        return v
+    }
+    null()
+}
+
+/// The unreleased single a playing track is, by id, or null. A name a player used for it before matches exactly.
+/// Otherwise a track that names no album matches by song title and artist; one that names its album is left to the usual
+/// matching, so a released song of the same name isn't taken for it.
+pub fn claim_unreleased(albums: [Val], p: Val) -> Val needs { Host } {
+    let track = low(p.t("track"))
+    if track.len() == 0 { return null() }
+    let artist = low(p.t("artist"))
+    let album = low(p.t("album"))
+    for a in albums { for h in a.items("heardAs") { if low(h.t("track")) == track && low(h.t("artist")) == artist && low(h.t("album")) == album { return a.at("id") } } }
+    if album.len() > 0 { return null() }
+    let k = track_key(p.t("track"))
+    let who = name_key(p.t("artist"))
+    for a in albums { if track_key(a.t("title")) == k && compatible(name_key(a.t("artist")), who) { return a.at("id") } }
+    null()
+}
+
+/// The library album a single's song is on, by id, or null: what a playing single shows as. `songs` are the names to
+/// look for (the player's, the single's). A released album comes before one you created.
+pub fn album_of_single(albums: [Val], single: Val, songs: [Val]) -> Val needs { Host } {
+    let keys = Set.new<str>()
+    for t in songs { if t.truthy() { let _ = keys.insert(track_key(t.str_of())) } }
+    let who = name_key(single.t("artist"))
+    let made = null()
+    for a in albums {
+        if a.t("id") == single.t("id") || Album.of(a).is_single() || unreleased(a) { continue }
+        if a.on("custom") && !made.nil() { continue }
+        if !a.items("tracks").any({ t => keys.contains(track_key(t.t("title"))) && compatible(track_by(a, t), who) }) { continue }
+        if !a.on("custom") { return a.at("id") }
+        made = a.at("id")
+    }
+    made
+}
+
+// ---------------------------------------------------------------------------
+// What an album's songs play from
+// ---------------------------------------------------------------------------
+
+/// The host a link names, in lowercase.
+fn host_of(url: str) -> str {
+    let i = url.find("://") catch { NotFound => return "" }
+    let from = i + 3
+    let to = from
+    while to < url.len() && url.byte(to) != '/' && url.byte(to) != '?' && url.byte(to) != '#' { if url.byte(to) == '@' { from = to + 1 }; to += 1 }
+    let end = from
+    while end < to && url.byte(end) != ':' { end += 1 }
+    std.text.ascii_lower_str(std.text.concat(url[from..end], ""))
+}
+
+/// The service whose embedded player can play a link: "youtube", "soundcloud" or "".
+pub fn link_service(url: str) -> str {
+    let host = host_of(url)
+    for start in ["www.", "m.", "music."] { if host.starts_with(start) { host = std.text.concat(host[start.len()..host.len()], ""); break } }
+    if host == "youtube.com" || host == "youtu.be" { "youtube" } else if host == "soundcloud.com" { "soundcloud" } else { "" }
+}
+
+struct Sources { files: Map<str, str>, links: Map<str, str> }
+
+/// Every song that has something to play from, by artist and song. A song on one album plays from the
+/// file or link another entry has for it (an unreleased single on an album you created).
+fn Sources.of(albums: [Val]) -> Sources needs { Host } {
+    let files = Map.new<str, str>()
+    let links = Map.new<str, str>()
+    for a in albums {
+        if a.sub("files") is .Some(kept) {
+            for i in 0..kept.keys.len() {
+                let who = name_key(a.t("artist"))
+                for t in a.items("tracks") { if track_key(t.t("title")) == kept.keys[i] { who = track_by(a, t); break } }
+                let _ = files.ensure("$who|${kept.keys[i]}", kept.vals[i].str_of())
+            }
+        }
+        if unreleased(a) && link_service(a.t("link")).len() > 0 { links.insert("${name_key(a.t("artist"))}|${track_key(a.t("title"))}", a.t("link")) }
+    }
+    Sources { files, links }
+}
+
+fn Sources.find(from: Sources, a: Val, t: Val) -> Val needs { Host } {
+    let k = track_key(t.t("title"))
+    let who = "${track_by(a, t)}|$k"
+    let file = a.at("files").t(k)
+    if file.len() == 0 { file = from.files.lookup(who) ?? "" }
+    let v = obj()
+    if file.len() > 0 {
+        v.set("kind", s("file"))
+        v.set("file", s(file))
+        return v
+    }
+    // An unreleased single is its one song, whatever its track is called.
+    let link = if unreleased(a) { a.t("link") } else { "" }
+    if link.len() == 0 { link = from.links.lookup(who) ?? "" }
+    let service = link_service(link)
+    if service.len() == 0 { return null() }
+    v.set("kind", s(service))
+    v.set("link", s(link))
+    v
+}
+
+/// What each track of each album plays from: { [id]: [{ kind: "file", file } or { kind: "youtube" | "soundcloud", link }, or null] }.
+pub fn sources_of(albums: [Val]) -> Val needs { Host } {
+    let index = Sources.of(albums)
+    let out = obj()
+    for a in albums {
+        let row = list([])
+        for t in a.items("tracks") { row.add(index.find(a, t)) }
+        out.keys.push(a.t("id"))
+        out.vals.push(row)
+    }
+    out
+}
+
+/// What one track of one album plays from.
+pub fn source_of(albums: [Val], id: str, track: Val) -> Val needs { Host } {
+    for a in albums { if a.t("id") == id { return Sources.of(albums).find(a, track) } }
+    null()
+}
+
+/// What the window is shown of each album beside the album itself, by its id: { scores: its tracks' ratings, sources: what
+/// kind of thing each track plays from, or "" }.
+pub fn shown_with(albums: [Val]) -> Val needs { Host } {
+    let index = Sources.of(albums)
+    let scores = track_scores(albums)
+    let out = obj()
+    for a in albums {
+        let kinds = list([])
+        for t in a.items("tracks") { kinds.add(s(index.find(a, t).t("kind"))) }
+        let v = obj()
+        v.set("scores", scores.at(a.t("id")))
+        v.set("sources", kinds)
+        out.keys.push(a.t("id"))
+        out.vals.push(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Ratings, reviews, tracks, genres and covers
+// ---------------------------------------------------------------------------
+
+/// Rates an album. `ratingLog` keeps each rating with its time ([time, rating], 0 for cleared), so Wrapped can tell what
+/// you thought during a given year even after you change your mind.
+pub fn rate(mut a: Val, rating: Val, now: f64) {
+    let next = rating_from(rating)
+    let log = a.at("ratingLog")
+    if !log.is_list() { log = list(if a.on("rating") && a.on("ratedAt") { [list([a.at("ratedAt"), a.at("rating")])] } else { [] }) }
+    let last = log.count()
+    if last > 0 && now - log.vals[last - 1].nth(0).num() < SETTLE { log.vals[last - 1] = list([log.vals[last - 1].nth(0), n(next.num0())]) } else { log.add(list([n(now), n(next.num0())])) }
+    while log.count() > MAX_RATING_LOG { let _ = log.vals.try_remove(1) }
+    a.set("ratingLog", log)
+    a.set("ratedAt", if next.truthy() { n(now) } else { null() })
+    a.set("rating", next)
+}
+
+/// Reviews an album. `reviewedAt` is when the review was first written: later edits keep the date, and reviews from before this was recorded have none.
+pub fn review(mut a: Val, text: str, now: f64) {
+    let next = std.text.concat(cut(text, MAX_REVIEW), "")
+    if trim(next).len() == 0 { a.set("reviewedAt", null()) } else if trim(a.t("review")).len() == 0 { a.set("reviewedAt", n(now)) }
+    a.set("review", s(next))
+}
+
+fn clean_track(t: Val) -> Val {
+    let out = obj()
+    out.set("title", s(word_of(t, "title")))
+    out.set("ms", n(min(21600000.0, max(0.0, round(t.f0("ms"))))))
+    let artist = word_of(t, "artist")
+    if artist.len() > 0 { out.set("artist", s(artist)) }
+    out
+}
+
+fn numbered_tracks(items: Vec<Val>) -> Val {
+    let out = list([])
+    for t in items {
+        if !t.on("title") { continue }
+        let v = obj()
+        v.set("n", nu(out.count() + 1))
+        put_all(mut v, t)
+        out.add(v)
+    }
+    out
+}
+
+/// Records MusicBrainz's track list, or that it has none (null).
+pub fn found_tracks(mut a: Val, from: Val) {
+    let kept: Vec<Val> = []
+    if from.is_list() { for t in from.vals { if kept.len() < MAX_TRACKS { kept.push(clean_track(t)) } } }
+    let tracks = numbered_tracks(kept)
+    a.set("trackState", s(if tracks.count() > 0 { "done" } else { "none" }))
+    a.set("tracks", tracks)
+}
+
+/// Gives an album your track list ([{ title, ms, own, from, artist }]). `from` is a renamed track's old title: its rating
+/// moves with it. On an album you created every track is yours; a track's artist is kept only when it isn't the album's.
+pub fn put_tracks(mut a: Val, from: Val) needs { Host } {
+    let ratings = if a.at("trackRatings").is_obj() { a.at("trackRatings") } else { obj() }
+    let own = a.on("custom")
+    let who = low(a.t("artist"))
+    let kept: Vec<Val> = []
+    if from.is_list() { for t in from.vals {
+        let title = word_of(t, "title")
+        if t.on("from") {
+            let was = track_key(word_of(t, "from"))
+            let now = track_key(title)
+            if was.len() > 0 && was != now && ratings.on(was) && !ratings.on(now) {
+                let moved = ratings.at(was)
+                moved.set("title", s(title))
+                ratings.set(now, moved)
+                ratings.drop_key(was)
+            }
+        }
+        if kept.len() == MAX_TRACKS { continue }
+        let c = clean_track(t)
+        if c.on("artist") && low(c.t("artist")) == who { c.drop_key("artist") }
+        c.set("own", b(own || t.on("own")))
+        kept.push(c)
+    } }
+    a.set("trackRatings", ratings)
+    let tracks = numbered_tracks(kept)
+    list_of_tracks(mut a, tracks, if kept.any({ t => t.on("title") }) { "done" } else { "none" }, true)
+}
+
+/// Drops your track list, for MusicBrainz's to be fetched again. An album you created has no list but yours: clearing it leaves it empty.
+pub fn reset_tracks(mut a: Val) { if a.on("custom") { list_of_tracks(mut a, list([]), "none", true) } else if unreleased(a) { one_song(mut a) } else { no_tracks(mut a) } }
+
+/// Rates one of an album's songs 1–10, or clears its rating. Ratings are kept by song, so they outlive a new track list.
+pub fn rate_track(mut a: Val, title: str, rating: Val, now: f64) needs { Host } {
+    let ratings = if a.at("trackRatings").is_obj() { a.at("trackRatings") } else { obj() }
+    let r = rating_from(rating)
+    let k = track_key(title)
+    if r.truthy() {
+        let v = obj()
+        v.set("r", r)
+        v.set("title", s(title))
+        v.set("at", n(now))
+        ratings.set(k, v)
+    } else { ratings.drop_key(k) }
+    a.set("trackRatings", ratings)
+}
+
+pub fn set_genres(mut a: Val, names: Val) needs { Host } {
+    let next = list([])
+    if names.is_list() { for name in names.vals {
+        let w = n(1.0)
+        for g in a.items("genres") { if g.t("name") == lower(name.str_of()) && g.on("w") { w = g.at("w") } }
+        let v = obj()
+        v.set("name", name.clone())
+        v.set("w", w)
+        next.add(v)
+    } }
+    a.set("genres", clean_genres(next))
+    a.set("genresEdited", b(true))
+}
+
+/// Records an unreleased single's genres, its artist's on MusicBrainz (none when the artist isn't there).
+pub fn artist_genres(mut a: Val, from: Val) needs { Host } {
+    let found = clean_genres(from)
+    a.set("enrich", s(if found.count() > 0 { "done" } else { "none" }))
+    if !a.on("genresEdited") && found.count() > 0 { a.set("genres", found) }
+}
+
+/// Uses your own cover ("" for the automatic one). `from_player` marks the picture a player showed for an unreleased single.
+pub fn custom_cover(mut a: Val, url: str, from_player: bool) {
+    a.set("customImage", s(url))
+    if from_player { a.set("playerCover", s(url)) } else { a.drop_key("playerCover") }
+    show_cover(mut a)
+}
+
+/// The cover an album you created starts with: another album's, when you didn't choose one.
+pub fn start_cover(mut a: Val, image: str) { auto_cover(mut a, image, provider_of(image)); show_cover(mut a) }
+
+/// Records what the cover finder found ({ image, by }; image "" when nothing).
+pub fn found_cover(mut a: Val, found: Val, provider: str) {
+    // The Cover Art Archive link was a guess, and the archive has nothing. Any other link (from an import, say) is kept when nobody has better.
+    if found.on("image") { auto_cover(mut a, found.t("image"), found.t("by")) } else if provider_of(a.t("autoImage")) == "caa" { auto_cover(mut a, "", "") }
+    a.set("autoFor", s(provider))
+    show_cover(mut a)
+}
+
+// ---------------------------------------------------------------------------
+// Coming out, and one album in two entries
+// ---------------------------------------------------------------------------
+
+/// An unreleased single, or an unreleased album you created, came out. With `found`, its release on MusicBrainz, it becomes that
+/// release: its year, track list, genres and cover are looked up like any album's. Without, it just stops being marked unreleased. Your
+/// rating, review and scores stay (scores are kept by song, so the songs that made the release keep theirs). Null when it wasn't unreleased.
+pub fn released(was: Val, found: Val) -> Val needs { Host } {
+    let own = was.on("custom")
+    if !(if own { says_unreleased(was.t("type")) } else { unreleased(was) }) { return null() }
+    let a = was.clone()
+    let f = clean_album(found)
+    if own && !f.on("mbid") {
+        let kinds = ""
+        for part in a.t("type").split("\u{b7}") {
+            let kind = trimmed(std.text.concat(part, ""))
+            if kind.len() == 0 || std.text.ascii_lower_str(kind) == "unreleased" { continue }
+            if kinds.len() > 0 { kinds.push(" \u{b7} ") }
+            kinds.push(kind)
+        }
+        a.set("type", s(if kinds.len() > 0 { kinds } else { "Album" }))
+        return a
+    }
+    a.set("type", s(if own { if f.on("type") { f.t("type") } else { "Album" } } else if f.on("type") && !unreleased(f) { f.t("type") } else { "Single" }))
+    if f.on("mbid") {
+        let tracks = a.items("tracks")
+        let untouched = tracks.len() == 1 && tracks[0].on("own") && track_key(tracks[0].t("title")) == track_key(a.t("title"))
+        for k in ["mbid", "title", "artist", "key"] { a.set(k, f.at(k)) }
+        a.set("enrich", s("pending"))
+        a.set("autoFor", s(""))
+        if f.on("year") { a.set("year", f.at("year")) }
+        if f.on("image") && (own || !a.on("autoImage")) { auto_cover(mut a, f.t("image"), provider_of(f.t("image"))) }
+        // The player's picture stood in for a cover; the release has a real one.
+        if !own && a.on("playerCover") && a.t("customImage") == a.t("playerCover") { a.set("customImage", s("")) }
+        if own { a.drop_key("custom") }
+        if own || untouched { no_tracks(mut a) }
+        show_cover(mut a)
+    }
+    if !own { a.drop_key("playerCover") }
+    a
+}
+
+/// `more` with what `first` has on top.
+fn over(more: Val, first: Val) -> Val {
+    let out = if more.is_obj() { more.clone() } else { obj() }
+    if first.is_obj() { put_all(mut out, first) }
+    out
+}
+
+/// Folds a duplicate entry into the one that stays: what you gave the duplicate fills what the other lacks.
+pub fn folded_into(was: Val, a: Val) -> Val {
+    let dup = was.clone()
+    if !dup.on("rating") && a.on("rating") {
+        dup.set("rating", a.at("rating"))
+        dup.set("ratedAt", a.at("ratedAt"))
+        if a.on("ratingLog") { dup.set("ratingLog", a.at("ratingLog")) }
+    }
+    if !dup.on("review") && a.on("review") {
+        dup.set("review", a.at("review"))
+        dup.set("reviewedAt", if a.on("reviewedAt") { a.at("reviewedAt") } else { null() })
+    }
+    dup.set("plays", n(max(dup.f0("plays"), a.f0("plays"))))
+    if !dup.on("customImage") && a.on("customImage") { dup.set("customImage", a.at("customImage")); show_cover(mut dup) }
+    dup.set("trackRatings", over(a.at("trackRatings"), dup.at("trackRatings")))
+    dup.set("files", over(a.at("files"), dup.at("files"))) // its songs still play from the files you had for them
+    if !dup.on("tracksEdited") && a.on("tracksEdited") { list_of_tracks(mut dup, a.at("tracks"), a.t("trackState"), true) }
+    dup
+}
+
+/// What MusicBrainz found (or null when nothing matched), without touching your edits. A profile's album (`own` false) has only the one cover.
+pub fn looked_up(mut a: Val, own: bool, found: Val) needs { Host } {
+    a.set("enrich", s(if found.truthy() { "done" } else { "none" }))
+    if !found.truthy() { return }
+    if !a.on("mbid") {
+        a.set("mbid", found.at("mbid"))
+        if own && !a.on("tracksEdited") { a.set("trackState", s("pending")) } // a match means its track list can be looked up
+    }
+    if !a.on("year") && found.on("year") { a.set("year", found.at("year")) }
+    if !a.on("type") && found.on("type") { a.set("type", s(line(found.t("type"), 60))) }
+    let image = if found.t("image").starts_with("https:") { found.t("image") } else { "" }
+    if own { if !a.on("autoImage") && image.len() > 0 { auto_cover(mut a, image, provider_of(image)); show_cover(mut a) } } else if !a.on("image") && image.len() > 0 { a.set("image", s(image)) }
+    if !a.on("genresEdited") && found.items("genres").len() > 0 { a.set("genres", clean_genres(found.at("genres"))) }
+}
+
+// ---------------------------------------------------------------------------
+// Imports, profiles and your other devices
+// ---------------------------------------------------------------------------
+
+/// An imported album meeting an entry: { album, rated, kept }. A rating you already gave is never overwritten. One you `created`
+/// takes only a rating and review (and, when it is `fresh`, the cover it came with).
+pub fn joined(was: Val, from: Val, now: f64, created: bool, fresh: bool) -> Val {
+    let a = was.clone()
+    if fresh { if from.on("image") { auto_cover(mut a, from.t("image"), provider_of(from.t("image"))) }; show_cover(mut a) }
+    let rated = from.on("rating") && !a.on("rating")
+    let out = obj()
+    out.set("rated", b(rated))
+    out.set("kept", b(from.on("rating") && !rated))
+    if rated {
+        a.set("rating", from.at("rating"))
+        a.set("ratedAt", if from.on("ratedAt") { from.at("ratedAt") } else { n(now) })
+    }
+    if from.on("review") && !a.on("review") { a.set("review", from.at("review")) }
+    if !created { better_copy(mut a, from) }
+    out.set("album", a)
+    out
+}
+
+/// Another person's albums, to compare with yours.
+pub fn profile_from(id: str, name: str, source: str, now: f64, albums: [Val]) -> Val needs { Host } {
+    let seen = Set.new<str>()
+    let kept = list([])
+    for raw in albums {
+        let a = clean_album(raw)
+        if !a.is_obj() || !seen.insert(a.t("key")) { continue }
+        a.set("enrich", s(if a.items("genres").len() > 0 { "done" } else { "pending" }))
+        kept.add(a)
+    }
+    let title = line(name, 80)
+    let out = obj()
+    out.set("id", s(id))
+    out.set("name", s(if title.len() > 0 { title } else { "Imported profile" }))
+    out.set("source", s(source))
+    out.set("importedAt", n(now))
+    out.set("albums", kept)
+    out
+}
+
+/// A profile as another device has it.
+pub fn profile_synced(id: str, profile: Val) -> Val needs { Host } {
+    let kept = list([])
+    for raw in profile.items("albums") {
+        let a = clean_album(raw)
+        if !a.is_obj() { continue }
+        let state = raw.at("enrich")
+        a.set("enrich", if state.is_text("pending") || state.is_text("none") { state } else { s("done") })
+        kept.add(a)
+    }
+    let name = line(profile.t("name"), 80)
+    let out = profile.clone()
+    out.set("id", s(id))
+    out.set("name", s(if name.len() > 0 { name } else { "Imported profile" }))
+    out.set("albums", kept)
+    out
+}
+
+/// An album as another device has it: `fields` replace what this one has (of `drop`, the fields that are gone there are removed).
+/// Null `was` makes the album. Where its music files are stays this device's own.
+pub fn synced_entry(was: Val, id: str, fields: Val, drop: [Val], now: f64) -> Val needs { Host } {
+    let a = was.clone()
+    if !a.is_obj() {
+        a = obj()
+        for k in ["key", "mbid", "title", "artist", "type", "review"] { a.set(k, s("")) }
+        for k in ["year", "rating", "ratedAt"] { a.set(k, null()) }
+        a.set("plays", n(0.0))
+        cover_fields(mut a, "")
+        no_tracks(mut a)
+        a.set("source", s("sync"))
+        a.set("addedAt", n(now))
+        a.set("enrich", s("pending"))
+    }
+    for k in drop { if !fields.has(k.text) { a.drop_key(k.text) } }
+    put_all(mut a, fields)
+    a.set("id", s(id))
+    a.set("title", s(word_of(a, "title")))
+    a.set("artist", s(word_of(a, "artist")))
+    a.set("rating", rating_from(a.at("rating")))
+    a.set("review", s(std.text.concat(cut(a.t("review"), MAX_REVIEW), "")))
+    a.set("genres", clean_genres(a.at("genres")))
+    for k in ["autoImage", "customImage"] { a.set(k, s(a.t(k))) }
+    if !plain_object(a.at("files")) { a.set("files", obj()) }
+    upgrade(mut a)
+    a
+}
+
+/// The library as a file to give a friend. Covers saved on this computer can't travel with it.
+pub fn profile_file(name: str, albums: [Val], at: str) -> Val {
+    let rows = list([])
+    for a in albums {
+        let v = obj()
+        for k in ["title", "artist", "year"] { v.set(k, a.at(k)) }
+        v.set("type", s(a.t("type")))
+        v.set("mbid", a.at("mbid"))
+        v.set("image", if is_local_cover(a.t("image")) { s("") } else { a.at("image") })
+        for k in ["genres", "rating"] { v.set(k, a.at(k)) }
+        v.set("plays", if a.on("plays") { a.at("plays") } else { n(0.0) })
+        // An album you created isn't on MusicBrainz as you have it, so its track list goes along.
+        if a.on("custom") {
+            let tracks = list([])
+            for t in a.items("tracks") {
+                let row = obj()
+                for k in ["title", "ms"] { row.set(k, t.at(k)) }
+                if t.on("artist") { row.set("artist", t.at("artist")) }
+                tracks.add(row)
+            }
+            v.set("custom", b(true))
+            v.set("tracks", tracks)
+        }
+        rows.add(v)
+    }
+    let title = line(name, 80)
+    let out = obj()
+    out.set("format", s("eclipse-profile"))
+    out.set("version", n(1.0))
+    out.set("name", s(if title.len() > 0 { title } else { "My taste" }))
+    out.set("exportedAt", s(at))
+    out.set("albums", rows)
+    out
+}

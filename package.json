@@ -12,6 +12,7 @@
     "keygen": "node scripts/keygen.js",
     "font": "node scripts/build-font.js",
     "build:win": "node scripts/release.js --build-only",
+    "blood": "node scripts/blood.js",
     "build:web": "node web/build.js --minify",
     "cloud": "node cloud/serve.js",
     "web": "node web/serve.js",

@@ -17,12 +17,10 @@
 const links = require('./links');
 const covers = require('./covers');
 const mb = require('./musicbrainz');
-const { nameKey, trackKey, compatible } = require('./listening');
+const blood = require('./blood');
+const { trackKey } = require('./listening');
 
 const PROVIDERS = { spotify: 'Spotify', apple: 'Apple Music', deezer: 'Deezer', youtube: 'YouTube Music' };
-
-const query = (...parts) => parts.filter(Boolean).join(' ').replace(/[\r\n\t"]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
-const sameName = (a, b) => compatible(nameKey(a), nameKey(b));
 
 // ---------------------------------------------------------------------------
 // Embedded players
@@ -43,88 +41,65 @@ function embedOf(link) {
 // ---------------------------------------------------------------------------
 // Music that's out: where it is on the service you chose
 // ---------------------------------------------------------------------------
-const LINK_HOSTS = {
-  spotify: /^open\.spotify\.com$/i,
-  apple: /^music\.apple\.com$/i,
-  deezer: /^(www\.)?deezer\.com$/i,
-  youtube: /^music\.youtube\.com$/i,
-};
-
 /** The album's page on a service, when MusicBrainz links one. */
 async function linkedPage(provider, album) {
   if (!album.mbid) return '';
   try {
-    const urls = await mb.streamingLinks(album.mbid);
-    return urls.find((u) => { try { return LINK_HOSTS[provider].test(new URL(u).hostname); } catch { return false; } }) || '';
+    return blood.call('play.page', provider, await mb.streamingLinks(album.mbid));
   } catch { return ''; }
 }
 
-async function spotifyTarget(album, song, spotify) {
+async function spotifyTarget(album, song, { q, term }, spotify) {
   if (spotify && spotify.connected()) {
     try {
-      const type = song ? 'track' : 'album';
-      const q = song ? `track:"${query(song.title)}" artist:"${query(song.artist)}"` : `album:"${query(album.title)}" artist:"${query(album.artist)}"`;
-      const body = await spotify.api(`https://api.spotify.com/v1/search?${new URLSearchParams({ q, type, limit: '8' })}`);
-      const items = (body && body[`${type}s`] && body[`${type}s`].items) || [];
-      const want = song || album;
-      const hit = items.find((it) => it && sameName(it.name, want.title) && (it.artists || []).some((x) => sameName(x.name, want.artist)));
-      if (hit && /^[A-Za-z0-9]{10,40}$/.test(hit.id || '')) return { url: `spotify:${type}:${hit.id}`, exact: true };
+      const body = await spotify.api(`https://api.spotify.com/v1/search?${new URLSearchParams({ q, type: song ? 'track' : 'album', limit: '8' })}`);
+      const url = blood.call('play.found', 'spotify', album, song, body);
+      if (url) return { url, exact: true };
     } catch (err) {
       console.error(`[eclipse] finding it on Spotify: ${err.message}`);
     }
   }
   if (!song) {
-    const page = await linkedPage('spotify', album);
-    const m = /\/album\/([A-Za-z0-9]{10,40})/.exec(page);
-    if (m) return { url: `spotify:album:${m[1]}`, exact: true };
+    const page = links.parseLink(await linkedPage('spotify', album));
+    if (page && page.kind === 'album') return { url: `spotify:album:${page.id}`, exact: true };
   }
-  return { url: `spotify:search:${encodeURIComponent(query(song ? song.artist : album.artist, song ? song.title : album.title))}`, exact: false, web: `https://open.spotify.com/search/${encodeURIComponent(query(song ? song.artist : album.artist, song ? song.title : album.title))}` };
+  return { url: `spotify:search:${encodeURIComponent(term)}`, exact: false, web: `https://open.spotify.com/search/${encodeURIComponent(term)}` };
 }
 
-async function appleTarget(album, song) {
-  const term = song ? query(song.artist, song.title) : query(album.artist, album.title);
+/** On Apple Music or Deezer: the album's page when MusicBrainz links one, else what a search of the service finds. */
+async function storeTarget(provider, name, album, song, ask, search) {
   try {
-    if (!song) { const page = await linkedPage('apple', album); if (page) return { url: page, exact: true }; }
-    const body = await covers.getJSON('itunes', `https://itunes.apple.com/search?${new URLSearchParams({ term, media: 'music', entity: song ? 'song' : 'album', limit: '25' })}`, true);
-    const want = song || album;
-    const hit = ((body && body.results) || []).find((r) => sameName(mb.stripKind(song ? r.trackName : r.collectionName), want.title) && sameName(r.artistName, want.artist));
-    const url = hit && (song ? hit.trackViewUrl : hit.collectionViewUrl);
-    if (url && /^https:\/\/music\.apple\.com\//.test(url)) return { url, exact: true };
+    if (!song) { const page = await linkedPage(provider, album); if (page) return { url: page, exact: true }; }
+    const url = blood.call('play.found', provider, album, song, await ask());
+    if (url) return { url, exact: true };
   } catch (err) {
-    console.error(`[eclipse] finding it on Apple Music: ${err.message}`);
+    console.error(`[eclipse] finding it on ${name}: ${err.message}`);
   }
-  return { url: `https://music.apple.com/search?${new URLSearchParams({ term })}`, exact: false };
-}
-
-async function deezerTarget(album, song) {
-  const term = song ? query(song.artist, song.title) : query(album.artist, album.title);
-  try {
-    if (!song) { const page = await linkedPage('deezer', album); if (page) return { url: page, exact: true }; }
-    const q = song ? `artist:"${query(song.artist)}" track:"${query(song.title)}"` : `artist:"${query(album.artist)}" album:"${query(album.title)}"`;
-    const body = await covers.getJSON('deezer', `https://api.deezer.com/search/${song ? 'track' : 'album'}?${new URLSearchParams({ q, limit: '10' })}`, true);
-    const want = song || album;
-    const hit = ((body && body.data) || []).find((d) => sameName(d.title, want.title) && sameName(d.artist && d.artist.name, want.artist));
-    if (hit && /^https:\/\/www\.deezer\.com\//.test(hit.link || '')) return { url: hit.link, exact: true };
-  } catch (err) {
-    console.error(`[eclipse] finding it on Deezer: ${err.message}`);
-  }
-  return { url: `https://www.deezer.com/search/${encodeURIComponent(term)}`, exact: false };
-}
-
-async function youtubeTarget(album, song) {
-  if (!song) { const page = await linkedPage('youtube', album); if (page) return { url: page, exact: true }; }
-  return { url: `https://music.youtube.com/search?${new URLSearchParams({ q: song ? query(song.artist, song.title) : query(album.artist, album.title) })}`, exact: false };
+  return { url: search, exact: false };
 }
 
 /**
  * Where an album, or one song of it ({ title, artist }), is on a service:
  * { url, exact, web? }. `exact` is false when only a search could be offered.
  */
-function target(provider, album, song, { spotify } = {}) {
-  if (provider === 'apple') return appleTarget(album, song);
-  if (provider === 'deezer') return deezerTarget(album, song);
-  if (provider === 'youtube') return youtubeTarget(album, song);
-  return spotifyTarget(album, song, spotify);
+async function target(provider, album, song, { spotify } = {}) {
+  const words = blood.call('play.asks', provider, album, song);
+  const { q, term } = words;
+  if (provider === 'apple') {
+    return storeTarget('apple', 'Apple Music', album, song,
+      () => covers.getJSON('itunes', `https://itunes.apple.com/search?${new URLSearchParams({ term, media: 'music', entity: song ? 'song' : 'album', limit: '25' })}`, true),
+      `https://music.apple.com/search?${new URLSearchParams({ term })}`);
+  }
+  if (provider === 'deezer') {
+    return storeTarget('deezer', 'Deezer', album, song,
+      () => covers.getJSON('deezer', `https://api.deezer.com/search/${song ? 'track' : 'album'}?${new URLSearchParams({ q, limit: '10' })}`, true),
+      `https://www.deezer.com/search/${encodeURIComponent(term)}`);
+  }
+  if (provider === 'youtube') {
+    const page = song ? '' : await linkedPage('youtube', album);
+    return page ? { url: page, exact: true } : { url: `https://music.youtube.com/search?${new URLSearchParams({ q: term })}`, exact: false };
+  }
+  return spotifyTarget(album, song, words, spotify);
 }
 
 module.exports = { PROVIDERS, embedOf, target, trackKey };

@@ -11,6 +11,7 @@
 // image/png, so a main-process copy would silently do nothing.
 
 const host = require('./host');
+const blood = require('./blood');
 const { largerVersions } = require('./covers');
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -77,10 +78,7 @@ function pngFrom(dataUrl) {
   return buf;
 }
 
-function safeFileName(name) {
-  const base = String(name || '').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  return `${base || 'eclipse-card'}.png`;
-}
+const safeFileName = (name) => blood.call('share.name', String(name || ''));
 
 function savePng(dataUrl, name) {
   const buf = pngFrom(dataUrl);

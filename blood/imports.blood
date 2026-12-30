@@ -1,0 +1,328 @@
+/// Taste data exported by other services, as one list of albums:
+///   Eclipse profile (.json)            ratings and genres, shareable between friends
+///   RateYourMusic export (.csv)        ratings and reviews
+///   Album of the Year export (.csv)    0-100 ratings and reviews
+///   any CSV with artist and album      ratings, scores or play counts
+///   Spotify "Your Library" (.json)     saved albums
+///   Spotify streaming history (.json)  play counts per album
+///   Apple Music Library Tracks (.json) and Play Activity (.csv), see apple.blood
+/// Last.fm top albums come from its API instead.
+namespace eclipse
+
+const MAX_ALBUMS: u64 = 5000
+const BOM: str = "\u{feff}"
+const DASHES: [u32; 3] = [45, 0x2013, 0x2014]
+
+/// Plays counted by album, in the order the albums were first seen.
+pub struct Tally { index: Map<str, u64>, rows: Vec<(Val, Val, f64)> }
+
+pub fn Tally.new() -> Tally { Tally { index: Map.new<str, u64>(), rows: [] } }
+
+pub fn Tally.count(mut c: Tally, key: str, artist: view str, title: view str) {
+    if c.index.lookup(key) is .Some(i) { c.rows[i].2 += 1.0 } else {
+        c.index.insert(key.clone(), c.rows.len())
+        c.rows.push((s(std.text.concat(artist, "")), s(std.text.concat(title, "")), 1.0))
+    }
+}
+
+/// The albums counted `least` times or more, most first.
+pub fn Tally.albums(move c: Tally, least: f64) -> Val {
+    let rows = c.rows
+    rows.retain({ r => r.2 >= least })
+    rows.sort_by({ x, y => by(y.2, x.2) })
+    let out = list([])
+    for r in rows { out.add(counted(r.0, r.1, r.2)) }
+    out
+}
+
+fn counted(artist: Val, title: Val, plays: f64) -> Val {
+    let a = obj()
+    a.set("artist", artist.clone())
+    a.set("title", title.clone())
+    a.set("plays", n(plays))
+    a
+}
+
+fn unescape(t: str) -> str {
+    if !t.contains("&") { return t.clone() }
+    t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+}
+
+/// Any site's scores on Eclipse's 1-10 (half-star) scale: stars, points out of ten or out of a hundred. NaN is no rating.
+pub fn scale_ratings(values: Vec<f64>) -> Vec<f64> {
+    let top: f64 = 0.0
+    for v in values { if std.f64.is_finite(v) && v > top { top = v } }
+    let factor: f64 = if top <= 5.0 { 2.0 } else if top <= 10.0 { 1.0 } else if top <= 100.0 { 0.1 } else { std.f64.NAN }
+    let out: Vec<f64> = []
+    for v in values { out.push(if std.f64.is_finite(v) && v > 0.0 { min(10.0, max(1.0, round(v * factor))) } else { std.f64.NAN }) }
+    out
+}
+
+fn maybe_num(x: f64) -> Val { if std.f64.is_nan(x) { null() } else { n(x) } }
+
+fn from_rym(rows: Vec<Vec<str>>) -> Val needs { Host } {
+    let h: Vec<str> = []
+    for name in rows[0] { h.push(lower(trimmed(name))) }
+    let first = column(h, ["first name"])
+    let last = column(h, ["last name"])
+    let title = column(h, ["title"])
+    let rating = column(h, ["rating"])
+    let date = column(h, ["release_date"])
+    let review = column(h, ["review"])
+    let out = list([])
+    for i in 1..rows.len() {
+        let r = rows[i]
+        let a = obj()
+        a.set("artist", s(unescape(trimmed("${cell(r, first)} ${cell(r, last)}"))))
+        a.set("title", s(unescape(cell(r, title))))
+        let year = or0(parse_int(cell(r, date)))
+        a.set("year", if year == 0.0 { null() } else { n(year) })
+        // RYM stores 1-10 (half stars); 0 means "not rated".
+        let stars = to_num(cell(r, rating))
+        a.set("rating", if stars > 0.0 { n(stars) } else { null() })
+        a.set("review", s(trimmed(drop_markup(unescape(cell(r, review))))))
+        out.add(a)
+    }
+    out
+}
+
+/// Without RYM's "[...]" marks.
+fn drop_markup(t: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < t.len() {
+        let open = t.find_from("[", from) catch { NotFound => t.len() }
+        out.push(t[from..open])
+        if open == t.len() { break }
+        let close = t.find_from("]", open) catch { NotFound => t.len() }
+        if close == t.len() { out.push(t[open..t.len()]); break }
+        from = close + 1
+    }
+    out
+}
+
+/// Whether an "Artist - Album" column is what `t` looks like it's from.
+fn dashed(t: str) -> bool { t.contains(" - ") || t.contains(" \u{2013} ") || t.contains(" \u{2014} ") }
+
+/// Any table with artist and album columns. With `aoty`, scores are on Album of the Year's 0-100
+/// scale (where 0 is a real rating) and a plain "date" column is when you rated it, not the release date.
+fn from_table(rows: Vec<Vec<str>>, aoty: bool) -> Val needs { Host } fails { Refused } {
+    let h = headers(rows[0])
+    let artist = column(h, ["artist", "artist name", "artist name(s)", "artist(s)", "album artist", "artists", "band"])
+    if artist == -1 { artist = column_like(h, ["artist"], []) }
+    let title = column(h, ["album", "album name", "album title", "release", "release title", "release name", "record", "title"])
+    if title == -1 { title = column_like(h, ["album", "release"], ["date", "year", "type", "artist"]) }
+
+    // Some exports put "Artist - Album" in one column.
+    let combined = false
+    if artist == -1 && title != -1 {
+        let filled: f64 = 0.0
+        let split: f64 = 0.0
+        for i in 1..rows.len() {
+            let t = cell(rows[i], title)
+            if trim(t).len() == 0 { continue }
+            filled += 1.0
+            if dashed(t) { split += 1.0 }
+        }
+        combined = filled > 0.0 && split / filled > 0.8
+    }
+    if title == -1 || (artist == -1 && !combined) {
+        fail Refused { why: "This CSV needs an \"artist\" column and an \"album\" (or \"title\") column. Columns found: ${columns_found(h, 12)}." }
+    }
+
+    let rating = column(h, ["rating", "my rating", "your rating", "score", "my score", "your score", "stars"])
+    // (Not a column that gives a site's average.)
+    if rating == -1 { rating = column_like(h, ["rating", "score"], ["critic", "average", "avg", "user score", "community", "global", "count"]) }
+    let year = if aoty { column(h, ["year", "release year", "release date", "album year"]) } else { column(h, ["year", "release year", "release date", "date"]) }
+    if year == -1 { year = column_like(h, ["release"], ["title", "name", "type"]) }
+    let rated = if aoty { column(h, ["date", "date rated", "rating date", "rated", "rated on", "date added", "created"]) } else { column(h, ["date rated", "rating date", "rated on", "date added"]) }
+    if rated == year { rated = -1 }
+    let plays = column(h, ["plays", "playcount", "play count", "scrobbles", "streams", "listens"])
+    let review = column(h, ["review", "review text", "notes", "comment", "comments"])
+    if review == -1 { review = column_like(h, ["review"], ["date", "count", "id", "url", "link"]) }
+
+    // One row per play (a scrobble or listening-history export): count plays per album.
+    if column(h, ["track", "track name", "song", "song name"]) != -1 && rating == -1 && plays == -1 && !combined {
+        let tally = Tally.new()
+        for i in 1..rows.len() {
+            let a = cell(rows[i], artist)
+            let t = cell(rows[i], title)
+            if a.len() > 0 && t.len() > 0 { tally.count("$a\u{1}$t", a, t) }
+        }
+        return tally.albums(1.0)
+    }
+
+    let raw: Vec<f64> = []
+    for i in 1..rows.len() {
+        let v = trim(cell(rows[i], rating)).to_owned()
+        let comma = v.find(",") catch { NotFound => v.len() }
+        raw.push(if comma < v.len() { parse_float("${v[0..comma]}.${v[comma + 1..v.len()]}") } else { parse_float(v) })
+    }
+    let ratings: Vec<f64> = []
+    // AOTY rates 0-100; 0 is a real (very low) rating, not "unrated".
+    if aoty { for v in raw { ratings.push(if v >= 0.0 && v <= 100.0 { min(10.0, max(1.0, round(v / 10.0))) } else { std.f64.NAN }) } }
+    else { ratings = scale_ratings(raw) }
+
+    let out = list([])
+    for i in 1..rows.len() {
+        let r = rows[i]
+        let who = cell(r, artist)
+        let what = cell(r, title)
+        if combined {
+            who = ""
+            if spaced_dash(what, DASHES) is .Some((end, start)) {
+                who = std.text.concat(what[0..end], "")
+                what = std.text.concat(what[start..what.len()], "")
+            }
+        }
+        let stars = ratings[i - 1]
+        let when = std.f64.NAN
+        if rated != -1 && !std.f64.is_nan(stars) {
+            when = parse_date(trim(cell(r, rated)))
+            if !std.f64.is_finite(when) || when <= 0.0 { when = std.f64.NAN }
+        }
+        let came = year_in(cell(r, year), 1800.0, 2099.0)
+        let a = obj()
+        a.set("artist", s(unescape(who)))
+        a.set("title", s(unescape(what)))
+        a.set("year", if came == 0.0 { null() } else { n(came) })
+        a.set("rating", maybe_num(stars))
+        a.set("ratedAt", maybe_num(when))
+        a.set("plays", n(or0(parse_int(cell(r, plays)))))
+        a.set("review", s(unescape(cell(r, review))))
+        out.add(a)
+    }
+    out
+}
+
+/// "Album of the Year" however it's written: "albumoftheyear", "Album-of-the-Year".
+fn says_aoty(t: str) -> bool {
+    for i in 0..t.len() { if words_from(t, i, ["album", "of", "the", "year"], 0) { return true } }
+    false
+}
+
+fn words_from(t: str, at: u64, words: [str], k: u64) -> bool {
+    if !has_at(t, at, words[k]) { return false }
+    let next = at + words[k].len()
+    if k + 1 == words.len() { return true }
+    if words_from(t, next, words, k + 1) { return true }
+    if next >= t.len() { return false }
+    let d = std.text.decode_char(t, next)
+    !newline(d.c) && d.c < 0x10000 && words_from(t, next + d.len, words, k + 1)
+}
+
+fn from_spotify_library(json: Val) -> Val {
+    let out = list([])
+    for a in json.items("albums") {
+        let x = obj()
+        x.set("artist", a.at("artist"))
+        x.set("title", a.at("album"))
+        out.add(x)
+    }
+    // Saved songs also say something: count saved tracks per album. A single liked song isn't an album taste signal.
+    let tally = Tally.new()
+    for t in json.items("tracks") {
+        if t.on("artist") && t.on("album") { tally.count("${t.t("artist")}\u{1}${t.t("album")}", t.t("artist"), t.t("album")) }
+    }
+    for r in tally.rows { if r.2 >= 3.0 { out.add(counted(r.0, r.1, r.2)) } }
+    out
+}
+
+fn from_streaming_history(json: Val) -> Val {
+    let tally = Tally.new()
+    let key = "" // one piece of text for every row: hundreds of thousands of little ones are slow to make room for
+    for i in 0..json.vals.len() {
+        let r = json.vals[i]
+        std.text.clear(mut key)
+        r.write(mut key, "master_metadata_album_artist_name")
+        if key.len() == 0 { r.write(mut key, "artistName") }
+        let end = key.len()
+        std.text.push(mut key, "\u{1}")
+        r.write(mut key, "master_metadata_album_album_name")
+        let ms = if r.at("ms_played").nil() { r.f("msPlayed") } else { r.f("ms_played") }
+        if end == 0 || key.len() == end + 1 || ms < MIN_PLAY { continue }
+        tally.count(key, key[0..end], key[end + 1..key.len()])
+    }
+    tally.albums(5.0)
+}
+
+/// Reads a file someone picked. `given` is the source they chose ("aoty", when it matters), the
+/// file's name and its text, with \u{1} between. Gives { format, name, albums }.
+pub fn parse_file(given: str) -> Val needs { Host } fails { Refused } {
+    let one = given.find("\u{1}") catch { NotFound => return nothing() }
+    let two = given.find_from("\u{1}", one + 1) catch { NotFound => return nothing() }
+    let hint = given[0..one]
+    let file = given[one + 1..two]
+    let start = two + 1
+    if given.matches_at(start, BOM) { start += 3 }
+    let text: view str = given[start..given.len()]
+    let dot = file.rfind(".") catch { NotFound => file.len() }
+    let base = std.text.concat(if dot + 1 < file.len() { file[0..dot] } else { file }, "")
+    let format = ""
+    let name = base.clone()
+    let albums = list([])
+
+    let first = skip_space(text, 0)
+    if first < text.len() && (text.byte(first) == '[' || text.byte(first) == '{') {
+        let json = Val.parse_keeping(std.bytes.of_str(text), .Rows) catch { std.json.Bad { .. } => fail Refused { why: "This file looks like JSON but could not be read." } }
+        if json.at("format").is_text("eclipse-profile") && json.at("albums").is_list() {
+            format = "Eclipse profile"
+            if json.on("name") { name = json.t("name") }
+            albums = json.at("albums")
+        } else if json.at("albums").is_list() || json.at("tracks").is_list() {
+            format = "Spotify library"
+            albums = from_spotify_library(json)
+        } else if json.is_list() && json.vals.any({ r => r.on("master_metadata_album_album_name") || !r.at("msPlayed").nil() }) {
+            format = "Spotify streaming history"
+            albums = from_streaming_history(json)
+            if albums.count() == 0 && json.vals.any({ r => !r.at("msPlayed").nil() }) {
+                fail Refused { why: "This Spotify history has no album names. Request \"Extended streaming history\" from Spotify instead." }
+            }
+        } else if is_library(json) {
+            format = "Apple Music library"
+            name = "Apple Music library"
+            albums = library_albums(library_songs(json))
+            if albums.count() == 0 { fail Refused { why: "No albums in this Apple Music library: an album counts when you have 3 or more of its songs, or loved it." } }
+        } else { fail Refused { why: "Eclipse doesn\u{2019}t recognize this JSON file." } }
+    } else {
+        let rows = parse_csv(text)
+        if rows.len() < 2 { fail Refused { why: "This file has no rows to import." } }
+        let h = headers(rows[0])
+        let apple = history_kind(rows[0])
+        if apple == "activity" {
+            format = "Apple Music play activity"
+            name = "Apple Music plays"
+            let heard = plays_from_activity(rows, Lookup.of([]))?
+            albums = albums_from_plays(heard.plays)
+            if albums.count() == 0 && heard.missing > 0 {
+                fail Refused { why: "This Play Activity file has no artist names. Import Apple Music Library Tracks.json for your albums, or add both files under Listening history." }
+            }
+        } else if apple == "daily" {
+            fail Refused { why: "This Apple Music file has no album names. Choose Apple Music Library Tracks.json or Apple Music Play Activity.csv instead." }
+        } else if h.contains("rym album") || (h.contains("first name") && h.contains("last name") && h.contains("rating")) {
+            format = "RateYourMusic"
+            albums = from_rym(rows)
+        } else if hint == "aoty" || has_any(base, ["aoty"]) || says_aoty(base) || h.any({ x => x.contains("aoty") || x.contains("album of the year") }) {
+            format = "Album of the Year"
+            if lower(name) == "ratings" || has_at(name, 0, "aoty") || says_aoty(name) { name = "Album of the Year ratings" }
+            albums = from_table(rows, true)?
+        } else {
+            format = "CSV"
+            albums = from_table(rows, false)?
+        }
+    }
+
+    let kept = list([])
+    for i in 0..albums.vals.len() {
+        let a = albums.vals[i]
+        if kept.count() < MAX_ALBUMS && trim(a.t("artist")).len() > 0 && trim(a.t("title")).len() > 0 { kept.add(a.clone()) }
+    }
+    if kept.count() == 0 { fail Refused { why: "No albums were found in this file." } }
+    let out = obj()
+    out.set("format", s(format))
+    out.set("name", s(name))
+    out.set("albums", kept)
+    out
+}
+
+pub fn Val.is_text(v: Val, t: str) -> bool { v.kind is .Str && v.text == t }

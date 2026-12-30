@@ -10,17 +10,12 @@
 // the play log (the device that plays it logs it, and Spotify sync brings
 // Spotify's plays).
 
+const blood = require('./blood');
 const { EventEmitter } = require('./emitter');
 
 const EMPTY = Object.freeze({ status: 'empty' });
-const NO_CONTROLS = { canPlayPause: false, canNext: false, canPrevious: false };
-const SEEK_MS = 3000;
 const WHILE_PLAYING_MS = 5000;
 const WHILE_QUIET_MS = 15_000;
-
-const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
-/** What makes two states the same to someone looking: the song, whether it plays, and where in it (give or take). */
-const sig = (s) => (s.status === 'active' ? [s.trackKey, s.playing, s.durationMs, s.appName, Math.round((s.receivedAt - s.positionMs) / SEEK_MS)].join('\u0001') : '');
 
 class Elsewhere extends EventEmitter {
   /**
@@ -35,6 +30,7 @@ class Elsewhere extends EventEmitter {
     this.friends = friends;
     this.me = me;
     this.state = EMPTY;
+    this.sig = ''; // the same while what's shown looks the same
     this.artwork = { trackKey: null, dataUrl: '' };
     this.hasPolled = true;
     this.polledAt = 0;
@@ -83,31 +79,13 @@ class Elsewhere extends EventEmitter {
     }
   }
 
-  /** What another of your devices is playing, as a player's state. */
-  relayed() {
-    const p = this.friends.relay;
-    if (!p) return EMPTY;
-    return {
-      status: 'active', remote: 'device', trackKey: ['device', p.device, p.title, p.artist, p.album].join('\u0001'),
-      appId: 'another-device', appName: p.app && !/^eclipse$/i.test(p.app) ? `${p.app} on another device` : 'Eclipse on another device',
-      title: p.title, artist: p.artist, albumArtist: p.albumArtist || '', album: p.album,
-      playing: p.playing, positionMs: p.positionMs, durationMs: p.durationMs, receivedAt: p.receivedAt, ...NO_CONTROLS,
-    };
-  }
-
-  /** Of the two, the one to show: the one that's playing; when both are, the one put on later (Spotify's own word for a song both name). */
+  /** Show whichever of the two is playing, or was put on later (blood/services.blood). */
   choose() {
-    const d = this.relayed();
-    const s = this.onSpotify;
-    let next = d.status === 'active' ? d : s;
-    if (d.status === 'active' && s.status === 'active') {
-      if (d.playing !== s.playing) next = d.playing ? d : s;
-      else if (same(d.title, s.title) && same(d.artist.split(',')[0], s.artist.split(',')[0])) next = s;
-      else next = d.receivedAt - d.positionMs >= s.receivedAt - s.positionMs ? d : s;
-    }
+    const { state: next, sig } = blood.call('elsewhere', this.friends.relay, this.onSpotify);
     this.polledAt = Date.now();
-    const changed = sig(next) !== sig(this.state);
+    const changed = sig !== this.sig;
     this.state = next;
+    this.sig = sig;
     if (changed) this.emit('state', next);
     const dataUrl = next.status !== 'active' ? '' : next.remote === 'spotify' ? next.image || '' : this.friends.artOf(this.me(), this.friends.relay);
     const trackKey = next.status === 'active' ? next.trackKey : null;

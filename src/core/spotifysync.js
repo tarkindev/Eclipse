@@ -13,6 +13,7 @@
 // next to the library.
 
 const host = require('./host');
+const blood = require('./blood');
 const { EventEmitter } = require('./emitter');
 
 const TOKEN = 'spotify-token'; // the sign-in, kept with the host's secrets
@@ -30,30 +31,8 @@ const CLIENT_ID_PATTERN = /^[0-9a-f]{32}$/i;
 const clean = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-/** Plays from a recently-played response, and the time they fully cover. */
-function playsFromRecent(body, now = Date.now()) {
-  const items = Array.isArray(body && body.items) ? body.items : [];
-  const plays = [];
-  let oldest = Infinity;
-  for (const it of items) {
-    const tr = it && it.track;
-    const end = Date.parse(it && it.played_at);
-    if (!tr || !Number.isFinite(end)) continue;
-    const ms = Math.round(Number(tr.duration_ms) || 0);
-    const start = end - ms;
-    oldest = Math.min(oldest, start);
-    const album = tr.album || {};
-    const albumArtist = clean(album.artists && album.artists[0] && album.artists[0].name);
-    const trackArtist = clean(tr.artists && tr.artists[0] && tr.artists[0].name);
-    const play = { t: start, ms, track: clean(tr.name), artist: albumArtist || trackArtist, album: clean(album.name) };
-    if (!play.track || !play.artist || !play.album || ms < 30_000) continue;
-    plays.push(play);
-  }
-  // Spotify returns the 50 newest plays, so nothing in between is missing:
-  // the time from the oldest one to now is fully covered.
-  const range = Number.isFinite(oldest) ? [oldest, now] : null;
-  return { plays, range, full: items.length >= 50 };
-}
+/** Plays from a recently-played response, and the time they fully cover: { plays, range, full }. */
+const playsFromRecent = (body, now = Date.now()) => blood.call('spotify.recent', body, now);
 
 class SpotifySync extends EventEmitter {
   /**
@@ -252,23 +231,7 @@ class SpotifySync extends EventEmitter {
       throw new Error('Spotify didn’t allow reading what’s playing.');
     }
     if (!res.ok) throw new Error(`Spotify returned HTTP ${res.status}.`);
-    const b = await res.json().catch(() => null);
-    const it = b && b.item;
-    if (!it || b.currently_playing_type !== 'track' || !it.name) return null;
-    const artists = (it.artists || []).map((a) => clean(a && a.name, 200)).filter(Boolean);
-    const album = it.album || {};
-    const pictures = (album.images || []).filter((i) => i && /^https:\/\//.test(i.url || ''));
-    // The middle size when there are three (300 pixels): enough for the record on Home.
-    const picture = [...pictures].sort((x, y) => (x.width || 0) - (y.width || 0)).find((i) => (i.width || 0) >= 300) || pictures[0];
-    const durationMs = Math.max(0, Math.round(Number(it.duration_ms) || 0));
-    return {
-      status: 'active', remote: 'spotify', trackKey: ['spotify-account', it.id || it.uri || it.name].join('\u0001'),
-      appId: 'spotify-account', appName: 'Spotify',
-      title: clean(it.name, 300), artist: artists.join(', '), albumArtist: clean(((album.artists || [])[0] || {}).name, 200) || artists[0] || '', album: clean(album.name, 300),
-      playing: Boolean(b.is_playing), positionMs: Math.max(0, Math.min(durationMs || Infinity, Math.round(Number(b.progress_ms) || 0))), durationMs, receivedAt: at,
-      canPlayPause: false, canNext: false, canPrevious: false,
-      image: picture ? picture.url : '',
-    };
+    return blood.call('spotify.playing', await res.json().catch(() => null), at);
   }
 
   /** Fetch recent plays and add the new ones. */

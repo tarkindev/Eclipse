@@ -1,0 +1,186 @@
+/// Music files as things to add: what a file's name says, and which files make one album.
+namespace eclipse
+
+/// What a file's name says: "03 - Artist - Song.mp3" gives a track number, an artist and a song.
+pub fn from_name(file: str) -> Val {
+    let base = file.clone()
+    let dot = file.len()
+    while dot > 0 && file.byte(dot - 1) != '.' { dot -= 1 }
+    if dot > 0 && dot < file.len() { base = std.text.concat(file[0..dot - 1], "") }
+    if words_of(base).len() <= 1 && skip_space(base, 0) == 0 && back_space(base, base.len()) == base.len() {
+        while base.contains("__") { base = base.replace("__", "_") }
+        base = base.replace("_", " ")
+    }
+    let start = skip_space(base, 0)
+    let track: f64 = 0.0
+    let rest = trimmed(base)
+    // A leading track number: "03 Song", "3. Song", "1-03 Song". Not "21 Questions".
+    let disc = start + 1 < base.len() && digit(base.byte(start)) && (base.byte(start + 1) == '-' || base.byte(start + 1) == '.')
+    for at in if disc { [start + 2, start] } else { [start, start] } {
+        if numbered(base, at) is .Some(m) {
+            track = or0(parse_int(base[at..m.0]))
+            rest = trimmed(base[m.1..base.len()])
+            break
+        }
+    }
+    let guess = guess_song(rest, "", false)
+    let out = obj()
+    out.set("track", n(track))
+    out.set("title", if guess.on("song") { guess.at("song") } else { s(rest) })
+    out.set("artist", guess.at("artist"))
+    out.set("base", s(base))
+    out
+}
+
+fn separates(c: u8) -> bool { c == '-' || c == '.' || c == '_' || c == ')' }
+
+/// A track number at `at`: where its digits end and where the name after it starts.
+fn numbered(t: str, at: u64) -> Option<(u64, u64)> {
+    let end = at
+    while end < t.len() && end < at + 2 && digit(t.byte(end)) { end += 1 }
+    if end == at { return .None }
+    let sep = skip_space(t, end)
+    let marked = sep < t.len() && separates(t.byte(sep))
+    // Two digits with a leading zero are a number whatever follows; others need a mark after them.
+    if !(end == at + 2 && t.byte(at) == '0') && !marked { return .None }
+    let to = sep
+    while to < t.len() && separates(t.byte(to)) { to += 1 }
+    let next = skip_space(t, to)
+    if next < t.len() { return .Some((end, next)) }
+    if to > sep { .Some((end, to - 1)) } else { .None } // nothing but marks after it
+}
+
+/// One file as a track: its tags, with its name filling in what they lack.
+pub fn file_track(tags: Val, file: str) -> Val {
+    let name = from_name(file)
+    let out = obj()
+    out.set("title", either(tags.at("title"), name.at("title")))
+    out.set("artist", either(either(tags.at("artist"), tags.at("albumArtist")), name.at("artist")))
+    for k in ["albumArtist", "album"] { out.set(k, tags.at(k)) }
+    out.set("track", either(tags.at("track"), name.at("track")))
+    for k in ["disc", "year", "ms"] { out.set(k, tags.at(k)) }
+    out.set("hasArt", b(tags.on("art")))
+    // What a player calls the file when it plays: its tags, or its name without them.
+    let heard = obj()
+    heard.set("track", either(tags.at("title"), name.at("base")))
+    heard.set("artist", tags.at("artist"))
+    heard.set("album", tags.at("album"))
+    out.set("heard", heard)
+    out
+}
+fn either(a: Val, z: Val) -> Val { if a.truthy() { a.clone() } else { z.clone() } }
+
+/// The value most of a list share, and how many do.
+fn common(values: Vec<Val>) -> (Val, u64) {
+    let index = Map.new<str, u64>()
+    let counts: Vec<(Val, u64)> = []
+    for v in values {
+        if !v.truthy() { continue }
+        let i = index.ensure(v.str_of(), counts.len())
+        if i == counts.len() { counts.push((v.clone(), 0)) }
+        counts[i].1 += 1
+    }
+    let best: u64 = 0
+    for i in 0..counts.len() { if counts[i].1 > counts[best].1 { best = i } }
+    if counts.is_empty() { (null(), 0) } else { counts[best].clone() }
+}
+
+/// Without a guest at the end: "Kanye West feat. Pusha T" is "Kanye West".
+fn without_guest(t: str) -> str {
+    for i in 0..t.len() {
+        if i > 0 && wordy(t.byte(i - 1)) { continue }
+        for w in GUEST {
+            if !has_at(t, i, w) { continue }
+            let e = i + w.len()
+            if e < t.len() && t.byte(e) == '.' && w != "featuring" { e += 1 }
+            let after = skip_space(t, e)
+            if after == e || !one_line(t, after) { continue }
+            let from = back_space(t, i)
+            if from > 0 && (t.byte(from - 1) == '(' || t.byte(from - 1) == '[') { from = back_space(t, from - 1) }
+            return trimmed(t[0..from])
+        }
+    }
+    trimmed(t)
+}
+
+/// Singles hold up to three songs and EPs up to six, as stores count them.
+pub fn type_for(count: u64) -> str { if count <= 3 { "Single" } else if count <= 6 { "EP" } else { "Album" } }
+
+/// Tracks as things to add: files that share an album (and its artist, or failing that a folder) are one
+/// album, every other file is a song.
+pub fn group_files(tracks: [Val]) -> Val needs { Host } {
+    let index = Map.new<str, u64>()
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        let who = if t.on("albumArtist") { "a:${name_key(t.t("albumArtist"))}" } else { "d:${lower(t.t("folder"))}" }
+        let g = index.ensure(if t.on("album") { "${name_key(t.t("album"))}|$who" } else { "f:${t.t("file")}" }, groups.len())
+        if g == groups.len() { groups.push([]) }
+        groups[g].push(i)
+    }
+    let out = list([])
+    for g in groups {
+        let sorted = g.clone()
+        sorted.sort_by({ a, c =>
+            let disc = by(place_of(tracks[a], "disc", 1.0), place_of(tracks[c], "disc", 1.0))
+            let track = by(place_of(tracks[a], "track", 1.0e6), place_of(tracks[c], "track", 1.0e6))
+            if !(disc is .Equal) { disc } else if !(track is .Equal) { track } else { compare_numbered(tracks[a].t("file"), tracks[c].t("file")) }
+        })
+        let first = tracks[sorted[0]]
+        let album = sorted.len() > 1
+        let names = list([])
+        let files = list([])
+        let art = ""
+        let by_whom = ""
+        let artists: Vec<Val> = []
+        let years: Vec<Val> = []
+        for i in sorted {
+            let t = tracks[i]
+            let row = obj()
+            row.set("title", t.at("title"))
+            row.set("ms", t.at("ms"))
+            names.add(row)
+            files.add(t.at("file"))
+            if art.len() == 0 && t.on("hasArt") { art = t.t("file") }
+            if by_whom.len() == 0 { by_whom = t.t("albumArtist") }
+            artists.push(s(without_guest(t.t("artist"))))
+            years.push(t.at("year"))
+        }
+        if album && by_whom.len() == 0 {
+            let lead = common(artists)
+            by_whom = if lead.1 == 0 { "" } else if lead.1 * 2 >= sorted.len() { lead.0.str_of() } else { "Various Artists" }
+        }
+        let item = obj()
+        item.set("kind", s(if album { "album" } else { "song" }))
+        item.set("title", if album { first.at("album") } else { first.at("title") })
+        item.set("artist", if album { s(by_whom) } else { first.at("artist") })
+        item.set("album", if album { s("") } else { first.at("album") })
+        item.set("year", if album { common(years).0.clone() } else { first.at("year") })
+        item.set("tracks", names)
+        item.set("files", files)
+        item.set("artFile", s(art))
+        item.set("heard", if album { null() } else { first.at("heard") })
+        out.add(item)
+    }
+    out
+}
+fn place_of(t: Val, key: str, none: f64) -> f64 { if t.on(key) { t.f(key) } else { none } }
+
+/// The item as its files name it: a song as an unreleased single, an album with the files as its tracks.
+pub fn as_named(item: Val) -> Val {
+    let album = item.at("kind").is_text("album")
+    let out = obj()
+    out.set("role", s(if album { "files" } else { "unreleased" }))
+    out.set("title", item.at("title"))
+    out.set("artist", item.at("artist"))
+    out.set("year", if album { item.at("year") } else { null() })
+    out.set("type", s(if album { type_for(item.items("tracks").len()) } else { "Single \u{b7} Unreleased" }))
+    out.set("image", s(""))
+    out.set("genres", list([]))
+    out
+}
+
+/// The album a song's file names, when it says more than the song's own name does.
+pub fn album_hint(item: Val) -> str needs { Host } {
+    if item.on("album") && normalize(std.text.concat(strip_kind(item.t("album")), "")) != normalize(item.t("title")) { item.t("album") } else { "" }
+}

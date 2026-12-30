@@ -1,0 +1,22 @@
+namespace eclipse
+
+/// The few things only the platform knows: its Unicode tables (library keys already saved were
+/// made with them), the order its language sorts names in, its time zone, and how it reads a date.
+/// src/core/blood.js answers these in the apps, cloud/blood.mjs on the site.
+pub extern service Host {
+    /// `kind` 0: lowercase. 1: lowercase, compatibility decomposed, accents removed.
+    /// Fills `out` as far as it goes and returns the length the answer needs.
+    fn fold(kind: u32, s: [u8], mut out: [u8]) -> u32 = "host_fold"
+    /// Whether a character is a letter or a number in any script.
+    fn letter(c: u32) -> u32 = "host_letter"
+    /// `a.localeCompare(b)`; with `numeric` 1, "2" comes before "10".
+    fn compare(a: [u8], b: [u8], numeric: u32) -> i32 = "host_compare"
+    /// `Date.parse(s)`: milliseconds, or NaN.
+    fn parse_date(s: [u8]) -> f64 = "host_parse_date"
+    /// A time as it is here, in one number: year, month from 0, day and hour (2026, 11, 29, 21 is 2026112921).
+    fn local(t: f64) -> f64 = "host_local"
+    /// `new Date(year, month, day).getTime()`.
+    fn midnight(year: f64, month: f64, day: f64) -> f64 = "host_midnight"
+    /// `Date.now()`.
+    fn now() -> f64 = "host_now"
+}

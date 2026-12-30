@@ -18,7 +18,7 @@ const covers = require('./covers');
 const { Prefs } = require('./prefs');
 const { Plays } = require('./plays');
 const { SpotifySync, CLIENT_ID_PATTERN: SPOTIFY_ID_PATTERN } = require('./spotifysync');
-const { albumPlays, Resolver, isSingle, nameKey, trackKey } = require('./listening');
+const { isSingle, nameKey, trackKey } = require('./listening');
 const links = require('./links');
 const musicFiles = require('./files');
 const { readTags } = require('./tags');
@@ -238,7 +238,8 @@ function rememberFileTracks(tracks) {
 function attachRecentFiles(id) {
   const a = store.data.albums[id];
   if (!a || !recentFileTracks.size) return;
-  store.setFiles(id, a.tracks.filter((t) => recentFileTracks.has(trackKey(t.title)) && !store.sourceOf(a, t)).map((t) => ({ title: t.title, file: recentFileTracks.get(trackKey(t.title)) })));
+  const from = store.sources()[id];
+  store.setFiles(id, a.tracks.filter((t, i) => recentFileTracks.has(trackKey(t.title)) && !from[i]).map((t) => ({ title: t.title, file: recentFileTracks.get(trackKey(t.title)) })));
 }
 
 /**
@@ -611,7 +612,7 @@ function reminderInfo(now = new Date()) {
   const p = prefs.get('listening');
   const year = now.getFullYear();
   if (now.getMonth() !== 10 || !p.remind || p.reminderHidden === year) return null;
-  const used = new Set([...plays.live, ...plays.imported, ...plays.synced].map((x) => x.app));
+  const used = plays.apps();
   let services = REMIND_SERVICES.filter((s) => used.has(s));
   if (!services.length) services = REMIND_SERVICES.slice();
   const november = new Date(year, 10, 1).getTime();
@@ -884,40 +885,14 @@ function registerHandlers() {
 
   // What Home is built from besides the library: how often each album has been
   // played, the albums you've played that aren't in the library, and the last play.
-  handle('listening:home', () => {
-    const all = plays.all();
-    const resolver = new Resolver(Object.values(store.data.albums), all);
-    const lib = {};            // album id -> [plays, last played]
-    const outside = new Map(); // key -> { artist, title, plays, last }
-    let last = null;
-    for (const p of all) {
-      const hit = resolver.resolve(p);
-      if (hit.lib) {
-        const e = lib[hit.lib.id] || (lib[hit.lib.id] = [0, 0]);
-        e[0]++; e[1] = p.t;
-      } else {
-        // (Below: a song that's also on an album you created counts for that album too.)
-        const e = outside.get(hit.key) || { artist: hit.artist, title: hit.title, plays: 0, last: 0 };
-        e.plays++; e.last = p.t;
-        outside.set(hit.key, e);
-      }
-      for (const a of resolver.also(p, hit)) {
-        const e = lib[a.id] || (lib[a.id] = [0, 0]);
-        e[0]++; e[1] = p.t;
-      }
-      last = { track: p.track, artist: p.artist, album: p.album, t: p.t, id: hit.lib ? hit.lib.id : null };
-    }
-    // Two plays or more: one play of an album is usually a single song from a playlist.
-    const strangers = [...outside.values()].filter((e) => e.plays >= 2).sort((a, b) => b.last - a.last);
-    return { ok: true, lib, strangers: strangers.slice(0, 40), strangerCount: strangers.length, last };
-  });
+  handle('listening:home', () => ({ ok: true, ...plays.ask('listening.home', Object.values(store.data.albums)) }));
 
   // An album's plays per track, for its panel. Also hurries its track list along.
   handle('albums:listening', (id) => {
     const a = store.data.albums[String(id)];
     if (!a) return { ok: false };
     fetchTracksNow(a);
-    return { ok: true, ...albumPlays(a, plays.all(), Object.values(store.data.albums)) };
+    return { ok: true, ...plays.ask('listening.album', a.id, Object.values(store.data.albums)) };
   });
 
   handle('covers:search', async (provider, album, query) => {
@@ -1186,10 +1161,10 @@ function registerHandlers() {
   handle('playback:resolve', (id) => {
     const a = store.data.albums[String(id)];
     if (!a) return { ok: false, error: 'That isn’t in your library any more.' };
-    const index = store.sourceIndex();
+    const from = store.sources()[a.id];
     const tracks = a.tracks.map((t, i) => {
       const base = { i, n: t.n, title: t.title, artist: t.artist || a.artist, ms: t.ms || 0, kind: '' };
-      const src = store.sourceOf(a, t, index);
+      const src = from[i];
       if (!src) return base;
       if (src.kind === 'file') return { ...base, kind: 'file', url: host.audioUrl(a.id, i) };
       const e = playback.embedOf(src.link);

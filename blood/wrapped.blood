@@ -1,0 +1,1251 @@
+/// Wrapped: your year in albums, from January 1 to November 30. Every number comes from what Eclipse
+/// really holds: ratings and reviews in the library, the play log, and imported history. A slide whose
+/// data isn't there is left out; nothing is estimated or filled in. Each slide also gets a song from the music it's about.
+namespace eclipse
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const HEARD_SHARE: f64 = 0.7 // a top album is one you heard at least this much of
+
+/// Words too common to say anything about how you write.
+const STOP: str = " about above after again against album albums also although always among another around because been before being below best better between both cant cannot could does doesnt doing dont down during each even ever every feel feels felt first from further gets gives given going gonna good great have having here hers himself his honestly however into isnt itself just kind like listened made make makes many more most much must myself near need never next nor not nothing only onto other ours over past quite rather really same shall should since some something song songs still such than that thats the their theirs them then there theres these they theyre thing things think this those though through time times together too track tracks under until upon very want wasnt well were werent what when where which while will with within without would wouldnt your youre yours overall despite along didnt anything someone everything maybe pretty little almost actually already "
+
+/// The largest number `of` gives for 0..count, and the first place it does; -1 when there's none.
+fn top_of(count: u64, of: |u64| -> f64) -> i64 {
+    let at: i64 = -1
+    let best: f64 = 0.0
+    for i in 0..count {
+        let x = of(i)
+        if at < 0 || x > best { at = i.to_i64(); best = x }
+    }
+    at
+}
+
+/// A time as it is here: year, month from 0, day, hour.
+struct Clock { year: f64, month: u64, date: u64, hour: u64 }
+
+fn clock(t: f64) -> Clock needs { Host } {
+    let x = Host.local(t)
+    let day = std.f64.floor(x / 100.0)
+    let month = std.f64.floor(day / 100.0)
+    let year = std.f64.floor(month / 100.0)
+    Clock { year, month: (month - year * 100.0).to_u64(), date: (day - month * 100.0).to_u64(), hour: (x - day * 100.0).to_u64() }
+}
+
+fn date_words(t: f64) -> str needs { Host } {
+    let c = clock(t)
+    "${MONTHS[c.month]} ${c.date}"
+}
+
+fn local_day(t: f64) -> f64 needs { Host } {
+    let c = clock(t)
+    Host.midnight(c.year, c.month.to_f64(), c.date.to_f64())
+}
+
+fn words_of(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = skip_space(t, 0)
+    while i < t.len() {
+        let j = i
+        while j < t.len() {
+            let d = std.text.decode_char(t, j)
+            if space(d.c) { break }
+            j += d.len
+        }
+        out.push(std.text.concat(t[i..j], ""))
+        i = skip_space(t, j)
+    }
+    out
+}
+
+/// A rating an album held in the window: what, when it was given, and when one first was.
+struct Rated { a: u64, rating: f64, at: f64, first: f64 }
+
+/// The rating an album held at the end of a window, if it was given inside it.
+fn rating_in(a: Val, start: f64, end: f64) -> Option<Rated> {
+    let log = a.items("ratingLog")
+    if log.len() > 0 {
+        let first: f64 = std.f64.NAN
+        let last: i64 = -1
+        for i in 0..log.len() {
+            let t = log[i].nth(0).num()
+            if !(t >= start && t < end) { continue }
+            last = i.to_i64()
+            if std.f64.is_nan(first) && log[i].nth(1).truthy() { first = t }
+        }
+        if last < 0 || !log[last.to_u64()].nth(1).truthy() { return .None }
+        return .Some(Rated { a: 0, rating: log[last.to_u64()].nth(1).num(), at: log[last.to_u64()].nth(0).num(), first })
+    }
+    let at = if a.at("ratedAt").nil() { 0.0 } else { a.f("ratedAt") }
+    if a.on("rating") && at >= start && at < end { .Some(Rated { a: 0, rating: a.f("rating"), at, first: at }) } else { .None }
+}
+
+/// The rating an album held at a moment (0 when it had none).
+fn rating_at(a: Val, t: f64) -> f64 {
+    let log = a.items("ratingLog")
+    if log.len() > 0 {
+        let held: f64 = 0.0
+        for e in log { if e.nth(0).num() < t { held = e.nth(1).num() } }
+        return held
+    }
+    if a.on("rating") && a.on("ratedAt") && a.f("ratedAt") < t { a.f("rating") } else { 0.0 }
+}
+
+/// An album as the year's listening has it.
+struct Ent {
+    key: str
+    lib: i64
+    title: str
+    artist: str
+    plays: f64 = 0.0
+    ms: f64 = 0.0
+    tracks: Map<str, f64>
+    months: Vec<f64>
+    asked: bool = false
+    ok: bool = false
+    heard: f64 = 0.0
+    total: f64 = 0.0
+}
+
+struct Act { key: str, name: str, plays: f64, ms: f64, months: Vec<f64>, albums: Map<str, f64> }
+struct Tune { key: str, track: str, ent: u64, plays: f64 }
+struct Favorite { album: str, once: bool, at: u64 }
+
+fn year_of_zeros() -> Vec<f64> { Vec.filled(11, 0.0) }
+
+/// Everything the year is worked out from, and what has been worked out so far.
+struct Year {
+    year: f64
+    start: f64
+    end: f64
+    days: f64
+    items: Vec<Val>
+    info: Val
+    gave_up: Vec<str>
+    r: Resolver
+    rated: Vec<Rated>
+    rated_of: Map<str, u64>
+    ents: Vec<Ent>
+    ent_of: Map<str, u64>
+    acts: Vec<Act>
+    act_of: Map<str, u64>
+    tunes: Vec<Tune>
+    tune_of: Map<str, u64>
+    needs_: Vec<u64>
+    shown: Vec<u64>
+    used: Set<str>
+    used_albums: Set<str>
+    left: Vec<str>
+    songs: Val
+}
+
+fn Year.lib_id(y: Year, a: u64) -> str { y.items[a].t("id") }
+
+/// A library album as the slides show it, with the rating it held in the window.
+fn Year.card(y: Year, a: u64) -> Val {
+    let v = y.items[a]
+    let out = obj()
+    out.set("id", v.at("id"))
+    out.set("title", v.at("title"))
+    out.set("artist", v.at("artist"))
+    out.set("year", if v.on("year") { v.at("year") } else { n(0.0) })
+    out.set("image", if v.on("image") { v.at("image") } else { s("") })
+    out.set("rating", n(match y.rated_of.lookup(v.t("id")) { .Some(i) => y.rated[i].rating, .None => rating_at(v, y.end) }))
+    out
+}
+
+/// An album from listening as the slides show it. Ones outside the library get their art looked up.
+fn Year.show(mut y: Year, e: u64) -> Val {
+    if y.ents[e].lib >= 0 { return y.card(y.ents[e].lib.to_u64()) }
+    if !y.shown.contains(e) { y.shown.push(e) }
+    let i = y.info.at(y.ents[e].key)
+    let out = obj()
+    out.set("id", s(""))
+    out.set("key", s(y.ents[e].key))
+    out.set("title", s(y.ents[e].title))
+    out.set("artist", s(y.ents[e].artist))
+    out.set("year", if i.on("year") { i.at("year") } else { n(0.0) })
+    out.set("image", if i.on("image") { i.at("image") } else { s("") })
+    out.set("rating", n(0.0))
+    out
+}
+
+/// Works out whether an album counts as one you heard: at least 70% of its tracks during the window, or,
+/// with no track list to go by, three different tracks. Singles outside your library aren't albums.
+fn Year.qualify(mut y: Year, e: u64) -> bool needs { Host } {
+    if y.ents[e].asked { return y.ents[e].ok }
+    let titles: Vec<str> = []
+    let single = false
+    let unknown = false // it can still be looked up
+    if y.ents[e].lib >= 0 {
+        let a = y.items[y.ents[e].lib.to_u64()]
+        if a.at("trackState").is_text("done") { for t in a.items("tracks") { titles.push(t.t("title")) } }
+        if titles.is_empty() { unknown = a.at("trackState").is_text("pending") && a.on("mbid") }
+    } else {
+        let i = y.info.at(y.ents[e].key)
+        if !i.on("looked") { unknown = !y.gave_up.contains(y.ents[e].key) } else {
+            for t in i.items("tracks") { titles.push(t.t("title")) }
+            single = has_at(i.t("type"), 0, "single")
+        }
+    }
+    let size = y.ents[e].tracks.len()
+    if unknown && size >= 2 && !y.needs_.contains(e) { y.needs_.push(e) }
+    y.ents[e].asked = true
+    if titles.is_empty() {
+        y.ents[e].ok = size >= 3
+        y.ents[e].heard = size.to_f64()
+    } else {
+        let keys = Set.new<str>()
+        let heard: f64 = 0.0
+        for t in titles {
+            let k = y.r.song(t)
+            if keys.insert(k.clone()) && y.ents[e].tracks.contains(k) { heard += 1.0 }
+        }
+        y.ents[e].ok = !single && heard / keys.len().to_f64() >= HEARD_SHARE
+        y.ents[e].heard = heard
+        y.ents[e].total = keys.len().to_f64()
+    }
+    y.ents[e].ok
+}
+
+/// Most plays first, then the longest listened to, then by name.
+fn before(a_plays: f64, a_ms: f64, a_key: str, b_plays: f64, b_ms: f64, b_key: str) -> Ordering needs { Host } {
+    if a_plays != b_plays { by(b_plays, a_plays) } else if a_ms != b_ms { by(b_ms, a_ms) } else { compare(a_key, b_key) }
+}
+
+fn Year.ents_in_order(y: Year) -> Vec<u64> needs { Host } {
+    let out: Vec<u64> = []
+    for i in 0..y.ents.len() { out.push(i) }
+    out.sort_by({ a, c => before(y.ents[a].plays, y.ents[a].ms, y.ents[a].key, y.ents[c].plays, y.ents[c].ms, y.ents[c].key) })
+    out
+}
+
+fn Year.tunes_in_order(y: Year) -> Vec<u64> needs { Host } {
+    let out: Vec<u64> = []
+    for i in 0..y.tunes.len() { out.push(i) }
+    out.sort_by({ a, c => if y.tunes[a].plays != y.tunes[c].plays { by(y.tunes[c].plays, y.tunes[a].plays) } else { compare(y.tunes[a].track, y.tunes[c].track) } })
+    out
+}
+
+/// The album with the most in a count by album.
+fn Year.most(y: Year, counts: Map<str, f64>) -> i64 {
+    let at = top_of(counts.len(), { i => counts.values_view()[i] })
+    if at < 0 { -1 } else { (y.ent_of.lookup(counts.keys_view()[at.to_u64()]) ?? 0).to_i64() }
+}
+
+fn Year.lib_plays(y: Year, id: str) -> f64 { match y.ent_of.lookup("lib:$id") { .Some(i) => y.ents[i].plays, .None => 0.0 } }
+
+fn Year.new_ent(mut y: Year, key: str, lib: i64, title: str, artist: str) -> u64 {
+    if y.ent_of.lookup(key) is .Some(i) { return i }
+    y.ents.push(Ent { key: key.clone(), lib, title: title.clone(), artist: artist.clone(), tracks: Map.new<str, f64>(), months: year_of_zeros() })
+    y.ent_of.insert(key.clone(), y.ents.len() - 1)
+    y.ents.len() - 1
+}
+
+fn Ent.hear(mut e: Ent, ms: f64, month: u64, song: str) {
+    e.plays += 1.0
+    e.ms += ms
+    e.months[month] += 1.0
+    let i = e.tracks.ensure(song.clone(), 0.0)
+    e.tracks.with_value_mut(i, { mut v => v += 1.0 })
+}
+
+fn bump(mut m: Map<str, f64>, key: str, x: f64) {
+    let i = m.ensure(key.clone(), 0.0)
+    m.with_value_mut(i, { mut v => v += x })
+}
+
+fn vals(items: Vec<f64>) -> Val {
+    let out = list([])
+    for x in items { out.add(n(x)) }
+    out
+}
+
+fn percent(x: f64) -> str { "${num_text(round(x * 100.0))}%" }
+
+fn first_some(v: Val, max: u64) -> Val {
+    let out = list([])
+    for x in v.vals { if out.count() < max { out.add(x.clone()) } }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Ratings
+// ---------------------------------------------------------------------------
+
+fn Year.ratings(y: Year) -> Val needs { Host } {
+    let count = y.rated.len()
+    if count < 3 { return null() }
+    let total = count.to_f64()
+    let added: f64 = 0.0
+    for r in y.rated { added += r.rating }
+    let avg = added / total
+    let m = avg / 2.0
+    let off: f64 = 0.0
+    for r in y.rated { let d = r.rating / 2.0 - m; off += d * d }
+    let sd = std.f64.sqrt(off / total)
+    let by_time: Vec<u64> = []
+    for i in 0..count { by_time.push(i) }
+    by_time.sort_by({ a, c => by(y.rated[a].at, y.rated[c].at) })
+
+    let dist = list([])
+    for stars in 0..11 {
+        let row = list([])
+        for i in by_time { if y.rated[i].rating == stars.to_f64() { row.add(y.card(y.rated[i].a)) } }
+        dist.add(row)
+    }
+    let mode = top_of(10, { i => dist.vals[i + 1].count().to_f64() }) + 1
+
+    let month_count = year_of_zeros()
+    let month_sum = year_of_zeros()
+    let day_list: Vec<(f64, Vec<u64>)> = []
+    for i in 0..count {
+        let month = std.num.min(10, clock(y.rated[i].at).month)
+        month_count[month] += 1.0
+        month_sum[month] += y.rated[i].rating
+        let day = local_day(y.rated[i].at)
+        match day_list.find_index({ d => d.0 == day }) { .Some(k) => day_list[k].1.push(i), .None => day_list.push((day, [i])) }
+    }
+    let stats = list([])
+    let with_data: Vec<u64> = []
+    let some = false // a month with enough ratings to say something
+    for i in 0..11 {
+        let v = obj()
+        v.set("month", nu(i))
+        v.set("count", n(month_count[i]))
+        v.set("avg", n(if month_count[i] > 0.0 { month_sum[i] / month_count[i] } else { 0.0 }))
+        stats.add(v)
+        if month_count[i] > 0.0 { with_data.push(i) }
+        if month_count[i] >= 3.0 { some = true }
+    }
+    let best_month = null()
+    if with_data.len() >= 2 {
+        let at = top_of(11, { i => if month_count[i] >= (if some { 3.0 } else { 1.0 }) { stats.vals[i].f("avg") } else { -1.0 } })
+        best_month = stats.nth(at.to_u64())
+    }
+
+    let binge = null()
+    let big = top_of(day_list.len(), { i => day_list[i].1.len().to_f64() })
+    if day_list[big.to_u64()].1.len() >= 5 {
+        let those = day_list[big.to_u64()].1.clone()
+        those.sort_by({ a, c => by(y.rated[a].at, y.rated[c].at) })
+        let albums = list([])
+        for i in those { if albums.count() < 60 { albums.add(y.card(y.rated[i].a)) } }
+        binge = obj()
+        binge.set("date", s(date_words(day_list[big.to_u64()].0)))
+        binge.set("count", nu(those.len()))
+        binge.set("albums", albums)
+    }
+
+    let years = list([])
+    let dated: Vec<u64> = []
+    let new_ones: f64 = 0.0
+    let old_ones: f64 = 0.0
+    for i in 0..count {
+        let a = y.items[y.rated[i].a]
+        if !a.on("year") { continue }
+        dated.push(i)
+        years.add(a.at("year"))
+        if a.f("year") == y.year { new_ones += 1.0 }
+        if y.year - a.f("year") >= 10.0 { old_ones += 1.0 }
+    }
+    let traveler = null()
+    if dated.len() >= 5 {
+        let at = dated[top_of(dated.len(), { i => -(y.items[y.rated[dated[i]].a].f("year") * 1.0e13 + y.rated[dated[i]].at) }).to_u64()]
+        let span = y.year - y.items[y.rated[at].a].f("year")
+        if span >= 1.0 {
+            traveler = obj()
+            traveler.set("album", y.card(y.rated[at].a))
+            traveler.set("span", n(span))
+            traveler.set("thisYearShare", n(new_ones / dated.len().to_f64()))
+            traveler.set("years", years)
+        }
+    }
+    let low = y.rated[top_of(count, { i => -(y.rated[i].rating * 1.0e13 + y.rated[i].at) }).to_u64()]
+
+    let out = obj()
+    out.set("count", nu(count))
+    out.set("avg", n(avg))
+    out.set("sd", n(sd))
+    // The same thresholds and words as the taste profile (Taste.personality).
+    out.set("tone", s(if m >= 3.8 { "Generous" } else if m <= 2.8 { "Tough critic" } else { "Balanced" }))
+    out.set("spread", s(if sd >= 1.15 { "polarized" } else if sd <= 0.6 { "consistent" } else { "measured" }))
+    out.set("tens", dist.nth(10))
+    out.set("dist", dist)
+    out.set("mode", n(mode.to_f64()))
+    out.set("monthStats", stats)
+    out.set("bestMonth", best_month)
+    out.set("firstMonth", nu(with_data[0]))
+    out.set("monthsWithData", nu(with_data.len()))
+    out.set("binge", binge)
+    out.set("traveler", traveler)
+    out.set("lowest", if count >= 5 && low.rating < avg { y.card(low.a) } else { null() })
+    out.set("oldShare", if dated.is_empty() { null() } else { n(old_ones / dated.len().to_f64()) })
+    out.set("thisYearShare", if dated.is_empty() { null() } else { n(new_ones / dated.len().to_f64()) })
+    out.set("firstslow", null())
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Reviews
+// ---------------------------------------------------------------------------
+
+struct Review { album: Val, words: f64, text: str }
+
+/// The words of a lowercased text that are only a-z, with apostrophes dropped ("don't" is "dont").
+fn plain_words(low: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let i: u64 = 0
+    while i < low.len() {
+        let d = std.text.decode_char(low, i)
+        i += d.len
+        if d.c == 39 || d.c == 0x2019 { continue }
+        if d.c < 128 && std.text.is_ascii_lower(d.c.to_u8()) { word.push_byte(d.c.to_u8()) } else if word.len() > 0 { out.push(std.mem.take(mut word)) }
+    }
+    if word.len() > 0 { out.push(word) }
+    out
+}
+
+/// A text's sentences: what comes before each run of full stops, exclamation and question marks, with it.
+fn sentences(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < t.len() {
+        while i < t.len() && ends_sentence(t.byte(i)) { i += 1 }
+        let j = i
+        while j < t.len() && !ends_sentence(t.byte(j)) { j += 1 }
+        let k = j
+        while k < t.len() && ends_sentence(t.byte(k)) { k += 1 }
+        if k > j && j > i { out.push(std.text.concat(t[i..k], "")) }
+        i = k
+    }
+    if out.is_empty() { out.push(t.clone()) }
+    out
+}
+fn ends_sentence(c: u8) -> bool { c == '.' || c == '!' || c == '?' }
+
+fn mean_words(rows: Vec<Review>, want: |f64| -> bool) -> (f64, f64) {
+    let count: f64 = 0.0
+    let sum: f64 = 0.0
+    for r in rows { if want(r.album.f("rating")) { count += 1.0; sum += r.words } }
+    (count, if count > 0.0 { round(sum / count) } else { 0.0 })
+}
+
+fn Year.reviews(y: Year) -> Val needs { Host } {
+    let rows: Vec<Review> = []
+    for i in 0..y.items.len() {
+        let a = y.items[i]
+        let text = a.t("review")
+        if trim(text).len() == 0 { continue }
+        // A review written before Eclipse recorded review dates counts for the year its album was rated.
+        let inside = if a.on("reviewedAt") { a.f("reviewedAt") >= y.start && a.f("reviewedAt") < y.end } else { y.rated_of.contains(a.t("id")) }
+        if inside { rows.push(Review { album: y.card(i), words: words_of(text).len().to_f64(), text: squash(text) }) }
+    }
+    if rows.is_empty() { return null() }
+    let total: f64 = 0.0
+    let counts = Map.new<str, f64>()
+    for r in rows {
+        total += r.words
+        let own = Set.new<str>()
+        let named = lower("${r.album.t("title")} ${r.album.t("artist")}")
+        let kept = ""
+        let i: u64 = 0
+        while i < named.len() {
+            let d = std.text.decode_char(named, i)
+            if space(d.c) || (d.c < 128 && (std.text.is_ascii_lower(d.c.to_u8()) || std.text.is_ascii_digit(d.c.to_u8()))) { kept.push(named[i..i + d.len]) }
+            i += d.len
+        }
+        for w in words_of(kept) { let _ = own.insert(w.clone()) }
+        for w in plain_words(lower(r.text)) { if w.len() >= 4 && !STOP.contains(" $w ") && !own.contains(w) { bump(mut counts, w, 1.0) } }
+    }
+    let ranked: Vec<(str, f64)> = []
+    for i in 0..counts.len() { ranked.push((counts.keys_view()[i].clone(), counts.values_view()[i])) }
+    // The ones you repeat, most first; then the rest, longest first.
+    ranked.sort_by({ a, c =>
+        let x = if a.1 >= 2.0 { a.1 } else { 0.0 }
+        let z = if c.1 >= 2.0 { c.1 } else { 0.0 }
+        if x != z { by(z, x) } else if a.0.len() != c.0.len() { by(c.0.len().to_f64(), a.0.len().to_f64()) } else { compare(a.0, c.0) }
+    })
+    let repeated: u64 = 0
+    let top = list([])
+    for e in ranked {
+        if top.count() == 14 { break }
+        if e.1 >= 2.0 { repeated += 1 }
+        let v = obj()
+        v.set("word", s(e.0))
+        v.set("n", n(e.1))
+        top.add(v)
+    }
+    let longest = rows[top_of(rows.len(), { i => rows[i].words }).to_u64()].clone()
+    let shortest = rows[top_of(rows.len(), { i => -rows[i].words }).to_u64()].clone()
+    let said = sentences(longest.text)
+    let pick: u64 = 0
+    for i in 0..said.len() { let len = units(trim(said[i])); if len >= 60 && len <= 170 { pick = i; break } }
+    let quote = trimmed(said[pick])
+    if units(quote) > 220 { quote = std.text.concat(cut(quote, 218), "\u{2026}") }
+    let loved = mean_words(rows, { r => r >= 8.0 })
+    let down = mean_words(rows, { r => r > 0.0 && r <= 6.0 })
+    let several = rows.len() >= 2
+
+    let out = obj()
+    out.set("count", nu(rows.len()))
+    out.set("words", n(total))
+    out.set("pages", n(total / 275.0))
+    let all = list([])
+    for r in rows { all.add(s(std.text.concat(cut(r.text, 700), ""))) }
+    out.set("all", if several { all } else { null() })
+    let most = obj()
+    most.set("album", longest.album.clone())
+    most.set("words", n(longest.words))
+    most.set("quote", s(quote))
+    out.set("longest", if longest.words >= 15.0 { most } else { null() })
+    let least = obj()
+    least.set("album", shortest.album.clone())
+    least.set("words", n(shortest.words))
+    least.set("text", s(shortest.text))
+    out.set("shortest", if several && shortest.album.t("id") != longest.album.t("id") { least } else { null() })
+    out.set("top", if repeated >= 3 && top.count() >= 6 { top } else { null() })
+    let sides = obj()
+    let up = obj()
+    up.set("n", n(loved.0))
+    up.set("avg", n(loved.1))
+    let low = obj()
+    low.set("n", n(down.0))
+    low.set("avg", n(down.1))
+    sides.set("loved", up)
+    sides.set("down", low)
+    out.set("rantrave", if loved.0 > 0.0 && down.0 > 0.0 { sides } else { null() })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Listening
+// ---------------------------------------------------------------------------
+
+/// The year's plays, counted every way the slides need.
+struct Counts {
+    first_artist: Map<str, f64> // first play ever, for "new to you"
+    first_album: Map<str, f64>
+    daily: Vec<f64>
+    hours: Vec<f64>
+    apps: Map<str, f64>
+    day_album: Map<str, f64>
+    day_of_key: Vec<(u64, str)> // the day and album of each entry of `day_album`
+    month_artist: Map<str, Map<str, f64>>
+    ms: f64
+    count: f64
+    first: f64
+    imported: f64
+    from: Vec<str>
+}
+
+fn Year.listen(mut y: Year, plays: Vec<Play>) -> Counts needs { Host } {
+    let c = Counts {
+        first_artist: Map.new<str, f64>(), first_album: Map.new<str, f64>(), daily: Vec.filled(y.days.to_u64(), 0.0), hours: Vec.filled(24, 0.0), apps: Map.new<str, f64>()
+        day_album: Map.new<str, f64>(), day_of_key: [], month_artist: Map.new<str, Map<str, f64>>(), ms: 0.0, count: 0.0, first: 0.0, imported: 0.0, from: []
+    }
+    let day_date: f64 = -1.0 // the date worked out last, and which day of the window it is
+    let day: u64 = 0
+    for p in plays {
+        if p.t >= y.end { break }
+        let h = y.r.resolve(p)
+        let hit = y.r.hits[h].clone()
+        let ak = y.r.name(hit.artist)
+        let _ = c.first_artist.ensure(ak.clone(), p.t)
+        let _ = c.first_album.ensure(hit.key.clone(), p.t)
+        // A song that is also on an album you created (or, from one, on the album it came from): that album hears it too.
+        let shared = y.r.also(p, h)
+        for a in shared { let _ = c.first_album.ensure("lib:${y.lib_id(a)}", p.t) }
+        if p.t < y.start { continue }
+
+        c.count += 1.0
+        c.ms += p.ms
+        if p.imported { c.imported += 1.0; if !c.from.contains(p.app) { c.from.push(p.app.clone()) } }
+        if c.count == 1.0 { c.first = p.t }
+        let now = clock(p.t)
+        let month = std.num.min(10, now.month)
+        let date = now.month.to_f64() * 100.0 + now.date.to_f64()
+        if date != day_date {
+            day_date = date
+            day = min(y.days - 1.0, max(0.0, round((Host.midnight(now.year, now.month.to_f64(), now.date.to_f64()) - y.start) / DAY))).to_u64()
+        }
+        let tk = y.r.song(p.track)
+        let its = if hit.lib >= 0 { y.items[hit.lib.to_u64()].t("artist") } else { hit.artist.clone() }
+        let e = y.new_ent(hit.key, hit.lib, hit.title, its)
+        y.ents[e].hear(p.ms, month, tk)
+        // Both albums get the play. The year's totals, artists and songs count it once.
+        for a in shared {
+            let o = y.new_ent("lib:${y.lib_id(a)}", a.to_i64(), y.items[a].t("title"), y.items[a].t("artist"))
+            y.ents[o].hear(p.ms, month, tk)
+        }
+        let i = y.act_of.ensure(ak.clone(), y.acts.len())
+        if i == y.acts.len() { y.acts.push(Act { key: ak.clone(), name: hit.artist.clone(), plays: 0.0, ms: 0.0, months: year_of_zeros(), albums: Map.new<str, f64>() }) }
+        y.acts[i].plays += 1.0
+        y.acts[i].ms += p.ms
+        y.acts[i].months[month] += 1.0
+        bump(mut y.acts[i].albums, hit.key, 1.0)
+        let m = c.month_artist.ensure("$month|$ak", Map.new<str, f64>())
+        c.month_artist.with_value_mut(m, { mut albums => bump(mut albums, hit.key, 1.0) })
+
+        let sk = "${hit.key}\u{1}$tk"
+        let t = y.tune_of.ensure(sk.clone(), y.tunes.len())
+        if t == y.tunes.len() { y.tunes.push(Tune { key: sk, track: p.track.clone(), ent: e, plays: 0.0 }) }
+        y.tunes[t].plays += 1.0
+
+        c.daily[day] += p.ms / 60000.0
+        c.hours[now.hour] += p.ms
+        bump(mut c.apps, if p.app.len() > 0 { p.app } else { "Other" }, p.ms)
+        let dk = "$day|${hit.key}"
+        if !c.day_album.contains(dk) { c.day_of_key.push((day, hit.key.clone())) }
+        bump(mut c.day_album, dk, 1.0)
+    }
+    c
+}
+
+fn Year.day_words(y: Year, i: u64) -> str needs { Host } { date_words(Host.midnight(y.year, 0.0, 1.0 + i.to_f64())) }
+
+fn Year.album_row(mut y: Year, e: u64) -> Val {
+    let v = obj()
+    v.set("album", y.show(e))
+    v.set("plays", n(y.ents[e].plays))
+    v.set("minutes", n(round(y.ents[e].ms / 60000.0)))
+    v.set("heard", n(y.ents[e].heard))
+    v.set("total", n(y.ents[e].total))
+    v
+}
+
+fn Year.listening(mut y: Year, c: Counts, plays: Vec<Play>) -> Val needs { Host } {
+    let minutes = round(c.ms / 60000.0)
+    if c.count < 30.0 || minutes < 60.0 { return null() }
+    let order = y.ents_in_order()
+    let top: Vec<u64> = []
+    for e in order { if top.len() >= 5 { break }; if y.qualify(e) { top.push(e) } }
+    let acts: Vec<u64> = []
+    for i in 0..y.acts.len() { acts.push(i) }
+    acts.sort_by({ a, x => before(y.acts[a].plays, y.acts[a].ms, y.acts[a].key, y.acts[x].plays, y.acts[x].ms, y.acts[x].key) })
+
+    let bright = top_of(c.daily.len(), { i => c.daily[i] }).to_u64()
+    let bright_at: i64 = -1
+    let repeat: u64 = 0
+    let repeat_score = std.f64.NEG_INFINITY
+    for i in 0..c.day_of_key.len() {
+        let times = c.day_album.values_view()[i]
+        if c.day_of_key[i].0 == bright {
+            if bright_at < 0 { bright_at = i.to_i64() } else {
+                let had = c.day_album.values_view()[bright_at.to_u64()]
+                if times > had || (times == had && compare(c.day_album.keys_view()[i], c.day_album.keys_view()[bright_at.to_u64()]) is .Less) { bright_at = i.to_i64() }
+            }
+        }
+        let score = times * 1000.0 - c.day_of_key[i].0.to_f64()
+        if score > repeat_score { repeat = i; repeat_score = score }
+    }
+    let peak = top_of(24, { i => c.hours[i] }).to_u64()
+
+    let best_len: u64 = 0
+    let best_end: u64 = 0
+    let run: u64 = 0
+    for i in 0..c.daily.len() {
+        run = if c.daily[i] > 0.0 { run + 1 } else { 0 }
+        if run > best_len { best_len = run; best_end = i }
+    }
+
+    // "New to you" needs listening from before the year to compare against.
+    let new_artists = null()
+    if !plays.is_empty() && plays[0].t <= y.start - 180.0 * DAY {
+        let fresh: Vec<(u64, f64)> = []
+        for i in 0..y.acts.len() { let t = c.first_artist.lookup(y.acts[i].key) ?? 0.0; if t >= y.start { fresh.push((i, t)) } }
+        fresh.sort_by({ a, x => by(a.1, x.1) })
+        if fresh.len() >= 3 {
+            let groups: Vec<(f64, Vec<u64>)> = []
+            for f in fresh {
+                let k = local_day(f.1)
+                match groups.find_index({ g => g.0 == k }) { .Some(i) => groups[i].1.push(f.0), .None => groups.push((k, [f.0])) }
+            }
+            let big = top_of(groups.len(), { i => groups[i].1.len().to_f64() }).to_u64()
+            let names = list([])
+            for f in fresh { if names.count() < 6 { names.add(s(y.acts[f.0].name)) } }
+            let day = null()
+            if groups[big].1.len() >= 2 {
+                let those = list([])
+                for i in groups[big].1 { if those.count() < 3 { those.add(s(y.acts[i].name)) } }
+                day = obj()
+                day.set("date", s(date_words(groups[big].0)))
+                day.set("names", those)
+            }
+            new_artists = obj()
+            new_artists.set("count", nu(fresh.len()))
+            new_artists.set("of", nu(y.acts.len()))
+            new_artists.set("names", names)
+            new_artists.set("day", day)
+        }
+    }
+
+    let month_artist = list([])
+    let artist_months: u64 = 0
+    for m in 0..11 {
+        let at = top_of(acts.len(), { i => y.acts[acts[i]].months[m] })
+        if at < 0 || y.acts[acts[at.to_u64()]].months[m] == 0.0 { month_artist.add(null()); continue }
+        let a = acts[at.to_u64()]
+        let e = match c.month_artist.get_view("$m|${y.acts[a].key}") { .Some(counts) => y.most(counts), .None => -1 }
+        let v = obj()
+        v.set("artist", s(y.acts[a].name))
+        v.set("plays", n(y.acts[a].months[m]))
+        v.set("album", if e < 0 { null() } else { y.show(e.to_u64()) })
+        month_artist.add(v)
+        artist_months += 1
+    }
+    let month_album = list([])
+    let album_months: u64 = 0
+    for m in 0..11 {
+        let ranked: Vec<u64> = []
+        for e in order { if y.ents[e].months[m] > 0.0 { ranked.push(e) } }
+        ranked.sort_by({ a, x => by(y.ents[x].months[m], y.ents[a].months[m]) }) // (`order` settles the rest)
+        let found: i64 = -1
+        for e in ranked { if y.qualify(e) { found = e.to_i64(); break } }
+        if found < 0 { month_album.add(null()); continue }
+        let v = obj()
+        v.set("album", y.show(found.to_u64()))
+        v.set("plays", n(y.ents[found.to_u64()].months[m]))
+        month_album.add(v)
+        album_months += 1
+    }
+
+    let app_rows: Vec<(str, f64)> = []
+    for i in 0..c.apps.len() { app_rows.push((c.apps.keys_view()[i].clone(), c.apps.values_view()[i] / c.ms)) }
+    app_rows.sort_by({ a, x => by(x.1, a.1) })
+    let apps = list([])
+    for r in app_rows {
+        if apps.count() == 3 { break }
+        let v = obj()
+        v.set("name", s(r.0))
+        v.set("share", n(r.1))
+        apps.add(v)
+    }
+
+    let out = obj()
+    out.set("minutes", n(minutes))
+    out.set("days", n(minutes / 1440.0))
+    out.set("plays", n(c.count))
+    out.set("since", if c.first > y.start + 14.0 * DAY { s(date_words(c.first)) } else { null() })
+    let from = c.from.clone()
+    from.sort()
+    let from_list = list([])
+    for f in from { from_list.add(s(f)) }
+    let sources = obj()
+    sources.set("imported", b(c.imported > 0.0))
+    sources.set("logged", b(c.imported < c.count))
+    sources.set("from", from_list)
+    out.set("sources", sources)
+    let top_albums = list([])
+    for e in top { top_albums.add(y.album_row(e)) }
+    let top_artists = list([])
+    for a in acts {
+        if top_artists.count() == 5 { break }
+        let e = y.most(y.acts[a].albums)
+        let v = obj()
+        v.set("artist", s(y.acts[a].name))
+        v.set("plays", n(y.acts[a].plays))
+        v.set("minutes", n(round(y.acts[a].ms / 60000.0)))
+        v.set("album", if e < 0 { null() } else { y.show(e.to_u64()) })
+        top_artists.add(v)
+    }
+    out.set("top", top_albums.nth(0))
+    if top_albums.count() == 0 { out.set("top", null()) }
+    out.set("topAlbums", top_albums)
+    out.set("topArtists", top_artists)
+    out.set("artistCount", nu(y.acts.len()))
+    let top_songs = null()
+    if y.tunes.len() >= 3 {
+        top_songs = list([])
+        for t in y.tunes_in_order() {
+            if top_songs.count() == 5 { break }
+            let v = obj()
+            v.set("track", s(y.tunes[t].track))
+            v.set("album", y.show(y.tunes[t].ent))
+            v.set("plays", n(y.tunes[t].plays))
+            top_songs.add(v)
+        }
+    }
+    out.set("topSongs", top_songs)
+    let daily = list([])
+    for m in c.daily { daily.add(n(round(m * 10.0) / 10.0)) }
+    out.set("daily", daily)
+    out.set("dailyMax", n(c.daily[bright]))
+    let brightest = obj()
+    brightest.set("index", nu(bright))
+    brightest.set("date", s(y.day_words(bright)))
+    brightest.set("minutes", n(round(c.daily[bright])))
+    brightest.set("album", y.show(y.ent_of.lookup(c.day_of_key[bright_at.to_u64()].1) ?? 0))
+    out.set("brightest", brightest)
+    let hours = list([])
+    for h in c.hours { hours.add(n(h / c.hours[peak])) }
+    out.set("hours", hours)
+    out.set("peakHour", nu(peak))
+    let night: f64 = 0.0
+    for i in 0..5 { night += c.hours[i] }
+    out.set("nightShare", n(night / c.ms))
+    let streak = null()
+    if best_len >= 3 {
+        streak = obj()
+        streak.set("len", nu(best_len))
+        streak.set("from", s(y.day_words(best_end + 1 - best_len)))
+        streak.set("to", s(y.day_words(best_end)))
+    }
+    out.set("streak", streak)
+    out.set("apps", if app_rows.len() >= 2 { apps } else { null() })
+    let on_repeat = null()
+    let times = c.day_album.values_view()[repeat]
+    if times >= 5.0 {
+        on_repeat = obj()
+        on_repeat.set("album", y.show(y.ent_of.lookup(c.day_of_key[repeat].1) ?? 0))
+        on_repeat.set("count", n(times))
+        on_repeat.set("date", s(y.day_words(c.day_of_key[repeat].0)))
+    }
+    out.set("onRepeat", on_repeat)
+    out.set("newArtists", new_artists)
+    out.set("monthArtist", if artist_months >= 3 { month_artist } else { null() })
+    out.set("monthAlbum", if album_months >= 3 { month_album } else { null() })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Ratings against listening
+// ---------------------------------------------------------------------------
+
+fn Year.cross(y: Year, heard: Val) -> Val {
+    let plays: Vec<f64> = []
+    for r in y.rated { plays.push(y.lib_plays(y.lib_id(r.a))) }
+    let best = y.rated[top_of(y.rated.len(), { i => y.rated[i].rating * 1.0e9 + plays[i] }).to_u64()].a
+    let admired: i64 = -1
+    let heart: i64 = -1
+    for i in 0..y.rated.len() {
+        if y.rated[i].rating >= 9.0 && plays[i] > 0.0 && (admired < 0 || plays[i] < plays[admired.to_u64()]) { admired = i.to_i64() }
+        if y.rated[i].rating <= 7.0 && (heart < 0 || plays[i] > plays[heart.to_u64()]) { heart = i.to_i64() }
+    }
+    let out = obj()
+    let agree = null()
+    let top = heard.at("top")
+    if top.is_obj() {
+        agree = obj()
+        agree.set("top", top.at("album"))
+        agree.set("best", y.card(best))
+        let id = top.at("album").t("id")
+        agree.set("same", b(id.len() > 0 && id == y.lib_id(best)))
+    }
+    out.set("agree", agree)
+    let both = null()
+    if admired >= 0 && heart >= 0 && plays[heart.to_u64()] >= 10.0 && plays[admired.to_u64()] * 2.0 <= plays[heart.to_u64()] {
+        both = obj()
+        let head = obj()
+        head.set("album", y.card(y.rated[admired.to_u64()].a))
+        head.set("plays", n(plays[admired.to_u64()]))
+        let other = obj()
+        other.set("album", y.card(y.rated[heart.to_u64()].a))
+        other.set("plays", n(plays[heart.to_u64()]))
+        both.set("admired", head)
+        both.set("heart", other)
+    }
+    out.set("headheart", both)
+    out
+}
+
+/// From your first listen to your first rating: the quickest and the slowest.
+fn Year.first_slow(y: Year, first_album: Map<str, f64>) -> Val {
+    let quick: i64 = -1
+    let slow: i64 = -1
+    let least: f64 = 0.0
+    let most: f64 = 0.0
+    for i in 0..y.rated.len() {
+        let .Some(heard) = first_album.lookup("lib:${y.lib_id(y.rated[i].a)}") else { continue }
+        let gap = y.rated[i].first - heard
+        if !(gap > 0.0) { continue }
+        if quick < 0 || gap < least { quick = i.to_i64(); least = gap }
+        if slow < 0 || gap > most { slow = i.to_i64(); most = gap }
+    }
+    if quick < 0 || quick == slow || least >= 2.0 * DAY || most < 14.0 * DAY { return null() }
+    let mins = max(1.0, round(least / 60000.0))
+    let a = obj()
+    a.set("album", y.card(y.rated[quick.to_u64()].a))
+    a.set("n", n(if mins < 90.0 { mins } else { round(mins / 60.0) }))
+    a.set("unit", s(if mins >= 90.0 { "hours" } else if mins == 1.0 { "minute" } else { "minutes" }))
+    let z = obj()
+    z.set("album", y.card(y.rated[slow.to_u64()].a))
+    z.set("days", n(round(most / DAY)))
+    let out = obj()
+    out.set("quick", a)
+    out.set("slow", z)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Your phase
+// ---------------------------------------------------------------------------
+
+struct Phase { phase: f64, name: str, title: str, score: f64, why: str }
+
+fn Year.persona(y: Year, heard: Val, ratings: Val, written: Val) -> Val {
+    let options: Vec<Phase> = []
+    let fresh = heard.at("newArtists")
+    if fresh.is_obj() {
+        let of = heard.f("artistCount")
+        options.push(Phase { phase: 0.0, name: "New Moon", title: "The explorer.", score: fresh.f("count") / of * 1.5, why: "${fresh.t("count")} of the ${num_text(of)} artists you played were new to you this year." })
+    }
+    let new_share = ratings.at("thisYearShare")
+    if new_share.finite() { options.push(Phase { phase: 0.125, name: "Waxing Crescent", title: "The early listener.", score: new_share.x * 0.9, why: "${percent(new_share.x)} of the albums you rated came out in ${num_text(y.year)}." }) }
+    if ratings.is_obj() && written.is_obj() {
+        let count = written.f("count")
+        options.push(Phase { phase: 0.25, name: "First Quarter", title: "The critic.", score: min(1.0, count / ratings.f("count")) * 2.4, why: "You reviewed ${num_text(count)} album${if count == 1.0 { "" } else { "s" }} and rated ${num_text(ratings.f("count"))}." })
+    }
+    if heard.items("topArtists").len() > 0 {
+        let top = heard.items("topArtists")[0]
+        let share = top.f("plays") / heard.f("plays")
+        options.push(Phase { phase: 0.5, name: "Full Moon", title: "The devotee.", score: share * 2.6, why: "${percent(share)} of everything you played was ${top.t("artist")}." })
+    }
+    let old_share = ratings.at("oldShare")
+    if old_share.finite() { options.push(Phase { phase: 0.75, name: "Last Quarter", title: "The time traveler.", score: old_share.x * 3.0, why: "${percent(old_share.x)} of what you rated is more than ten years old." }) }
+    if heard.is_obj() {
+        let night = heard.f("nightShare")
+        options.push(Phase { phase: 0.875, name: "Waning Crescent", title: "The night owl.", score: night * 2.2, why: "${percent(night)} of your listening happened between midnight and 5 am." })
+    }
+    if options.len() < 2 { return null() }
+    let p = options[top_of(options.len(), { i => options[i].score }).to_u64()].clone()
+    if p.score <= 0.0 { return null() }
+    let out = obj()
+    out.set("phase", n(p.phase))
+    out.set("name", s(p.name))
+    out.set("title", s(p.title))
+    out.set("why", s(p.why))
+    out
+}
+
+/// The closing slide's last line.
+fn Year.closing(mut y: Year, heard: Val, ratings: Val) -> str needs { Host } {
+    if heard.items("topArtists").len() > 0 {
+        let who = heard.items("topArtists")[0].t("artist")
+        let songs = heard.items("topSongs")
+        return if songs.len() > 0 { "$who was your top artist and \u{201c}${songs[0].t("track")}\u{201d} your top song." } else { "$who was your top artist." }
+    }
+    if !ratings.is_obj() { return "" }
+    let groups = Map.new<str, f64>()
+    for r in y.rated { bump(mut groups, y.r.artists.main(y.items[r.a].t("artist")), 1.0) }
+    let at = top_of(groups.len(), { i => groups.values_view()[i] }).to_u64()
+    let most = groups.values_view()[at]
+    let ties: u64 = 0
+    for x in groups.values_view() { if x == most { ties += 1 } }
+    if most >= 2.0 && ties == 1 { "${groups.keys_view()[at]} was the artist you rated most, with ${num_text(most)} albums." } else { "" }
+}
+
+fn add_tag(mut tags: Val, album: Val, kind: str, label: str, short: str, rank: f64) {
+    if !album.on("id") { return }
+    let t = obj()
+    t.set("id", album.at("id"))
+    t.set("kind", s(kind))
+    t.set("label", s(label))
+    t.set("short", s(short))
+    t.set("rank", n(rank))
+    tags.add(t)
+}
+
+/// Tags for the library, on the albums the slides are about.
+fn Year.tags(y: Year, heard: Val, ratings: Val, written: Val) -> Val {
+    let year = num_text(y.year)
+    let tags = list([])
+    let top = heard.items("topAlbums")
+    for i in 0..top.len() { add_tag(mut tags, top[i].at("album"), "top", "#${i + 1} most played album of $year", "#${i + 1} of $year", i.to_f64()) }
+    let months = heard.items("monthAlbum")
+    for i in 0..months.len() { if months[i].is_obj() { add_tag(mut tags, months[i].at("album"), "month", "Most played album of ${MONTHS[i]} $year", "Your ${MONTHS[i]} $year", 10.0 + i.to_f64()) } }
+    let repeat = heard.at("onRepeat")
+    if repeat.is_obj() { add_tag(mut tags, repeat.at("album"), "standout", "On repeat: ${repeat.t("count")} plays on ${repeat.t("date")}, $year", "On repeat", 30.0) }
+    let songs = heard.items("topSongs")
+    if songs.len() > 0 { add_tag(mut tags, songs[0].at("album"), "standout", "Home of your top song of $year, \u{201c}${songs[0].t("track")}\u{201d}", "Top song", 31.0) }
+    add_tag(mut tags, written.at("longest").at("album"), "standout", "Your longest review of $year", "Longest review", 32.0)
+    add_tag(mut tags, written.at("shortest").at("album"), "standout", "Your shortest review of $year", "Shortest review", 33.0)
+    add_tag(mut tags, ratings.at("lowest"), "standout", "Your lowest rating of $year", "Lowest rated", 34.0)
+    add_tag(mut tags, ratings.at("traveler").at("album"), "standout", "The oldest record you rated in $year", "Oldest record", 35.0)
+    for a in ratings.items("tens") { add_tag(mut tags, a, "five", "One of your 5\u{2605} albums of $year", "5\u{2605} of $year", 50.0) }
+    tags
+}
+
+// ---------------------------------------------------------------------------
+// A song for each slide. A slide about an album or a song plays that music: the track of it you
+// played most, or its opening track when you have no plays of it. Slides about the year as a whole
+// take your favorites in turn. No song plays twice in one story, and an album is used once before any is used again.
+// ---------------------------------------------------------------------------
+
+/// An album's tracks: the ones you played most first, then the rest in album order (or the other way round).
+fn Year.tracks_of(mut y: Year, c: Val, opening_first: bool) -> Vec<str> needs { Host } {
+    let id = c.t("id")
+    let listed: Vec<str> = []
+    if id.len() > 0 {
+        for i in 0..y.items.len() { if y.lib_id(i) == id { for t in y.items[i].items("tracks") { listed.push(t.t("title")) }; break } }
+    } else if y.info.sub(c.t("key")) is .Some(i) { for t in i.items("tracks") { listed.push(t.t("title")) } }
+    let played: Vec<str> = []
+    if y.ent_of.lookup(if id.len() > 0 { "lib:$id" } else { c.t("key") }) is .Some(e) {
+        let counts: Vec<(str, f64)> = []
+        for i in 0..y.ents[e].tracks.len() { counts.push((y.ents[e].tracks.keys_view()[i].clone(), y.ents[e].tracks.values_view()[i])) }
+        counts.sort_by({ a, x => if a.1 != x.1 { by(x.1, a.1) } else { compare(a.0, x.0) } })
+        for k in counts { if y.tune_of.lookup("${y.ents[e].key}\u{1}${k.0}") is .Some(t) { played.push(y.tunes[t].track.clone()) } }
+    }
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    if opening_first { for t in listed { if seen.insert(y.r.song(t)) { out.push(t.clone()) } } }
+    for t in played { if seen.insert(y.r.song(t)) { out.push(t.clone()) } }
+    if !opening_first { for t in listed { if seen.insert(y.r.song(t)) { out.push(t.clone()) } } }
+    out
+}
+
+fn Year.song_id(mut y: Year, artist: str, track: str) -> str needs { Host } { "${y.r.name(artist)}|${y.r.song(track)}" }
+fn Year.album_id(mut y: Year, artist: str, title: str) -> str needs { Host } { "${y.r.name(artist)}|${y.r.name(title)}" }
+
+fn Year.play(mut y: Year, slide: str, artist: str, album: str, track: str, exact: bool) needs { Host } {
+    let _ = y.used.insert(y.song_id(artist, track))
+    let _ = y.used_albums.insert(y.album_id(artist, album))
+    let v = obj()
+    v.set("artist", s(artist))
+    v.set("album", s(album))
+    v.set("track", s(track))
+    if exact { v.set("exact", b(true)) }
+    y.songs.set(slide, v)
+}
+
+/// Gives a slide a track of this album that no other slide plays.
+fn Year.give(mut y: Year, slide: str, c: Val, opening_first: bool) -> bool needs { Host } {
+    if !c.on("title") || !c.on("artist") || y.songs.has(slide) { return false }
+    let artist = c.t("artist")
+    let title = c.t("title")
+    let tracks = y.tracks_of(c, opening_first)
+    if tracks.is_empty() {
+        // With no track list and no plays, the album's first track is looked up by name, once.
+        if y.used_albums.contains(y.album_id(artist, title)) { return false }
+        y.play(slide, artist, title, "", false)
+        return true
+    }
+    for t in tracks {
+        if y.used.contains(y.song_id(artist, t)) { continue }
+        y.play(slide, artist, title, t, false)
+        return true
+    }
+    false
+}
+
+fn Year.own(mut y: Year, slide: str, c: Val, opening_first: bool) needs { Host } {
+    if c.is_obj() && !y.give(slide, c, opening_first) { y.left.push(slide.clone()) }
+}
+
+fn last_album(months: [Val]) -> Val {
+    let i = months.len()
+    while i > 0 { i -= 1; if months[i].is_obj() { return months[i].at("album") } }
+    nothing()
+}
+
+fn Year.pick_songs(mut y: Year, heard: Val, ratings: Val, written: Val, cross: Val, unrated: Val, persona: Val) needs { Host } {
+    if heard.is_obj() {
+        // The Top songs slide plays your top song, whatever else wants it.
+        let songs = heard.items("topSongs")
+        if songs.len() > 0 { let on = songs[0].at("album"); y.play("songs", on.t("artist"), on.t("title"), songs[0].t("track"), true) }
+        if heard.at("top").is_obj() {
+            y.own("reveal", heard.at("top").at("album"), false)
+            y.own("totality", heard.at("top").at("album"), true)
+        }
+        y.own("brightest", heard.at("brightest").at("album"), false)
+        if heard.at("onRepeat").is_obj() { y.own("onrepeat", heard.at("onRepeat").at("album"), false) }
+        if heard.items("topArtists").len() > 0 { y.own("orbit", heard.items("topArtists")[0].at("album"), false) }
+        y.own("moons", last_album(heard.items("monthArtist")), false)
+        let fresh = heard.at("newArtists")
+        if fresh.is_obj() {
+            if y.act_of.lookup(y.r.name(fresh.at("names").nth(0).str_of())) is .Some(a) {
+                let e = y.most(y.acts[a].albums)
+                if e >= 0 {
+                    let from = y.ents[e.to_u64()].clone()
+                    let c = obj()
+                    c.set("id", s(if from.lib >= 0 { y.lib_id(from.lib.to_u64()) } else { "" }))
+                    c.set("key", s(from.key))
+                    c.set("title", s(from.title))
+                    c.set("artist", s(from.artist))
+                    y.own("newmoons", c, false)
+                }
+            }
+        }
+        if heard.items("topAlbums").len() > 1 { y.own("close", heard.items("topAlbums")[1].at("album"), false) }
+        y.own("calendar", last_album(heard.items("monthAlbum")), false)
+    }
+    if unrated.is_obj() { y.own("stilldark", unrated.at("album"), false) }
+    if cross.at("agree").is_obj() { y.own("agree", cross.at("agree").at("best"), false) }
+    if cross.at("headheart").is_obj() { y.own("headheart", cross.at("headheart").at("heart").at("album"), false) }
+    if ratings.is_obj() {
+        let tens = ratings.items("tens")
+        if tens.len() > 0 {
+            let plays: Vec<f64> = []
+            for a in tens { plays.push(y.lib_plays(a.t("id"))) }
+            y.own("tens", tens[top_of(plays.len(), { i => plays[i] }).to_u64()], false)
+        }
+        y.own("lightsout", ratings.at("lowest"), false)
+        if ratings.at("firstslow").is_obj() { y.own("firstslow", ratings.at("firstslow").at("slow").at("album"), false) }
+        if ratings.at("bestMonth").is_obj() {
+            let month = ratings.at("bestMonth").f("month").to_u64()
+            let best: i64 = -1
+            let score: f64 = 0.0
+            for i in 0..y.rated.len() {
+                if std.num.min(10, clock(y.rated[i].at).month) != month { continue }
+                let x = y.rated[i].rating * 1.0e13 + y.rated[i].at
+                if best < 0 || x > score { best = i.to_i64(); score = x }
+            }
+            if best >= 0 { let c = y.card(y.rated[best.to_u64()].a); y.own("bestmonth", c, false) }
+        }
+        if ratings.at("binge").is_obj() {
+            let binge = ratings.at("binge")
+            let albums = binge.items("albums")
+            y.own("binge", albums[top_of(albums.len(), { i => albums[i].f("rating") }).to_u64()], false)
+        }
+        if ratings.at("traveler").is_obj() { y.own("traveler", ratings.at("traveler").at("album"), false) }
+    }
+    y.own("mosttosay", written.at("longest").at("album"), false)
+    y.own("verdict", written.at("shortest").at("album"), false)
+
+    // Favorites for the rest: your most played songs, then your highest-rated albums.
+    let open: Vec<str> = ["intro", "summary"]
+    if persona.is_obj() { open.push("persona") }
+    if heard.is_obj() {
+        open.push("minutes")
+        open.push("afterdark")
+        if heard.at("streak").is_obj() { open.push("streak") }
+        if heard.at("apps").is_list() { open.push("apps") }
+    }
+    if ratings.is_obj() { open.push("sky"); open.push("critic") }
+    if written.is_obj() {
+        open.push("words")
+        if written.at("top").is_list() { open.push("yourwords") }
+        if written.at("rantrave").is_obj() { open.push("rantrave") }
+    }
+    for id in y.left { open.push(id.clone()) }
+    let favorites: Vec<Favorite> = []
+    if heard.is_obj() {
+        let tunes = y.tunes_in_order()
+        for i in 0..std.num.min(200, tunes.len()) {
+            let e = y.ents[y.tunes[tunes[i]].ent].clone()
+            favorites.push(Favorite { album: y.album_id(e.artist, e.title), once: true, at: tunes[i] })
+        }
+    }
+    let liked: Vec<u64> = []
+    for i in 0..y.rated.len() { liked.push(i) }
+    liked.sort_by({ a, x => if y.rated[a].rating != y.rated[x].rating { by(y.rated[x].rating, y.rated[a].rating) } else { by(y.rated[x].at, y.rated[a].at) } })
+    for i in liked {
+        let a = y.rated[i].a
+        favorites.push(Favorite { album: y.album_id(y.items[a].t("artist"), y.items[a].t("title")), once: false, at: a })
+    }
+    for fresh_only in [true, false] {
+        for id in open {
+            if y.songs.has(id) { continue }
+            let i: u64 = 0
+            while i < favorites.len() {
+                let f = favorites[i].clone()
+                i += 1
+                if fresh_only && y.used_albums.contains(f.album) { continue }
+                if f.once {
+                    let t = y.tunes[f.at].clone()
+                    let artist = y.ents[t.ent].artist.clone()
+                    let title = y.ents[t.ent].title.clone()
+                    if y.used.contains(y.song_id(artist, t.track)) { continue }
+                    y.play(id, artist, title, t.track, false)
+                    let _ = favorites.try_remove(i - 1)
+                } else {
+                    let c = y.card(f.at)
+                    if !y.give(id, c, false) { continue }
+                }
+                break
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The whole year
+// ---------------------------------------------------------------------------
+
+fn Year.asked(y: Year, which: Vec<u64>) -> Val {
+    let out = list([])
+    for e in which {
+        let v = obj()
+        v.set("lib", if y.ents[e].lib >= 0 { s(y.lib_id(y.ents[e].lib.to_u64())) } else { null() })
+        v.set("key", s(y.ents[e].key))
+        v.set("title", s(y.ents[e].title))
+        v.set("artist", s(y.ents[e].artist))
+        out.add(v)
+    }
+    out
+}
+
+/// `given` is { year, albums, info, gaveUp }: `info` is what's been looked up for albums outside the
+/// library, by key ({ looked, mbid, year, type, tracks, image }), and `gaveUp` the ones whose lookup failed
+/// and won't be retried now. Gives { S, needs, shown }: the year, the albums whose track lists would settle the
+/// ranking, and the ones outside the library that slides show.
+pub fn wrap(plays: Vec<Play>, given: Val) -> Val needs { Host } {
+    let year = given.f("year")
+    let start = Host.midnight(year, 0.0, 1.0)
+    let end = Host.midnight(year, 11.0, 1.0)
+    let items = given.at("albums").vals.clone()
+    let gave_up: Vec<str> = []
+    for k in given.items("gaveUp") { gave_up.push(k.str_of()) }
+    let y = Year {
+        year, start, end, days: round((end - start) / DAY), info: given.at("info"), gave_up, r: Resolver.new(albums_of(items), plays), items
+        rated: [], rated_of: Map.new<str, u64>(), ents: [], ent_of: Map.new<str, u64>(), acts: [], act_of: Map.new<str, u64>(), tunes: [], tune_of: Map.new<str, u64>()
+        needs_: [], shown: [], used: Set.new<str>(), used_albums: Set.new<str>(), left: [], songs: obj()
+    }
+    for i in 0..y.items.len() {
+        if rating_in(y.items[i], start, end) is .Some(w) {
+            y.rated_of.insert(y.lib_id(i), y.rated.len())
+            y.rated.push(Rated { a: i, rating: w.rating, at: w.at, first: w.first })
+        }
+    }
+    let ratings = y.ratings()
+    let written = y.reviews()
+    let c = y.listen(plays)
+    let heard = y.listening(c, plays)
+    let cross = if heard.is_obj() && ratings.is_obj() { y.cross(heard) } else { null() }
+    // The album you played most and never rated, in the library or not.
+    let unrated = null()
+    if heard.is_obj() {
+        for e in y.ents_in_order() {
+            if (y.ents[e].lib >= 0 && y.items[y.ents[e].lib.to_u64()].on("rating")) || y.ents[e].tracks.len() < 3 { continue }
+            if y.ents[e].plays >= 10.0 {
+                unrated = obj()
+                unrated.set("album", y.show(e))
+                unrated.set("plays", n(y.ents[e].plays))
+            }
+            break
+        }
+    }
+    if ratings.is_obj() && !plays.is_empty() { ratings.set("firstslow", y.first_slow(c.first_album)) }
+    let persona = y.persona(heard, ratings, written)
+    let also = y.closing(heard, ratings)
+    let tags = y.tags(heard, ratings, written)
+    y.pick_songs(heard, ratings, written, cross, unrated, persona)
+
+    let story = obj()
+    story.set("year", n(year))
+    story.set("start", n(start))
+    story.set("days", n(y.days))
+    let months = list([])
+    for m in MONTHS { months.add(s(m)) }
+    story.set("months", months)
+    story.set("thin", b(!heard.is_obj() && !ratings.is_obj()))
+    let counts = obj()
+    counts.set("rated", nu(y.rated.len()))
+    counts.set("plays", n(c.count))
+    counts.set("reviews", if written.is_obj() { written.at("count") } else { n(0.0) })
+    story.set("L", heard)
+    story.set("R", ratings)
+    story.set("V", written)
+    story.set("cross", cross)
+    story.set("unrated", unrated)
+    story.set("persona", persona)
+    story.set("also", s(also))
+    story.set("tags", tags)
+    story.set("songs", y.songs.clone())
+    story.set("counts", counts)
+    let out = obj()
+    out.set("S", story)
+    out.set("needs", y.asked(y.needs_))
+    out.set("shown", y.asked(y.shown))
+    out
+}

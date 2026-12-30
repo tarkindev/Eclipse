@@ -15,126 +15,24 @@
 // With an account, all of it syncs (sync.js). The log and the Spotify sync of
 // your other devices are kept beside this one's (devices.json), each device's
 // own, and read merged with them.
+//
+// How plays are timed, imported and merged are rules (blood/plays.blood). The
+// merged list is kept on the rules' side, and `ask` puts questions to it.
 
 const host = require('./host');
 const { EventEmitter } = require('./emitter');
-const { parseCsv } = require('./importers');
-const apple = require('./applemusic');
+const blood = require('./blood');
 
 const SPOTIFY = 'Spotify';
 
 const MIN_PLAY_MS = 30_000;       // shorter than this isn't a play (Spotify's rule too)
-const TICK_CAP_MS = 10_000;       // time between two looks at the player that can count as listening
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
-
-const clean = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
 
 /** The day and the month a time falls in (UTC), as sync files plays: "2026-12-12", "2026-12". */
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 const monthOf = (t) => new Date(t).toISOString().slice(0, 7);
-
-function mergeRanges(ranges) {
-  const sorted = ranges.filter((r) => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
-  const out = [];
-  for (const [from, to] of sorted) {
-    const last = out[out.length - 1];
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else out.push([from, to]);
-  }
-  return out;
-}
-
-/** Plays from one Spotify "Streaming_History_Audio_*.json" file (already parsed), and the dates it covers. */
-function parseSpotifyHistory(rows, file) {
-  if (!Array.isArray(rows)) throw new Error(`${host.files.name(file)} isn’t a Spotify streaming history file.`);
-  if (rows.some((r) => r && r.msPlayed != null && r.endTime) && !rows.some((r) => r && r.ts)) {
-    throw new Error('This Spotify history has no album names or exact times. Request “Extended streaming history” from Spotify instead.');
-  }
-  const plays = [];
-  let from = Infinity; let to = -Infinity; let seen = 0;
-  for (const r of rows) {
-    if (!r || typeof r !== 'object' || !r.ts) continue;
-    const end = Date.parse(r.ts);
-    const ms = Number(r.ms_played);
-    if (!Number.isFinite(end) || !Number.isFinite(ms) || ms < 0) continue;
-    seen++;
-    from = Math.min(from, end - ms);
-    to = Math.max(to, end);
-    const track = clean(r.master_metadata_track_name);
-    const artist = clean(r.master_metadata_album_artist_name);
-    const album = clean(r.master_metadata_album_album_name);
-    if (!track || !artist || !album || ms < MIN_PLAY_MS) continue; // podcasts, skips
-    plays.push({ t: end - Math.round(ms), ms: Math.round(ms), track, artist, album });
-  }
-  if (!seen) throw new Error(`${host.files.name(file)} isn’t a Spotify extended streaming history file.`);
-  return { plays, range: [from, to] };
-}
-
-/**
- * Sort the files someone picked into what they are: Spotify history, Apple
- * Music history (Play Activity, or Daily Tracks), or an Apple Music library
- * (used only to fill in what Apple's history files leave out).
- */
-async function readHistoryFiles(files) {
-  const out = { spotify: [], activity: [], daily: [], library: [] };
-  for (const file of files) {
-    const base = host.files.name(file);
-    if (await host.files.size(file) > MAX_FILE_BYTES) throw new Error(`${base} is too large to import (over 200 MB).`);
-    const text = (await host.files.text(file)).replace(/^﻿/, '');
-    if (/^\s*[[{]/.test(text)) {
-      let json;
-      try { json = JSON.parse(text); } catch { throw new Error(`${base} could not be read as JSON.`); }
-      if (apple.isLibrary(json)) out.library.push(...apple.libraryTracks(json));
-      else out.spotify.push(parseSpotifyHistory(json, file));
-      continue;
-    }
-    const rows = parseCsv(text);
-    const kind = rows.length ? apple.historyKind(rows[0]) : '';
-    if (!kind) throw new Error(`${base} isn’t a listening history file Eclipse knows. Choose Spotify’s Streaming_History_Audio files, or Apple Music Play Activity.csv.`);
-    out[kind].push({ rows, file });
-  }
-  return out;
-}
-
-/** Plays and the dates they cover, by source, from the files someone picked. */
-async function parseHistory(files) {
-  const f = await readHistoryFiles(files);
-  const sources = [];
-  if (f.spotify.length) {
-    sources.push({ source: SPOTIFY, plays: f.spotify.flatMap((x) => x.plays), ranges: f.spotify.map((x) => x.range) });
-  }
-  const notes = [];
-  if (f.activity.length || f.daily.length) {
-    const lookup = new apple.Lookup(f.library);
-    let plays = []; let ranges = []; let missing = 0;
-    if (f.activity.length) {
-      // Play Activity has exact times; Daily Tracks would count the same plays again.
-      for (const { rows } of f.activity) {
-        const r = apple.playsFromActivity(rows, lookup);
-        plays = plays.concat(r.plays);
-        if (r.range) ranges.push(r.range);
-        missing += r.noArtist;
-      }
-    } else {
-      for (const { rows } of f.daily) {
-        const r = apple.playsFromDaily(rows, lookup);
-        plays = plays.concat(r.plays);
-        ranges = ranges.concat(r.ranges);
-        missing += r.noAlbum;
-      }
-    }
-    if (missing) {
-      const n = `${missing.toLocaleString()} play${missing === 1 ? '' : 's'}`;
-      notes.push(f.library.length
-        ? `${n} of songs not in your library ${missing === 1 ? 'was' : 'were'} left out`
-        : `${n} ${missing === 1 ? 'was' : 'were'} left out: choose Apple Music Library Tracks.json with them to fill in their ${f.activity.length ? 'artists' : 'albums'}`);
-    }
-    sources.push({ source: apple.SOURCE, plays, ranges });
-  } else if (f.library.length && !f.spotify.length) {
-    throw new Error('That’s your Apple Music library, not your listening history. Choose Apple Music Play Activity.csv too, or import the library for its albums under Import.');
-  }
-  return { sources, notes };
-}
+const mergeRanges = (ranges) => blood.call('plays.ranges', ranges);
+const byTime = (a, b) => a.t - b.t;
 
 class Plays extends EventEmitter {
   constructor() {
@@ -154,7 +52,7 @@ class Plays extends EventEmitter {
     this.enabled = true;
     this.cur = null;
     this.version = 0;
-    this.merged = null;
+    this.held = null; // the merged list on the rules' side: { at, era, version }
     this.changedBySync = new Set();
     // Set by the app: (state) => { track, artist, album } for a playing track
     // the library names itself (an unreleased single), or null.
@@ -227,7 +125,6 @@ class Plays extends EventEmitter {
 
   touch() {
     this.version++;
-    this.merged = null;
     this.emit('change');
   }
 
@@ -245,48 +142,26 @@ class Plays extends EventEmitter {
    * the track was playing. `stale` means the player couldn't be read lately.
    */
   observe(state, now = Date.now(), stale = false) {
-    const cur = this.cur;
-    if (cur) {
-      if (cur.playing && !stale) cur.ms += Math.min(TICK_CAP_MS, Math.max(0, now - cur.at));
-      cur.at = now;
-    }
-    if (stale) { if (cur) cur.playing = false; return; }
     // Only tracks that name their album are logged, which keeps videos out.
     // An unreleased single in the library is the exception: it has no album to
     // name, and a player's title for it is often a video's, so it is logged
     // under the library's names for it, as a single named after its song.
-    const on = this.enabled && state && state.status === 'active' && state.title;
-    const claimed = (on && this.claim && this.claim(state)) || null;
-    if (!on || !(claimed || (state.artist && state.album))) { this.finish(); return; }
-    const names = claimed
-      ? { track: clean(claimed.track), artist: clean(claimed.artist), albumArtist: '', album: clean(claimed.album) }
-      : { track: clean(state.title), artist: clean(state.artist), albumArtist: clean(state.albumArtist), album: clean(state.album) };
-    const position = (Number(state.positionMs) || 0) + (state.playing ? Math.max(0, now - (Number(state.receivedAt) || now)) : 0);
-    // The same track starting over (repeat, or a second listen) is a new play.
-    const restarted = cur && cur.key === state.trackKey && cur.ms >= MIN_PLAY_MS && position < 10_000 && cur.position > position + 20_000;
-    if (!cur || cur.key !== state.trackKey || restarted) {
-      this.finish();
-      this.cur = {
-        key: state.trackKey, t: now, at: now, ms: 0, playing: Boolean(state.playing), position, ...names,
-        app: clean(state.appName, 60) || 'Other', dur: Number(state.durationMs) || 0,
-      };
-      return;
-    }
-    Object.assign(cur, names); // the song may have been added to the library while it played
-    cur.playing = Boolean(state.playing);
-    cur.position = position;
-    if (state.durationMs) cur.dur = Number(state.durationMs);
+    const on = Boolean(this.enabled && state && state.status === 'active' && state.title);
+    const claimed = (on && !stale && this.claim && this.claim(state)) || null;
+    const { cur, play } = blood.call('plays.observe', this.cur, on, state, claimed, now, stale);
+    this.cur = cur;
+    if (play) this.keep(play);
   }
 
   /** Close the play being timed, and keep it if it lasted long enough. */
   finish() {
     const cur = this.cur;
     this.cur = null;
-    if (!cur) return;
-    const ms = Math.round(cur.dur > 0 ? Math.min(cur.ms, cur.dur + 2000) : cur.ms);
-    if (ms < MIN_PLAY_MS) return;
-    const play = { t: cur.t, ms, track: cur.track, artist: cur.artist, album: cur.album, app: cur.app };
-    if (cur.albumArtist && cur.albumArtist !== cur.artist) play.aa = cur.albumArtist;
+    const play = cur && blood.call('plays.finish', cur);
+    if (play) this.keep(play);
+  }
+
+  keep(play) {
     this.live.push(play);
     this.revs.live++;
     try {
@@ -332,27 +207,36 @@ class Plays extends EventEmitter {
    * Play Activity (with Library Tracks to fill in artists). Plays already imported are skipped.
    */
   async importFiles(files) {
-    const { sources, notes } = await parseHistory(files);
-    const seen = new Set(this.imported.map((p) => `${p.t}|${p.ms}|${p.track}`));
-    let added = 0; let found = 0;
-    for (const { source, plays, ranges } of sources) {
-      for (const p of plays) {
-        found++;
-        const k = `${p.t}|${p.ms}|${p.track}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        const play = { ...p, app: source, imported: true };
-        if (source === SPOTIFY) play.exact = true;
-        this.imported.push(play);
-        added++;
+    const import_ = blood.call('history.open');
+    const at = blood.era();
+    let got;
+    blood.hold();
+    try {
+      try {
+        for (const file of files) {
+          const base = host.files.name(file);
+          if (await host.files.size(file) > MAX_FILE_BYTES) throw new Error(`${base} is too large to import (over 200 MB).`);
+          const text = await host.files.text(file);
+          if (blood.era() !== at) throw new Error('The import was interrupted. Try it again.');
+          blood.say('history.add', `${import_}\u0001${base}\u0001${text}`);
+        }
+      } catch (err) {
+        if (blood.era() === at) blood.call('history.drop', import_);
+        throw err;
       }
-      this.ranges[source] = mergeRanges([...(this.ranges[source] || []), ...ranges]);
+      got = blood.call('history.done', import_, this.imported.map((p) => [p.t, p.ms, p.track]), this.ranges); // which also drops it
+    } finally { blood.letGo(); }
+    let added = 0;
+    for (const { source, plays, ranges } of got.sources) {
+      this.imported = this.imported.concat(plays);
+      added += plays.length;
+      this.ranges[source] = ranges;
     }
-    this.imported.sort((a, b) => a.t - b.t);
+    this.imported.sort(byTime);
     this.revs.imported++;
     this.saveImported();
     this.touch();
-    return { added, found, files: files.length, sources: sources.map((s) => s.source), notes };
+    return { added, found: got.found, files: files.length, sources: got.sources.map((s) => s.source), notes: got.note ? [got.note.replace('#', got.missing.toLocaleString())] : [] };
   }
 
   saveImported() {
@@ -393,7 +277,7 @@ class Plays extends EventEmitter {
     const before = JSON.stringify(this.syncRanges);
     if (range) this.syncRanges = mergeRanges([...this.syncRanges, range]);
     if (!added && JSON.stringify(this.syncRanges) === before) return 0;
-    this.synced.sort((a, b) => a.t - b.t);
+    this.synced.sort(byTime);
     this.revs.synced++;
     this.saveSynced();
     this.touch();
@@ -426,10 +310,9 @@ class Plays extends EventEmitter {
   // -------------------------------------------------------------------------
   /** One day of a device's play log. `mine`: this device's own (emptied from another one). */
   putLog(day, device, rows, mine) {
-    const plays = (Array.isArray(rows) ? rows : []).filter((p) => p && Number.isFinite(p.t) && p.ms >= MIN_PLAY_MS && p.track && p.artist && p.album && dayOf(p.t) === day)
-      .map((p) => ({ t: p.t, ms: Number(p.ms), track: clean(p.track), artist: clean(p.artist), album: clean(p.album), app: clean(p.app, 60) || 'Other', ...(p.aa ? { aa: clean(p.aa) } : {}) }));
+    const plays = blood.call('plays.log', day, rows);
     if (mine) {
-      this.live = [...this.live.filter((p) => dayOf(p.t) !== day), ...plays].sort((a, b) => a.t - b.t);
+      this.live = [...this.live.filter((p) => dayOf(p.t) !== day), ...plays].sort(byTime);
       this.revs.live++;
       this.changedBySync.add('live');
     } else {
@@ -441,9 +324,8 @@ class Plays extends EventEmitter {
 
   /** One month of one service's imported history, as stored rows. */
   putHistory(source, month, rows) {
-    const plays = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r) && Number.isFinite(r[0]) && r[1] >= MIN_PLAY_MS && monthOf(r[0]) === month)
-      .map((r) => this.fromRow([r[0], r[1], clean(r[2]), clean(r[3]), clean(r[4]), source === SPOTIFY ? '' : source, r[6] ? clean(r[6]) : '']));
-    this.imported = [...this.imported.filter((p) => !(p.app === source && monthOf(p.t) === month)), ...plays].sort((a, b) => a.t - b.t);
+    const plays = blood.call('plays.history', source, month, rows);
+    this.imported = [...this.imported.filter((p) => !(p.app === source && monthOf(p.t) === month)), ...plays].sort(byTime);
     this.revs.imported++;
     this.changedBySync.add('imported');
   }
@@ -458,10 +340,9 @@ class Plays extends EventEmitter {
 
   /** One day of the Spotify plays a device synced, as stored rows. */
   putSpotify(day, device, rows, mine) {
-    const list = (Array.isArray(rows) ? rows : []).filter((r) => Array.isArray(r) && Number.isFinite(r[0]) && r[1] >= MIN_PLAY_MS && dayOf(r[0]) === day)
-      .map((r) => [r[0], Number(r[1]), clean(r[2]), clean(r[3]), clean(r[4])]);
+    const list = blood.call('plays.spotify', day, rows);
     if (mine) {
-      this.synced = [...this.synced.filter((p) => dayOf(p.t) !== day), ...list.map((r) => this.fromSyncRow(r))].sort((a, b) => a.t - b.t);
+      this.synced = [...this.synced.filter((p) => dayOf(p.t) !== day), ...list.map((r) => this.fromSyncRow(r))].sort(byTime);
       this.revs.synced++;
       this.changedBySync.add('synced');
     } else {
@@ -509,69 +390,27 @@ class Plays extends EventEmitter {
     this.touch();
   }
 
-  /** Whether an import from `app` covers the time `t`. */
-  covered(t, app) {
-    return (this.ranges[app] || []).some(([from, to]) => t >= from && t <= to);
-  }
-
   /**
-   * Every play, oldest first: the imports, then synced Spotify plays the
-   * extended history doesn't cover, then the log minus what either covers.
+   * Put a question to every play, oldest first: the imports, then synced
+   * Spotify plays the extended history doesn't cover, then the log minus what
+   * either covers.
    */
-  all() {
-    if (!this.merged) {
-      const everySynced = this.allSynced();
-      const ranges = mergeRanges([...this.syncRanges, ...Object.values(this.others.ranges).flat()]);
-      const synced = everySynced.filter((p) => !this.covered(p.t, SPOTIFY));
-      const bySync = (t) => ranges.some(([from, to]) => t >= from && t <= to);
-      const live = this.allLive().filter((p) => !this.covered(p.t, p.app) && !(p.app === SPOTIFY && bySync(p.t)));
-      this.merged = [...this.imported, ...synced, ...live].sort((a, b) => a.t - b.t);
+  ask(rule, ...args) {
+    const h = this.held;
+    if (!h || h.version !== this.version || h.era !== blood.era()) {
+      this.held = null;
+      if (h && h.era === blood.era()) blood.call('plays.drop', h.at);
+      const { imported, synced, live, ranges, syncRanges, others } = this;
+      const at = blood.say('plays.hold', JSON.stringify({ imported, synced, live, ranges, syncRanges, theirRanges: others.ranges, theirLog: others.log, theirSync: others.spotify }));
+      this.held = { at, era: blood.era(), version: this.version };
     }
-    return this.merged;
+    return blood.call(rule, this.held.at, ...args);
   }
 
-  /** The play log of every device, oldest first. A play two devices both heard (one playing, one listening in) counts once. */
-  allLive() {
-    const theirs = Object.entries(this.others.log);
-    if (!theirs.length) return this.live;
-    const tagged = this.live.map((p) => [p, '']);
-    for (const [k, list] of theirs) { const device = k.slice(k.indexOf('/') + 1); for (const p of list) tagged.push([p, device]); }
-    const out = [];
-    const last = new Map(); // song -> [the last play of it kept, the device that logged it]
-    for (const [p, device] of tagged.sort((a, b) => a[0].t - b[0].t)) {
-      const k = `${p.track}|${p.artist}`.toLowerCase();
-      const prev = last.get(k);
-      // The same song starting within a minute on another device is the same listen; on the same device it's a second one.
-      if (prev && prev[1] !== device && p.t < prev[0].t + Math.min(prev[0].ms, 60_000)) continue;
-      last.set(k, [p, device]);
-      out.push(p);
-    }
-    return out;
-  }
+  /** The apps some play came from. */
+  apps() { return new Set([...this.live, ...this.imported, ...this.synced].map((p) => p.app)); }
 
-  /** Spotify's plays as synced by every device, oldest first. */
-  allSynced() {
-    const theirs = Object.values(this.others.spotify).flat();
-    if (!theirs.length) return this.synced;
-    const seen = new Set(this.synced.map((p) => `${p.t}|${p.track}`));
-    const out = [...this.synced];
-    for (const row of theirs) {
-      const k = `${row[0]}|${row[2]}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(this.fromSyncRow(row));
-    }
-    return out.sort((a, b) => a.t - b.t);
-  }
-
-  status() {
-    const span = (list) => (list.length ? { count: list.length, from: list[0].t, to: list[list.length - 1].t } : { count: 0, from: null, to: null });
-    const sources = {};
-    for (const app of new Set([SPOTIFY, apple.SOURCE, ...Object.keys(this.ranges)])) {
-      sources[app] = { ...span(this.imported.filter((p) => p.app === app)), ranges: this.ranges[app] || [] };
-    }
-    return { enabled: this.enabled, log: span(this.allLive()), imported: { ...span(this.imported), sources }, synced: span(this.allSynced()) };
-  }
+  status() { return { enabled: this.enabled, ...this.ask('plays.status') }; }
 }
 
 module.exports = { Plays, MIN_PLAY_MS, dayOf, monthOf };
