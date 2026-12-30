@@ -1,6 +1,6 @@
 'use strict';
 
-/* global App, Playback, h, $ */
+/* global App, Drawer, Playback, Scene, h, $, rateWithUndo, formatRating, RATING_WORDS */
 /* exported Drag */
 
 // Picking up a record. Anything that stands for a library entry (a card, a
@@ -12,6 +12,12 @@
 // With a mouse a record is picked up by dragging it. Under a finger a drag
 // scrolls the page, so there a record is picked up by resting on it a moment.
 //
+// A record can also be thrown at a score. On the map its genre opens into ten
+// rings, in Taste the stacks take it, and in the Library a rail of scores (or a
+// shelf, when they're sorted by rating) does. Then the player waits low, and
+// rises when you bring the record down to it. Esc, or letting go anywhere else,
+// puts the record back.
+//
 // A draggable element carries data-rec (the entry's id) and, for one song,
 // data-rec-track (its place in the track list). Screens register where records
 // can be dropped with Drag.zone().
@@ -20,9 +26,10 @@ const Drag = (() => {
   const HOLD = 380; // ms a finger rests on a record before it lifts
   const SLIP = 10;  // pixels a resting finger may wander meanwhile; further and it's scrolling
   const RISE = 30;  // pixels a held record sits above the finger, so it can be seen
+  const LOW = 90;   // how near the bottom edge a record comes before the player rises to it
   const zones = [];
-  let press = null; // { src, ref, x, y, timer }; timer only under a finger
-  let drag = null;  // { ref, src, zone, kind, touch }
+  let press = null; // { src (none for one drawn in the space), ref, x, y, timer }; timer only under a finger
+  let drag = null;  // { ref, src, zone, kind, touch, x, y, rates (what takes a score: a zone's name, 'rail' or '') }
 
   const ghostArt = h('span', { class: 'drag-art' });
   const ghostTitle = h('strong');
@@ -63,9 +70,24 @@ const Drag = (() => {
     };
   }
 
-  /** Register a place to drop records: `hit(x, y)` answers 'now', 'next' or ''. The element gets data-over while a record is over it. */
-  function zone(el, hit) { zones.push({ el, hit }); }
-  zone(dockOrrery, radial(dockOrrery, 0.56, 1.12));
+  /**
+   * Register a place to drop records: `hit(x, y)` answers 'now', 'next', a score
+   * as 'r1' to 'r10', or ''. The element gets data-over while a record is over it.
+   * One that takes scores has a `name`, says `when(id)` it can take this album,
+   * and is told the score it's over (`over`, 0 for none).
+   */
+  function zone(el, hit, scores = null) { zones.push({ el, hit, ...scores }); }
+  const onDock = radial(dockOrrery, 0.56, 1.12);
+  zone(dockOrrery, (x, y) => (!drag.rates ? onDock(x, y) : document.body.dataset.dock === 'up' ? onDock(x, y) || 'now' : ''));
+
+  // The rail: ten scores down the side, where a section has no better place to throw a record.
+  const railRow = (r) => h('div', { 'data-score': String(r) }, h('b', { text: formatRating(r) }), h('span', { text: RATING_WORDS[r] }));
+  const rail = h('div', { class: 'rate-rail', 'aria-hidden': 'true' }, Array.from({ length: 10 }, (_, i) => railRow(10 - i)));
+  const dockLow = h('div', { class: 'dock-low', 'aria-hidden': 'true', text: 'Bring it down here to play it' });
+  document.body.append(rail, dockLow);
+  const markRail = (score) => { for (const el of rail.children) el.classList.toggle('is-target', Number(el.dataset.score) === score); };
+  zone(rail, (x, y) => { const row = drag.rates === 'rail' && [...rail.children].find((el) => box(el, 'in')(x, y)); return row ? `r${row.dataset.score}` : ''; }, { over: markRail });
+  const scoreIn = (kind) => (/^r\d+$/.test(kind) ? Number(kind.slice(1)) : 0);
 
   function refOf(el) {
     const id = el.dataset.rec;
@@ -75,13 +97,18 @@ const Drag = (() => {
   }
 
   function setOver(z, kind) {
-    if (drag.zone && drag.zone !== z) delete drag.zone.el.dataset.over;
+    if (drag.zone && drag.zone !== z) { delete drag.zone.el.dataset.over; if (drag.zone.over) drag.zone.over(0); }
     drag.zone = z;
     drag.kind = kind;
     if (z) z.el.dataset.over = kind;
-    ghost.dataset.over = kind || '';
-    ghostHint.textContent = kind === 'now' ? 'Play now' : kind === 'next' ? 'Play next' : 'Drop it on the player';
+    const score = scoreIn(kind); if (z && z.over) z.over(score);
+    ghost.dataset.over = score ? 'score' : kind || ''; const was = (App.byId.get(drag.ref.id) || {}).rating;
+    ghostHint.textContent = score ? `${score === was ? 'Stays at ' : ''}${formatRating(score)}, ${RATING_WORDS[score]}` : kind === 'now' ? 'Play now' : kind === 'next' ? 'Play next'
+      : drag.rates === 'rings' ? 'Let go to put it back' : drag.rates ? 'Drop it on a score' : 'Drop it on the player';
     // Over the dock, the dock says what a drop does, so the record travels without its caption.
+    // Over the rail it waits beside its row, so the words can be read.
+    ghost.toggleAttribute('data-beside', Boolean(z && z.el === rail));
+    if (z && z.el === rail) { const b = rail.children[10 - score].getBoundingClientRect(); drag.px = rail.getBoundingClientRect().left - 40; drag.py = b.top + b.height / 2; ghost.style.transform = `translate(${drag.px}px, ${drag.py}px)`; }
     if (z && z.el === dockOrrery) { dock.dataset.over = kind; ghost.dataset.docked = ''; } else { delete dock.dataset.over; delete ghost.dataset.docked; }
     dockTitle.textContent = dock.dataset.over === 'now' ? 'Play now' : dock.dataset.over === 'next' ? 'Play next' : 'Drop it on the record';
     dockSub.textContent = dock.dataset.over === 'next' ? `After ${Playback.queue.length ? 'what’s already up next' : 'what’s playing'}`
@@ -92,7 +119,7 @@ const Drag = (() => {
     const { src, ref } = press;
     const a = App.byId.get(ref.id);
     if (!a) { press = null; return; }
-    drag = { ref, src, zone: null, kind: '', touch: Boolean(press.timer) };
+    drag = { ref, src, zone: null, kind: '', touch: Boolean(press.timer), x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, rates: '' };
     if (drag.touch) ghost.dataset.touch = ''; else delete ghost.dataset.touch;
     const img = a.image && h('img', { src: a.image, alt: '', referrerpolicy: 'no-referrer' });
     if (img) img.addEventListener('error', () => img.remove());
@@ -105,7 +132,14 @@ const Drag = (() => {
     const on = strip && strip.classList.contains('is-visible') ? strip.getAttribute('src') : '';
     dockArt.replaceChildren(...(on ? [h('img', { src: on, alt: '', referrerpolicy: 'no-referrer' })] : []));
     document.body.dataset.dragging = Number.isInteger(ref.track) ? 'song' : 'record';
-    src.classList.add('is-lifted');
+    if (src) src.classList.add('is-lifted');
+    // Only a whole album takes a score this way.
+    if (!Number.isInteger(ref.track)) {
+      // An open panel covers part of the section, or all of it on a phone: then the rail takes it.
+      Scene.hold(ref.id); const takes = !Drawer.isOpen && zones.find((z) => z.when && z.when(ref.id));
+      drag.rates = takes ? takes.name : ['library', 'taste'].includes(App.active) || (App.active === 'map' && Drawer.isOpen && !('staged' in document.body.dataset)) ? 'rail' : '';
+      if (drag.rates) document.body.dataset.rating = drag.rates;
+    }
     const sel = window.getSelection();
     if (sel) sel.removeAllRanges();
     setOver(null, '');
@@ -121,14 +155,18 @@ const Drag = (() => {
     if (system && system.getBoundingClientRect().bottom < home.getBoundingClientRect().top + system.offsetHeight / 2) home.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  /** Whether a zone may score what's held: a song isn't scored this way, a zone can have other uses just now, and one behind the open panel is out of reach. */
+  function scores(z, x, y) { return Boolean(drag.rates) && (!z.when || z.when(drag.ref.id)) && !(Drawer.isOpen && z.el.closest('.content') && box($('drawer'), 'in')(x, y)); }
   function move(e) {
     // Under a finger the record rides just above it, and lands where it is seen to be.
     const x = e.clientX; const y = e.clientY - (drag.touch ? RISE : 0);
-    ghost.style.transform = `translate(${x}px, ${y}px)`;
+    drag.x = e.clientX; drag.y = e.clientY;
+    drag.px = x; drag.py = y; ghost.style.transform = `translate(${x}px, ${y}px)`; ghost.toggleAttribute('data-flip', !drag.touch && x > window.innerWidth - 300);
+    if (drag.rates) { const up = document.body.dataset.dock === 'up'; if (e.clientY > window.innerHeight - (up ? dock.offsetHeight : LOW)) document.body.dataset.dock = 'up'; else if (up) delete document.body.dataset.dock; }
     for (const z of zones) {
       if (!z.el.getClientRects().length) continue; // on a screen that isn't showing
-      const kind = z.hit(x, y);
-      if (kind) { if (drag.zone !== z || drag.kind !== kind) setOver(z, kind); return; }
+      const kind = z.hit(x, y); if (scoreIn(kind) && !scores(z, x, y)) continue;
+      if (kind) { if (drag.zone !== z || drag.kind !== kind || z.el === rail) setOver(z, kind); return; }
     }
     if (drag.zone) setOver(null, '');
   }
@@ -143,11 +181,16 @@ const Drag = (() => {
     drag = null;
     letGo();
     if (!d) return;
-    if (d.zone) delete d.zone.el.dataset.over;
+    if (d.zone) { delete d.zone.el.dataset.over; if (d.zone.over) d.zone.over(0); }
     delete dock.dataset.over;
-    delete document.body.dataset.dragging;
-    d.src.classList.remove('is-lifted');
-    if (drop && d.kind) {
+    for (const k of ['dragging', 'rating', 'dock']) delete document.body.dataset[k];
+    if (d.src) d.src.classList.remove('is-lifted');
+    const score = drop ? scoreIn(d.kind) : 0; const a = App.byId.get(d.ref.id); const rated = Boolean(score && a && a.rating !== score);
+    if (rated) rateWithUndo(d.ref.id, score);
+    Scene.release(d.px, d.py, rated);
+    if (score) {
+      ghost.hidden = true; // the record itself goes on from here
+    } else if (drop && d.kind) {
       ghost.classList.add('is-dropped');
       setTimeout(() => { ghost.hidden = true; }, 220);
       if (d.kind === 'now') Playback.play(d.ref); else Playback.enqueue(d.ref);
@@ -170,6 +213,12 @@ const Drag = (() => {
     if (control && control !== src && src.contains(control)) return;
     const ref = refOf(src);
     if (!ref) return;
+    take(src, ref, e);
+  }, true);
+
+  /** Pressed on a record: it's picked up once the pointer moves, or a finger has rested on it. */
+  function take(src, ref, e) {
+    if (Scene.rewound) return; // an earlier date is only to look at
     press = { src, ref, x: e.clientX, y: e.clientY, timer: 0 };
     if (e.pointerType !== 'touch') return;
     const held = press;
@@ -178,7 +227,7 @@ const Drag = (() => {
       begin({ clientX: held.x, clientY: held.y });
       if (drag && navigator.vibrate) navigator.vibrate(12);
     }, HOLD);
-  }, true);
+  }
 
   window.addEventListener('pointermove', (e) => {
     if (drag) { e.preventDefault(); move(e); return; }
@@ -197,5 +246,12 @@ const Drag = (() => {
   // The browser's own drag (of a cover image, of selected text) would get in the way.
   document.addEventListener('dragstart', (e) => { if (e.target.closest && e.target.closest('[data-rec]')) e.preventDefault(); });
 
-  return { zone, radial, box, get active() { return Boolean(drag); } };
+  return {
+    zone, radial, box, letGo,
+    /** Pressed on a record that's drawn in the space, not on the page. */
+    press: (ref, e) => { if (!drag && App.byId.has(ref.id)) take(null, ref, e); },
+    /** What's under the held record moved: look again. */
+    recheck: () => { if (drag) move({ clientX: drag.x, clientY: drag.y }); },
+    get active() { return Boolean(drag); },
+  };
 })();

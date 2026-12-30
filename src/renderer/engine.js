@@ -381,6 +381,16 @@ const Playback = (() => {
     if (cur) say();
   }
 
+  /** Add several records to Up next, in order. They wait there, even with nothing on. */
+  function enqueueAll(ids) {
+    const list = ids.filter((id) => App.byId.has(id)).map((id) => ({ qid: ++qids, id, track: null })); if (!list.length) return;
+    const idle = !cur && !handoff && !(outside.status === 'active' && outside.playing) && !queue.length;
+    queue.push(...list); const text = `${plural(list.length, 'album')} added to Up next`;
+    if (idle) toast(text, 'Start now', () => jump(list[0].qid)); else toast(text);
+    changed();
+    if (cur) say();
+  }
+
   function remove(qid) {
     queue = queue.filter((q) => q.qid !== qid);
     changed();
@@ -451,7 +461,7 @@ const Playback = (() => {
   }
 
   return {
-    play, enqueue, remove, clear, jump, move, stop, seek, toggle, setVolume, sourceNote, nameOf, embedEl,
+    play, enqueue, enqueueAll, remove, clear, jump, move, stop, seek, toggle, setVolume, sourceNote, nameOf, embedEl,
     next: () => advance(false), previous,
     get queue() { return queue; },
     /** The record Eclipse handed to another app and is waiting on, or null: { id, provider, title, seen }. */

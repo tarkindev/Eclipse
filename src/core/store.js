@@ -13,6 +13,9 @@ const { EventEmitter } = require('./emitter');
 const covers = require('./covers');
 const { trackKey } = require('./listening');
 
+/** What a rating is made of: the score, when you gave it, and every score before it. */
+const RATED = ['rating', 'ratedAt', 'ratingLog'];
+
 const newId = () => host.random(6).toString('hex');
 const line = (s, max) => blood.call('lib.line', String(s || ''), max);
 
@@ -62,6 +65,7 @@ class Store extends EventEmitter {
     this.data = { version: 1, albums: {}, profiles: {} };
     this.saveTimer = null;
     this.changeTimer = null;
+    this.unrated = null; // the last rating given, for undoRating: { id, was, now }
   }
 
   load() {
@@ -331,7 +335,20 @@ class Store extends EventEmitter {
   rate(id, rating) {
     const a = this.data.albums[id];
     if (!a) return false;
+    this.unrated = { id, was: Object.fromEntries(RATED.filter((k) => k in a).map((k) => [k, a[k]])), now: '' };
     change('lib.rate', a, rating, Date.now());
+    this.unrated.now = JSON.stringify(RATED.map((k) => a[k]));
+    this.changed();
+    return true;
+  }
+
+  /** Take back the last rating, as if it had never been given: its time and its place in the log too. Only while nothing has changed it since. */
+  undoRating(id) {
+    const last = this.unrated;
+    const a = this.data.albums[id];
+    if (!a || !last || last.id !== id || JSON.stringify(RATED.map((k) => a[k])) !== last.now) return false;
+    this.unrated = null;
+    for (const k of RATED) if (k in last.was) a[k] = last.was[k]; else delete a[k];
     this.changed();
     return true;
   }

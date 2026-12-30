@@ -5,7 +5,7 @@
 // profile. Off until you turn it on. Covers saved on this computer reach it as
 // uploaded copies (publiccovers.js); everything else stays on the pipe.
 // The application ID decides the name and art Discord shows. Eclipse has its
-// own; you can use yours instead under Import & share (or in config.local.json).
+// own; you can use yours instead under Settings (or in config.local.json).
 
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -47,7 +47,7 @@ const VIEW_DETAILS = {
   library: 'Browsing the library',
   map: 'Exploring the taste map',
   taste: 'Reading the taste profile',
-  import: 'Importing ratings',
+  import: 'In settings',
 };
 
 /**

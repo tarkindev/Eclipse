@@ -1,0 +1,190 @@
+/// Moving through the taste map: how it was at an earlier date (Rewind), and a way from one album to another (Routes).
+namespace eclipse
+
+// ---------------------------------------------------------------------------
+// Rewind
+// ---------------------------------------------------------------------------
+
+/// An album's ratings in order, as [time, rating] with 0 for cleared. One you haven't rated has been here, unrated, since it was added.
+fn ratings_of(a: Val) -> Val {
+    let log = a.items("ratingLog")
+    let out = list([])
+    for e in log { if std.f64.is_finite(e.nth(0).num()) { out.add(list([n(e.nth(0).num()), n(e.nth(1).num0())])) } }
+    let since = a.f0("addedAt")
+    let last = out.count()
+    if last == 0 { out.add(list([n(if a.on("rating") && a.on("ratedAt") { a.f0("ratedAt") } else { since }), n(a.f0("rating"))])) } else {
+        // What it has now is what it ends on, however its history was put together.
+        out.vals[last - 1] = list([out.vals[last - 1].nth(0), n(a.f0("rating"))])
+    }
+    out
+}
+
+/// The library along a time line: { from, to, marks, steps }. `steps` has, by album id, the ratings it went through as [when, rating];
+/// before its first one it wasn't there. `marks` counts the albums that arrived each day (or year) as [when, how many].
+/// `by` is "rated", in times, or "released", in years; albums with no year aren't on that one.
+pub fn timeline(albums: [Val], by_what: str, now: f64) -> Val needs { Host } {
+    let released = by_what == "released"
+    let steps = obj()
+    let index = Map.new<str, u64>()
+    let marks: Vec<(f64, f64)> = []
+    for a in albums {
+        let mine = if released { list(if a.on("year") { [list([a.at("year"), n(a.f0("rating"))])] } else { [] }) } else { ratings_of(a) }
+        if mine.count() == 0 { continue }
+        let first: f64 = std.f64.NAN
+        for e in mine.vals { if std.f64.is_nan(first) && (released || e.nth(1).truthy()) { first = e.nth(0).num() } }
+        steps.set(a.t("id"), mine)
+        if std.f64.is_nan(first) { continue }
+        let when = if released { first } else { local_day(first) }
+        let i = index.ensure(num_text(when), marks.len())
+        if i == marks.len() { marks.push((when, 0.0)) }
+        marks[i].1 += 1.0
+    }
+    marks.sort_by({ x, y => by(x.0, y.0) })
+    let out = obj()
+    out.set("from", if marks.is_empty() { null() } else { n(marks[0].0) })
+    out.set("to", if marks.is_empty() { null() } else if released { n(marks[marks.len() - 1].0) } else { n(now) })
+    let counted = list([])
+    for m in marks { counted.add(list([n(m.0), n(m.1)])) }
+    out.set("marks", counted)
+    out.set("steps", steps)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+const MOST_BETWEEN: u64 = 5  // albums between the two you chose
+const WIDTH: u64 = 160       // ways kept going at once
+const LIKED: f64 = 7.0       // a route only stops at albums you gave this or more
+const JUMP: f64 = 0.42       // two albums less alike than this are a jump apart
+
+/// An album as a stop on a route.
+struct Stop { id: str, lead: str, year: f64, genres: Vec<(u64, f64)>, long: f64, kin: Vec<u64> }
+/// A way so far: the stops after the first, and what it cost to get here.
+struct Way { stops: Vec<u64>, cost: f64 }
+
+/// Who an album is by, without the guests: "A & B feat. C" is A.
+fn fronted_by(artist: str) -> str needs { Host } {
+    let t = lower(artist)
+    let end = t.len()
+    for cut_at in [" & ", ", ", " feat"] { let i = t.find(cut_at) ?? end; if i < end { end = i } }
+    trimmed(t[0..end])
+}
+
+fn stop_of(a: Val, mut names: Map<str, u64>) -> Stop needs { Host } {
+    let genres: Vec<(u64, f64)> = []
+    let kin: Vec<u64> = []
+    let sum: f64 = 0.0
+    for g in a.items("genres") {
+        let w = g.f0("w")
+        genres.push((names.ensure(g.t("name"), names.len()), w))
+        sum += w * w
+        let family = g.t("family")
+        if family.len() == 0 || family == "Other" { continue }
+        let f = names.ensure("family: $family", names.len())
+        if !kin.contains(f) { kin.push(f) }
+    }
+    Stop { id: a.t("id"), lead: fronted_by(a.t("artist")), year: a.f0("year"), genres, long: std.f64.sqrt(sum), kin }
+}
+
+/// How alike two albums are, 0 to 1: mostly their genres, a little when they're from and whether they share a family of genres.
+fn closeness(a: Stop, c: Stop) -> f64 {
+    let dot: f64 = 0.0
+    for g in a.genres { for o in c.genres { if o.0 == g.0 { dot += g.1 * o.1 } } }
+    let same = if a.long > 0.0 && c.long > 0.0 { dot / (a.long * c.long) } else { 0.0 }
+    let era = if a.year > 0.0 && c.year > 0.0 { max(0.0, 1.0 - std.f64.abs(a.year - c.year) / 30.0) } else { 0.4 }
+    let kin = false
+    for f in a.kin { if c.kin.contains(f) { kin = true } }
+    0.74 * same + 0.14 * era + if kin { 0.12 } else { 0.0 }
+}
+
+/// What a step between two albums costs. A few small ones are cheaper than a big one.
+fn step_cost(how_alike: f64) -> f64 { std.f64.pow(max(0.0, 1.0 - how_alike), 2.4) }
+
+/// A way from one album to another through albums you like, changing a little at each: 3 to 7 stops, no artist twice, none of `without`.
+/// Each is { id, jump }, `jump` when it's a leap from the one before. Null when either end isn't among the albums.
+pub fn route(albums: [Val], from_id: str, to_id: str, without: Val) -> Val needs { Host } {
+    let names = Map.new<str, u64>()
+    let stops: Vec<Stop> = []
+    let from: i64 = -1
+    let to: i64 = -1
+    for a in albums {
+        let id = a.t("id")
+        let end = id == from_id || id == to_id
+        let left_out = false
+        for x in without.vals { if x.str_of() == id { left_out = true } }
+        if !end && (left_out || a.f0("rating") < LIKED || a.items("genres").is_empty()) { continue }
+        if id == from_id { from = stops.len().to_i64() }
+        if id == to_id { to = stops.len().to_i64() }
+        stops.push(stop_of(a, mut names))
+    }
+    if from < 0 || to < 0 || from == to { return null() }
+    let start = from.to_u64()
+    let goal = to.to_u64()
+    // How alike each two albums are, worked out for one album at a time as routes get to it.
+    let rows: Vec<Vec<f64>> = []
+    for _ in 0..stops.len() { rows.push([]) }
+    let toward: Vec<f64> = []
+    for i in 0..stops.len() { toward.push(closeness(stops[i], stops[goal])) }
+
+    let best: Vec<u64> = []
+    let best_score: f64 = std.f64.NAN
+    let ways: Vec<Way> = [Way { stops: [], cost: 0.0 }]
+    for between in 1..MOST_BETWEEN + 1 {
+        let next: Vec<(u64, u64, f64)> = [] // from which way, to which album, at what cost
+        for i in 0..ways.len() {
+            let last = if ways[i].stops.is_empty() { start } else { ways[i].stops[ways[i].stops.len() - 1] }
+            if rows[last].is_empty() { for j in 0..stops.len() { rows[last].push(closeness(stops[last], stops[j])) } }
+            for j in 0..stops.len() {
+                // Each step has to lead toward the end, or at least hardly away from it.
+                if j == start || j == goal || toward[j] < toward[last] - 0.04 { continue }
+                if stops[j].lead == stops[start].lead || stops[j].lead == stops[goal].lead { continue }
+                let again = false
+                for k in ways[i].stops { if k == j || stops[k].lead == stops[j].lead { again = true } }
+                if !again { next.push((i, j, ways[i].cost + step_cost(rows[last][j]))) }
+            }
+        }
+        if next.is_empty() { break }
+        next.sort_by({ x, y => if x.2 != y.2 { by(x.2, y.2) } else if x.0 != y.0 { by(x.0.to_f64(), y.0.to_f64()) } else { by(x.1.to_f64(), y.1.to_f64()) } })
+        let on: Vec<Way> = []
+        for w in next {
+            if on.len() == WIDTH { break }
+            let path = ways[w.0].stops.clone()
+            path.push(w.1)
+            // The whole way with the end added: its cost, its worst step, and a little for every stop.
+            let worst = min(toward[w.1], 1.0)
+            let last = start
+            for k in path { worst = min(worst, rows[last][k]); last = k }
+            let score = w.2 + step_cost(toward[w.1]) + (1.0 - worst) * 0.9 + between.to_f64() * 0.012
+            if std.f64.is_nan(best_score) || score < best_score { best_score = score; best = path.clone() }
+            on.push(Way { stops: path, cost: w.2 })
+        }
+        ways = on
+    }
+
+    let out = list([])
+    let last = start
+    best.push(goal)
+    let first = obj()
+    first.set("id", s(stops[start].id))
+    first.set("jump", b(false))
+    out.add(first)
+    for k in best {
+        let v = obj()
+        v.set("id", s(stops[k].id))
+        v.set("jump", b(closeness(stops[last], stops[k]) < JUMP))
+        out.add(v)
+        last = k
+    }
+    out
+}
+
+/// Questions about moving through the map.
+fn journey_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    match name {
+        "past.line" => .Some(timeline(a.vals[0].vals, a.nth(1).or_empty(), a.nth(2).num0()))
+        "route.find" => .Some(route(a.vals[0].vals, a.nth(1).or_empty(), a.nth(2).or_empty(), a.nth(3)))
+        _ => .None
+    }
+}

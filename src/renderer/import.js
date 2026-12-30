@@ -1,9 +1,11 @@
 'use strict';
 
-/* global eclipse, App, Share, h, $, fill, toast, starRow, WEB, HERE, TOUCH, Playback, Updates, Account, DiscordShare */
+/* global eclipse, App, Drawer, Share, Wrapped, Friends, h, $, fill, toast, starRow, WEB, HERE, PHONE, TOUCH, Playback, Updates, Account, DiscordShare */
 
-// Import & share: bring in ratings and listening history from elsewhere,
-// keep friends' profiles for comparison, and export your own.
+// Settings, behind your picture in the title bar: your account and friends,
+// bringing ratings and listening history in from elsewhere, where music plays,
+// sharing, and covers. (It was a section called Import & share, and is still
+// 'import' to the rest of the app.)
 (() => {
   const view = $('view-import');
   let pending = null;   // preview of a parsed import awaiting confirmation
@@ -15,7 +17,7 @@
   let coversLeft = 0;
   let listening = null; // { enabled, log, imported } from the main process
   let historyBusy = false;
-  let revealListening = false; // scroll to Listening history once the view has loaded
+  let reveal = ''; // the part to scroll to once the view has loaded
   let spotifyBusy = '';  // 'connect', 'sync' or 'id' while waiting on the main process
   let spotifyIdError = '';
   let spotifyIdDraft = '';
@@ -31,6 +33,8 @@
     } finally {
       busy = '';
       update(true);
+      const preview = pending && view.querySelector('.import-preview'); // what it found, and what to do with it
+      if (preview) preview.scrollIntoView({ block: 'nearest' });
     }
   }
 
@@ -40,7 +44,7 @@
     pending = null;
     if (!res.ok) { toast(res.error); update(true); return; }
     if (mode === 'profile') {
-      toast(`Added ${name} (${res.count.toLocaleString()} albums). Compare on the map or taste profile.`);
+      toast(`Added ${name} (${res.count.toLocaleString()} albums). You’ll find them around your map.`);
     } else {
       const parts = [`${res.added.toLocaleString()} added`];
       if (res.rated) parts.push(`${res.rated.toLocaleString()} ratings imported`);
@@ -245,7 +249,6 @@
       pick(entries[(i + step + entries.length) % entries.length][0]);
     });
     return h('section', { class: 'card', 'aria-label': 'Playing music' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Playing music' })),
       h('p', { class: 'muted', text: `${TOUCH.matches ? 'Hold a record, then drop it on the player' : 'Drag a record onto the player'} to play it. Music that’s out plays in the service you choose here${WEB ? '' : ', and Eclipse follows along'}. Songs you have files for play in Eclipse itself, and so does an unreleased single added from SoundCloud or YouTube.` }),
       group);
   }
@@ -442,6 +445,56 @@
       action);
   }
 
+  /** Profiles you imported, to compare with. */
+  function savedCard() {
+    if (!App.saved.length) return null;
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Saved profiles' }), h('span', { class: 'muted', text: 'Find them around your map' })),
+      h('ul', { class: 'profile-list' }, App.saved.map((p) => {
+        const rated = p.albums.filter((a) => a.rating).length;
+        const pendingTags = p.albums.filter((a) => a.enrich === 'pending').length;
+        let armed = false;
+        const remove = h('button', {
+          class: 'button button-quiet',
+          onclick: () => {
+            if (!armed) { armed = true; remove.textContent = 'Click again to remove'; return; }
+            eclipse.imports.removeProfile(p.id);
+          },
+        }, 'Remove');
+        return h('li', { class: 'profile-row' },
+          h('div', { class: 'result-text' },
+            h('span', { class: 'result-title', text: p.name }),
+            h('span', { class: 'result-sub', text: [p.source, `${p.albums.length.toLocaleString()} albums`, rated ? `${rated.toLocaleString()} rated` : '', pendingTags ? `tagging ${pendingTags.toLocaleString()}` : ''].filter(Boolean).join(', ') })),
+          remove);
+      })));
+  }
+
+  // ---- The page: its parts down the side, and the way back out ----------------
+  const index = h('nav', { class: 'set-index', 'aria-label': 'Parts of Settings' });
+  const body = h('div', { class: 'set-body' });
+  const frame = h('div', { class: 'set' },
+    h('header', { class: 'set-head' }, h('h1', { class: 'view-title', text: 'Settings' }), h('button', { class: 'button', onclick: () => close() }, 'Close')),
+    index, body);
+  /** Back to the section it was opened over. */
+  function close() { App.show(App.from || 'home'); $('me').focus({ preventScroll: true }); }
+  function goTo(id) { const el = view.querySelector(`#set-${id}`); if (!el) return; el.scrollIntoView({ block: 'start' }); el.querySelector('.set-title').focus({ preventScroll: true }); mark(id); }
+  /** Say which part is being read: the last whose top has gone by, or `at`. */
+  function mark(at) {
+    const top = view.getBoundingClientRect().top + 120; const all = [...body.querySelectorAll('.set-part')]; const end = view.scrollTop + view.clientHeight >= view.scrollHeight - 4;
+    const on = at || (all.filter((el, i) => !i || el.getBoundingClientRect().top <= top || (end && el === all[all.length - 1])).pop() || { id: '' }).id.slice(4);
+    for (const b of index.children) {
+      if (b.dataset.part !== on) { b.removeAttribute('aria-current'); continue; }
+      b.setAttribute('aria-current', 'true');
+      if (PHONE.matches) index.scrollLeft = b.offsetLeft - (index.clientWidth - b.offsetWidth) / 2; // the line of parts slides along with the page
+    }
+  }
+  let marked = 0;
+  view.addEventListener('scroll', () => { if (!marked) marked = requestAnimationFrame(() => { marked = 0; mark(); }); }, { passive: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || App.active !== 'import' || Drawer.isOpen || Wrapped.isOpen || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
+    close();
+  }, true);
+
   function update(force = false) {
     // Library changes arrive every few seconds while genres are tagged; don't
     // rebuild the form under someone typing a username or profile name.
@@ -470,14 +523,13 @@
       onclick: () => run(`file:${hint}:${label}`, () => eclipse.imports.file(hint)),
     }, busy === `file:${hint}:${label}` ? 'Reading…' : label);
 
-    fill(view, 
-      h('div', { class: 'view-header' }, h('div', {},
-        h('h1', { class: 'view-title', text: 'Import & share' }),
-        h('p', { class: 'view-subtitle', text: 'Bring your ratings and listening history in, or share your taste with a friend.' }))),
-      Account.card(),
-      Friends.card(),
+    const parts = [];
+    /** One of the parts Settings is in. One with nothing in it here isn't shown. */
+    const part = (id, title, ...cards) => { const has = cards.filter(Boolean); if (has.length) parts.push({ id, title, el: h('section', { class: 'set-part', id: `set-${id}`, 'aria-labelledby': `set-${id}-title` }, h('h2', { class: 'set-title', id: `set-${id}-title`, tabindex: '-1', text: title }), has) }); };
+
+    part('account', 'Account and friends', Account.card(), Friends.card(), savedCard());
+    part('music', 'Bring music in',
       pending ? previewPanel() : null,
-      h('h2', { class: 'section-title' }, h('span', { text: 'Bring ratings in' })),
       h('div', { class: 'sources' },
         sourceCard('Last.fm', 'Your most-played albums (or a friend’s), with play counts. Good for seeding the map with what you actually listen to.',
           `${s.lastfmReady ? '' : WEB ? 'Needs a Last.fm API key: paste yours here and it’s kept in this browser. ' : 'Needs a Last.fm API key in config.local.json. '}Last.fm only allows this for keys owned by a Pro member.`,
@@ -497,8 +549,9 @@
         sourceCard('Spreadsheet', 'Any CSV with artist and album columns. Rating, score, year and play-count columns are picked up too. 5-star, 10-point and 100-point scales all work.',
           'A scrobble or listening-history CSV (one row per play, with a track column) becomes play counts per album.', fileButton('Choose CSV…')),
         sourceCard('Eclipse profile', `A taste profile a friend exported from Eclipse. Import it to compare, or to move your library to another ${WEB ? 'device' : 'computer'}.`,
-          null, fileButton('Choose profile…'))),
-
+          null, fileButton('Choose profile…'))));
+    part('playing', 'Playing music', playerCard());
+    part('sharing', 'Sharing and Discord',
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Share your taste' })),
         h('p', { class: 'muted', text: 'Make an image card to post or send: Story, Square or Wide, in dark or light. Albums have their own Share button in the album panel.' }),
@@ -516,62 +569,39 @@
               else if (!res.canceled) toast(res.error || 'Export failed');
             },
           }, 'Export profile…'))),
-
-      installCard(),
-
-      playerCard(),
-
-      listeningCard(),
-
-      coversCard(),
-
       DiscordShare.card(),
+      discordCard());
+    part('covers', 'Covers and listening history', coversCard(), listeningCard());
 
-      discordCard(),
-
-      App.saved.length > 0 && h('section', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Saved profiles' }), h('span', { class: 'muted', text: 'Compare on the map and taste profile' })),
-        h('ul', { class: 'profile-list' }, App.saved.map((p) => {
-          const rated = p.albums.filter((a) => a.rating).length;
-          const pendingTags = p.albums.filter((a) => a.enrich === 'pending').length;
-          let armed = false;
-          const remove = h('button', {
-            class: 'button button-quiet',
-            onclick: () => {
-              if (!armed) { armed = true; remove.textContent = 'Click again to remove'; return; }
-              eclipse.imports.removeProfile(p.id);
-            },
-          }, 'Remove');
-          return h('li', { class: 'profile-row' },
-            h('div', { class: 'result-text' },
-              h('span', { class: 'result-title', text: p.name }),
-              h('span', { class: 'result-sub', text: [p.source, `${p.albums.length.toLocaleString()} albums`, rated ? `${rated.toLocaleString()} rated` : '', pendingTags ? `tagging ${pendingTags.toLocaleString()}` : ''].filter(Boolean).join(', ') })),
-            remove);
-        }))),
-
+    fill(index, parts.map((p) => h('button', { 'data-part': p.id, onclick: () => goTo(p.id) }, p.title)));
+    fill(body, parts.map((p) => p.el),
+      installCard(),
       h('p', { class: 'footnote' }, WEB
         ? 'Your library is saved in this browser, on this device, with your play log and Wrapped beside it. Clearing this site’s data in the browser removes it. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.'
         : `Your library is saved on this computer at ${s.dataFile || 'your app data folder'}, with your play log and Wrapped beside it. Settings and keys go in ${s.configFile || 'config.local.json'}. Album details and genres come from MusicBrainz; cover art from the Cover Art Archive, Apple Music or Deezer.`),
       Updates.line());
+    if (!frame.isConnected) fill(view, frame);
+    mark();
   }
 
   App.register('import', {
     update: () => update(false),
     async activate() {
+      view.scrollTop = 0;
       let status;
       [App.settings, discord, coverPrefs, status, listening, playerPrefs] = await Promise.all([eclipse.settings.get(), eclipse.discord.get(), eclipse.covers.prefs(), eclipse.enrich.get(), eclipse.listening.get(), eclipse.playback.prefs()]);
       coversLeft = (status && status.covers) || 0;
       update(true);
       DiscordShare.look(); // the owner may have set Discord up meanwhile: its card redraws when the site answers
-      if (revealListening) {
-        revealListening = false;
-        const card = view.querySelector('[aria-label="Listening history"]');
-        if (card) card.scrollIntoView({ block: 'start' });
-      }
+      const el = reveal && view.querySelector(reveal); reveal = '';
+      if (el) el.scrollIntoView({ block: 'start' });
     },
+    close,
+    /** Open Settings at one of its parts: account, music, playing, sharing or covers. */
+    open(part) { reveal = `#set-${part}`; App.show('import'); },
     /** Open this view at Listening history (from the November reminder). */
     showListening() {
-      revealListening = true;
+      reveal = '[aria-label="Listening history"]';
       App.show('import');
     },
   });
@@ -610,7 +640,7 @@
     const next = make();
     // A button that was in use keeps the keyboard's place.
     const at = old.contains(document.activeElement) ? [...old.querySelectorAll('button, input')].indexOf(document.activeElement) : -1;
-    if (next) old.replaceWith(next); else old.remove();
+    if (next) old.replaceWith(next); else { old.remove(); update(); }
     if (next && at >= 0) { const again = next.querySelectorAll('button, input')[at]; if (again) again.focus({ preventScroll: true }); }
   };
   Account.onChange(redrawCard('.account-card', () => Account.card()));

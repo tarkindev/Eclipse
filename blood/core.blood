@@ -23,6 +23,7 @@ fn core_ask(name: str, input: [u8]) -> str needs { Host } fails { Refused, std.j
         "link" | "file" | "tags" => link_rule(name, a)
         "cover" | "play" | "preview" | "spotify" | "lastfm" | "elsewhere" | "share" => service_rule(name, a)
         "site" | "discord" | "friends" => site_rule(name, a)
+        "past" | "route" => journey_rule(name, a)
         _ => play_rule(name, a)?
     }
     if found is .Some(v) { return json_answer(v) }
