@@ -3,165 +3,57 @@
 // The library: your albums, ratings and reviews, plus imported taste profiles
 // kept for comparison. Stored as one JSON file in Electron's userData folder
 // (%APPDATA%\eclipse\library.json), written atomically and debounced.
+//
+// What an entry holds and how each change alters it are rules (blood/library.blood).
+// This file keeps the entries, their ids and the file they're saved in.
 
 const host = require('./host');
+const blood = require('./blood');
 const { EventEmitter } = require('./emitter');
-const { normalize } = require('./musicbrainz');
 const covers = require('./covers');
-const { nameKey, trackKey, compatible, trackScores, isSingle } = require('./listening');
+const { trackKey } = require('./listening');
 
-const MAX_REVIEW = 5000;
-const MAX_GENRES = 10;
-
-const albumKey = (artist, title) => `${normalize(artist)}|${normalize(title)}`;
 const newId = () => host.random(6).toString('hex');
-const clampRating = (r) => (r == null || r === '' ? null : Math.min(10, Math.max(1, Math.round(Number(r)))) || null);
-const cleanText = (s, max = 300) => String(s || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, max);
+const line = (s, max) => blood.call('lib.line', String(s || ''), max);
 
-function cleanGenres(list) {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const g of list) {
-    const name = cleanText(g && (g.name || g), 60).toLowerCase();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    const w = Number(g && g.w);
-    out.push({ name, w: Number.isFinite(w) && w > 0 ? Math.min(1, w) : 1 });
-    if (out.length >= MAX_GENRES) break;
-  }
-  return out;
-}
+/** What a rule says about a text, remembered: the same few kinds come up for every album. */
+const kept = (rule) => { const known = new Map(); return (t) => { if (!known.has(t)) known.set(t, blood.call(rule, t)); return known.get(t); }; };
+const singleOut = kept('lib.isUnreleased');
+const albumOut = kept('lib.saysUnreleased');
 
-function cleanImage(url) {
+function httpsLink(url, max = Infinity) {
   try {
     const u = new URL(String(url || ''));
-    return u.protocol === 'https:' ? u.toString() : '';
+    return u.protocol === 'https:' ? u.toString().slice(0, max) : '';
   } catch { return ''; }
 }
 
-// Library albums keep two covers: `autoImage`, found by the cover providers,
-// and `customImage`, one you picked (a link, or an eclipse-cover: file).
-// `image` is the one shown: yours when you've picked one. `autoFor` is the
-// default provider the automatic cover was last looked up for.
-function syncImage(a) {
-  a.image = a.customImage || a.autoImage || '';
-}
+/** An album from outside, with only a cover link that is one. */
+const safe = (a) => ({ ...a, image: httpsLink(a.image) });
+const cleanAlbum = (a) => blood.call('lib.clean', safe(a));
+const albumKey = (artist, title) => blood.call('lib.key', String(artist || ''), String(title || ''));
 
-function coverFields(image) {
-  return { customImage: '', autoImage: image || '', autoBy: covers.providerOf(image), autoFor: '' };
-}
-
-/** Bring an album saved by an older version up to date. */
-function upgrade(a) {
-  if (typeof a.autoImage !== 'string') Object.assign(a, coverFields(a.image));
-  if (typeof a.customImage !== 'string') a.customImage = '';
-  if (!Array.isArray(a.tracks)) a.tracks = [];
-  if (typeof a.trackState !== 'string') a.trackState = 'pending';
-  if (typeof a.tracksEdited !== 'boolean') a.tracksEdited = false;
-  if (!a.trackRatings || typeof a.trackRatings !== 'object') a.trackRatings = {};
-  if (!a.files || typeof a.files !== 'object' || Array.isArray(a.files)) a.files = {};
-  syncImage(a);
-}
-
-// The track list of the album's original edition, from MusicBrainz, or your
-// own when `tracksEdited` (MusicBrainz then never replaces it): `tracks` is
-// [{ n, title, ms, own }], `trackState` is 'pending', 'done' or 'none'. `own`
-// marks a track you added or renamed: its plays count from any album by the
-// artist (a single, a deluxe edition), not only from this one.
-const noTracks = () => ({ tracks: [], trackState: 'pending', tracksEdited: false });
-
-// An unreleased single: a song that never came out officially (a leak, a
-// loosie, a demo), added from what's playing or from a SoundCloud or YouTube
-// link. MusicBrainz doesn't list it, so nothing is looked up for it but its
-// artist's genres, and it keeps the cover it came with. Its track list is the
-// song itself, marked as your own so its plays count whatever album a player
-// names. `heardAs` is how players have named it ([{ track, artist, album }]):
-// a video's title is rarely the song's.
 const UNRELEASED_TYPE = 'Single · Unreleased';
-const isUnreleased = (a) => Boolean(a) && !a.custom && /^single\b.*\bunreleased\b/i.test(a.type || '');
-
-// An album you created yourself (`custom`): an unreleased album, a deluxe
-// edition, a compilation, anything MusicBrainz doesn't list the way you have
-// it. Its title, artist, year, kind, cover and track list are yours, and
-// nothing is looked up for it but its artist's genres. Its key is its own, so
-// it sits beside the release it's an edition of instead of being taken for
-// it. A track can name its own artist (a compilation), and every track counts
-// its plays from any album the song is on. One marked Unreleased can later
-// become the official release, like an unreleased single.
 const isCustom = (a) => Boolean(a && a.custom);
-const isUnreleasedAlbum = (a) => isCustom(a) && /\bunreleased\b/i.test(a.type || '');
-const plain = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '')
-  || `~${String(s || '').toLowerCase().trim()}`;
-const customKey = (artist, title) => `custom:${plain(artist)}|${plain(title)}`;
-const cleanYear = (y) => { const n = parseInt(y, 10); return n > 1000 && n < 3000 ? n : null; };
-const oneSong = (title) => ({ tracks: [{ n: 1, title, ms: 0, own: true }], trackState: 'done', tracksEdited: true });
-const MAX_HEARD = 12;
-const low = (s) => String(s || '').trim().toLowerCase();
+const isUnreleased = (a) => Boolean(a) && !a.custom && singleOut(String(a.type || ''));
+const isUnreleasedAlbum = (a) => isCustom(a) && albumOut(String(a.type || ''));
 
-function cleanHeard(h) {
-  const track = cleanText(h && h.track);
-  return track ? { track, artist: cleanText(h.artist), album: cleanText(h.album) } : null;
-}
-const MAX_TRACKS = 400;
-
-// Where an album's songs play from. `files` is { [trackKey]: path }: the music
-// files on this computer that are its songs, remembered when you add files or
-// attach them. An unreleased single also keeps `link`, the SoundCloud or
-// YouTube page it came from, which Eclipse can play in its embedded player.
-// Neither leaves this computer: the window gets only what kind of source each
-// track has, and profile files carry none of it.
-const cleanPath = (p) => host.files.clean(p);
-const linkService = (url) => {
-  try {
-    const host = new URL(String(url || '')).hostname.toLowerCase().replace(/^(www|m|music)./, '');
-    return host === 'youtube.com' || host === 'youtu.be' ? 'youtube' : host === 'soundcloud.com' ? 'soundcloud' : '';
-  } catch { return ''; }
-};
-// Your ratings of an album's songs, 1–10, by trackKey (so they outlive a new
-// track list): `trackRatings` is { [key]: { r, title, at } }.
-// A track that names its own artist keeps it (`artist`).
-function cleanTrack(t) {
-  const out = { title: cleanText(t && t.title), ms: Math.min(6 * 3600_000, Math.max(0, Math.round(Number(t && t.ms) || 0))) };
-  const artist = cleanText(t && t.artist);
-  if (artist) out.artist = artist;
+/** An entry's own cover links, each only if it is one (or a picture kept with Eclipse). */
+function linksChecked(a) {
+  const out = { ...a };
+  for (const k of ['autoImage', 'customImage']) if (k in out && !covers.isLocal(out[k])) out[k] = httpsLink(out[k]);
   return out;
 }
 
-const MAX_RATING_LOG = 40;
-const SETTLE_MS = 10 * 60 * 1000;
-
-/** A sanitized album entry from any source (search result, importer, profile file). */
-function cleanAlbum(a) {
-  const title = cleanText(a.title);
-  const artist = cleanText(a.artist);
-  if (!title || !artist) return null;
-  const year = parseInt(a.year, 10);
-  const plays = parseInt(a.plays, 10);
-  return {
-    key: albumKey(artist, title),
-    mbid: /^[0-9a-f-]{36}$/i.test(a.mbid || '') ? a.mbid.toLowerCase() : '',
-    title,
-    artist,
-    year: year > 1000 && year < 3000 ? year : null,
-    type: cleanText(a.type, 60), // MusicBrainz's release type: "Album", "Single", "EP", "Album · Live"…
-    image: cleanImage(a.image),
-    genres: cleanGenres(a.genres),
-    rating: clampRating(a.rating),
-    review: String(a.review || '').slice(0, MAX_REVIEW),
-    ratedAt: Number(a.ratedAt) || null,
-    plays: plays > 0 ? plays : 0,
-  };
+/** Change an entry in place to what a rule made of it: others hold on to the entry itself. */
+function become(a, next) {
+  for (const k of Object.keys(a)) if (!(k in next)) delete a[k];
+  return Object.assign(a, next);
 }
+const change = (rule, a, ...more) => become(a, blood.call(rule, a, ...more));
 
-/** Fill in details a library album is missing from another copy of it. */
-function fillIn(existing, a) {
-  for (const field of ['mbid', 'year', 'type']) if (!existing[field] && a[field]) existing[field] = a[field];
-  if (!existing.autoImage && a.image) {
-    Object.assign(existing, { autoImage: a.image, autoBy: covers.providerOf(a.image) });
-    syncImage(existing);
-  }
-}
+/** An entry without what the rules about songs don't read: a large library goes over quicker. */
+const brief = ({ id, title, artist, type, custom, tracks, tracksEdited, trackRatings, rating, ratedAt, files, link }) => ({ id, title, artist, type, custom, tracks, tracksEdited, trackRatings, rating, ratedAt, files, link });
 
 class Store extends EventEmitter {
   constructor() {
@@ -180,7 +72,8 @@ class Store extends EventEmitter {
       if (raw && typeof raw === 'object') {
         this.data.albums = raw.albums && typeof raw.albums === 'object' ? raw.albums : {};
         this.data.profiles = raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {};
-        for (const a of Object.values(this.data.albums)) upgrade(a);
+        const albums = this.albums();
+        blood.call('lib.upgradeAll', albums).forEach((next, i) => become(albums[i], next));
       }
     } catch (err) {
       // Keep the unreadable file instead of overwriting it.
@@ -191,45 +84,30 @@ class Store extends EventEmitter {
 
   /** The library for the window. Each album also carries `trackScores`: its tracks' ratings, yours or a single's. */
   snapshot() {
-    const albums = Object.values(this.data.albums);
-    const scores = trackScores(albums);
-    const index = this.sourceIndex();
+    const albums = this.albums();
+    const more = blood.call('lib.shown', albums.map(brief));
     return {
-      albums: albums.map((a) => ({ ...a, files: undefined, trackScores: scores.get(a.id) || [], sources: a.tracks.map((t) => { const src = this.sourceOf(a, t, index); return src ? src.kind : ''; }) })),
+      albums: albums.map((a) => ({ ...a, files: undefined, trackScores: more[a.id].scores || [], sources: more[a.id].sources })),
       profiles: Object.values(this.data.profiles),
     };
   }
 
-  /**
-   * Every song in the library that has something to play from, by artist and
-   * song: { files, links }. A song on one album plays from the file or link
-   * another entry has for it (an unreleased single on an album you created).
-   */
-  sourceIndex() {
-    const files = new Map();
-    const links = new Map();
-    for (const a of Object.values(this.data.albums)) {
-      for (const [k, file] of Object.entries(a.files || {})) {
-        const t = a.tracks.find((x) => trackKey(x.title) === k);
-        const who = nameKey((t && t.artist) || a.artist);
-        if (!files.has(`${who}|${k}`)) files.set(`${who}|${k}`, file);
-      }
-      if (isUnreleased(a) && a.link && linkService(a.link)) links.set(`${nameKey(a.artist)}|${trackKey(a.title)}`, a.link);
-    }
-    return { files, links };
-  }
+  albums() { return Object.values(this.data.albums); }
 
-  /** What one of an album's tracks plays from: { kind: 'file', file } or { kind: 'youtube' | 'soundcloud', link }, or null. */
-  sourceOf(a, t, index = this.sourceIndex()) {
+  /**
+   * What each track of each album plays from, by album id: { kind: 'file', file }
+   * or { kind: 'youtube' | 'soundcloud', link }, or null. A song on one album
+   * plays from the file or link another entry has for it.
+   */
+  sources() { return blood.call('lib.sources', this.albums().map(brief)); }
+
+  /** What one of an album's tracks plays from. */
+  sourceOf(a, t) {
     if (!a || !t) return null;
-    const k = trackKey(t.title);
-    const who = `${nameKey(t.artist || a.artist)}|${k}`;
-    const file = (a.files && a.files[k]) || index.files.get(who);
-    if (file) return { kind: 'file', file };
-    // An unreleased single is its one song, whatever its track is called.
-    const link = (isUnreleased(a) && a.link) || index.links.get(who);
-    const service = link ? linkService(link) : '';
-    return service ? { kind: service, link } : null;
+    // Asked for every piece of a song that plays: only entries with something to play are looked through.
+    const list = this.albums().filter((x) => x.link || (x.files && Object.keys(x.files).length));
+    if (!list.includes(a)) list.push(a);
+    return blood.call('lib.source', list.map(brief), a.id, t);
   }
 
   /** Remember where songs' files are: [{ title, file }]. Returns how many were kept. */
@@ -239,8 +117,8 @@ class Store extends EventEmitter {
     if (!a.files) a.files = {};
     let n = 0;
     for (const p of pairs) {
-      const k = trackKey(cleanText(p && p.title));
-      const file = cleanPath(p && p.file);
+      const k = trackKey(line(p && p.title));
+      const file = host.files.clean(p && p.file);
       if (!k || !file) continue;
       a.files[k] = file;
       n++;
@@ -253,7 +131,7 @@ class Store extends EventEmitter {
   clearFiles(id, title = '') {
     const a = this.data.albums[id];
     if (!a || !a.files) return false;
-    if (title) delete a.files[trackKey(cleanText(title))]; else a.files = {};
+    if (title) delete a.files[trackKey(line(title))]; else a.files = {};
     this.changed();
     return true;
   }
@@ -262,9 +140,8 @@ class Store extends EventEmitter {
   setLink(id, url) {
     const a = this.data.albums[id];
     if (!a || !isUnreleased(a)) return false;
-    let link = '';
-    try { const u = new URL(String(url || '')); if (u.protocol === 'https:' && linkService(u.toString())) link = u.toString().slice(0, 500); } catch { /* no link */ }
-    if (url && !link) return false;
+    const link = httpsLink(url, 500);
+    if (url && !(link && blood.call('lib.service', link))) return false;
     a.link = link;
     this.changed();
     return true;
@@ -304,17 +181,12 @@ class Store extends EventEmitter {
     if (existing) {
       // The official release of a song you had as unreleased: it's out now.
       if (isUnreleased(existing) && a.mbid && !isUnreleased(a)) return this.release(existing.id, a);
-      fillIn(existing, a);
-      if (!existing.genres.length && a.genres.length) existing.genres = a.genres;
-      if (a.plays > existing.plays) existing.plays = a.plays;
+      change('lib.better', existing, a);
       this.changed();
       return existing.id;
     }
     const id = newId();
-    this.data.albums[id] = {
-      id, ...a, ...coverFields(a.image), ...(isUnreleased(a) ? oneSong(a.title) : noTracks()), trackRatings: {}, source, addedAt: Date.now(),
-      enrich: a.mbid && a.genres.length && raw.enriched ? 'done' : 'pending',
-    };
+    this.data.albums[id] = blood.call('lib.new', a, id, source, Date.now(), Boolean(raw.enriched), false);
     this.changed();
     return id;
   }
@@ -325,21 +197,15 @@ class Store extends EventEmitter {
    * song is already in the library, that entry, which also learns the name.
    */
   addUnreleased(raw, source = 'link') {
-    const a = cleanAlbum({ ...raw, type: UNRELEASED_TYPE, mbid: '', genres: [], rating: null, review: '', plays: 0 });
+    const id = newId();
+    const a = blood.call('lib.unreleased', { ...safe(raw), link: httpsLink(raw.link, 500) }, id, source, Date.now());
     if (!a) return null;
-    const heard = cleanHeard(raw.heard);
     const existing = this.find(a);
     if (existing) {
-      if (isUnreleased(existing) && heard) this.rememberHeard(existing, heard);
+      if (isUnreleased(existing) && raw.heard) this.rememberHeard(existing, raw.heard);
       return { id: existing.id, existing: true };
     }
-    const id = newId();
-    let link = '';
-    try { const u = new URL(String(raw.link || '')); if (u.protocol === 'https:') link = u.toString().slice(0, 500); } catch { /* no link */ }
-    this.data.albums[id] = {
-      id, ...a, ...coverFields(a.image), ...oneSong(a.title), trackRatings: {}, source, addedAt: Date.now(),
-      enrich: 'pending', heardAs: heard ? [heard] : [], link, files: {},
-    };
+    this.data.albums[id] = a;
     this.changed();
     return { id, existing: false };
   }
@@ -350,23 +216,12 @@ class Store extends EventEmitter {
    * created under that name, when there is one) or { error }.
    */
   createAlbum(raw, source = 'created') {
-    const r = raw && typeof raw === 'object' ? raw : {};
-    const title = cleanText(r.title);
-    const artist = cleanText(r.artist);
-    if (!title || !artist) return { error: 'An album needs a title and an artist.' };
-    const key = customKey(artist, title);
-    const existing = Object.values(this.data.albums).find((a) => a.key === key);
-    if (existing) return { id: existing.id, existing: true };
     const id = newId();
-    const genres = cleanGenres(r.genres);
-    const a = {
-      id, key, mbid: '', title, artist, year: cleanYear(r.year), type: cleanText(r.type, 60) || 'Album',
-      image: '', genres, rating: null, review: '', ratedAt: null, plays: 0,
-      ...coverFields(''), tracks: [], trackState: 'none', tracksEdited: true, trackRatings: {},
-      custom: true, source, addedAt: Date.now(), enrich: genres.length ? 'done' : 'pending',
-    };
+    const a = blood.call('lib.created', raw && typeof raw === 'object' ? raw : {}, id, source, Date.now());
+    if (a.error) return a;
+    const existing = this.albums().find((x) => x.key === a.key);
+    if (existing) return { id: existing.id, existing: true };
     this.data.albums[id] = a;
-    this.putTracks(a, Array.isArray(r.tracks) ? r.tracks : []);
     this.changed();
     return { id, existing: false };
   }
@@ -374,31 +229,18 @@ class Store extends EventEmitter {
   /** Change an album you created: its title, artist, year and kind, and its track list when `tracks` is given. */
   updateAlbum(id, raw) {
     const a = this.data.albums[id];
-    const r = raw && typeof raw === 'object' ? raw : {};
     if (!isCustom(a)) return { error: 'That isn’t an album you created.' };
-    const title = cleanText(r.title);
-    const artist = cleanText(r.artist);
-    if (!title || !artist) return { error: 'An album needs a title and an artist.' };
-    const key = customKey(artist, title);
-    if (Object.values(this.data.albums).some((x) => x.id !== id && x.key === key)) return { error: `You’ve already created an album called ${title} by ${artist}.` };
-    const newArtist = low(a.artist) !== low(artist);
-    Object.assign(a, { title, artist, key, year: cleanYear(r.year), type: cleanText(r.type, 60) || 'Album' });
-    if (Array.isArray(r.tracks)) this.putTracks(a, r.tracks);
-    // Its genres are its artist's, unless they came from somewhere better or you set them.
-    if (newArtist && !a.genres.length) a.enrich = 'pending';
+    const next = blood.call('lib.updated', a, raw && typeof raw === 'object' ? raw : {});
+    if (next.error) return next;
+    if (this.albums().some((x) => x.id !== id && x.key === next.key)) return { error: `You’ve already created an album called ${next.title} by ${next.artist}.` };
+    become(a, next);
     this.changed();
     return { id };
   }
 
   /** The genres several library albums share, strongest first: what an album made of their songs starts with. */
   blendGenres(ids) {
-    const sum = new Map();
-    for (const id of new Set(Array.isArray(ids) ? ids.map(String) : [])) {
-      const a = this.data.albums[id];
-      for (const g of (a && a.genres) || []) sum.set(g.name, (sum.get(g.name) || 0) + g.w);
-    }
-    const top = [...sum].sort((x, y) => y[1] - x[1]).slice(0, 8);
-    return top.map(([name, w]) => ({ name, w: Math.round((w / top[0][1]) * 100) / 100 }));
+    return blood.call('lib.blend', [...new Set(Array.isArray(ids) ? ids.map(String) : [])].map((id) => this.data.albums[id]).filter(Boolean));
   }
 
   /**
@@ -410,19 +252,11 @@ class Store extends EventEmitter {
    */
   claimCreated(p) {
     if (!p || !p.track) return null;
-    const list = Object.values(this.data.albums).filter(isCustom);
-    if (!list.length) return null;
-    const k = trackKey(p.track);
-    const who = nameKey(p.artist);
-    const said = low(p.album);
-    const by = (a, t) => nameKey((t && t.artist) || a.artist);
-    for (const a of list) {
-      if (said && low(a.title) !== said) continue;
-      const t = a.tracks.find((x) => trackKey(x.title) === k && Boolean(p.artist) && compatible(by(a, x), who)) || null;
-      if (t) return { album: a, track: t };
-      if (said && (compatible(by(a), who) || a.tracks.some((x) => compatible(by(a, x), who)))) return { album: a, track: null };
-    }
-    return null;
+    const list = this.albums().filter(isCustom);
+    const hit = list.length ? blood.call('lib.claimCreated', list, p) : null;
+    if (!hit) return null;
+    const album = this.data.albums[hit.id];
+    return { album, track: hit.track == null ? null : album.tracks[hit.track] };
   }
 
   /**
@@ -431,19 +265,13 @@ class Store extends EventEmitter {
    * A released album comes before one you created.
    */
   albumOfSingle(single, songs) {
-    const keys = new Set(songs.filter(Boolean).map(trackKey));
-    const who = nameKey(single.artist);
-    const on = Object.values(this.data.albums).filter((a) => a.id !== single.id && !isSingle(a) && !isUnreleased(a)
-      && (a.tracks || []).some((t) => keys.has(trackKey(t.title)) && compatible(nameKey(t.artist || a.artist), who)));
-    return on.find((a) => !isCustom(a)) || on[0] || null;
+    return this.data.albums[blood.call('lib.albumOfSingle', this.albums(), single, songs)] || null;
   }
 
   rememberHeard(a, heard) {
-    if (!Array.isArray(a.heardAs)) a.heardAs = [];
-    const same = (h) => low(h.track) === low(heard.track) && low(h.artist) === low(heard.artist) && low(h.album) === low(heard.album);
-    if (a.heardAs.some(same)) return;
-    a.heardAs.push(heard);
-    if (a.heardAs.length > MAX_HEARD) a.heardAs.shift();
+    const next = blood.call('lib.heard', a, heard);
+    if (!next) return;
+    become(a, next);
     this.changed();
   }
 
@@ -454,95 +282,43 @@ class Store extends EventEmitter {
    * usual matching, so a released song of the same name isn't taken for it.
    */
   claimUnreleased(p) {
-    const track = low(p && p.track);
-    if (!track) return null;
-    const list = Object.values(this.data.albums).filter(isUnreleased);
-    if (!list.length) return null;
-    const artist = low(p.artist);
-    const album = low(p.album);
-    const known = list.find((a) => (a.heardAs || []).some((h) => low(h.track) === track && low(h.artist) === artist && low(h.album) === album));
-    if (known || album) return known || null;
-    const k = trackKey(p.track);
-    const who = nameKey(p.artist);
-    return list.find((a) => trackKey(a.title) === k && compatible(nameKey(a.artist), who)) || null;
+    if (!p || !p.track) return null;
+    const list = this.albums().filter(isUnreleased);
+    return (list.length && this.data.albums[blood.call('lib.claimUnreleased', list, p)]) || null;
   }
 
   /**
-   * An unreleased single came out. With `found`, its release on MusicBrainz,
-   * it becomes that release: its year, track list, genres and cover are looked
-   * up like any album's, and it merges into the release if that is already in
-   * the library. Without, it just stops being marked unreleased. Your rating,
-   * review and scores stay. Returns the id it has now.
+   * An unreleased single, or an unreleased album you created, came out. With
+   * `found`, its release on MusicBrainz, it becomes that release, and merges
+   * into it if that is already in the library. Without, it just stops being
+   * marked unreleased. Your rating, review and scores stay. Returns the id it
+   * has now.
    */
   release(id, found = null) {
     const a = this.data.albums[id];
-    if (isUnreleasedAlbum(a)) return this.releaseAlbum(a, found);
-    if (!a || !isUnreleased(a)) return null;
-    const f = found && cleanAlbum({ ...found, rating: null, review: '', plays: 0 });
-    a.type = f && f.type && !isUnreleased(f) ? f.type : 'Single';
-    if (f && f.mbid) {
-      const untouched = a.tracks.length === 1 && a.tracks[0].own && trackKey(a.tracks[0].title) === trackKey(a.title);
-      Object.assign(a, { mbid: f.mbid, title: f.title, artist: f.artist, key: f.key, enrich: 'pending', autoFor: '' });
-      if (f.year) a.year = f.year;
-      if (f.image && !a.autoImage) Object.assign(a, { autoImage: f.image, autoBy: covers.providerOf(f.image) });
-      // The player's picture stood in for a cover; the release has a real one.
-      if (a.playerCover && a.customImage === a.playerCover) a.customImage = '';
-      if (untouched) Object.assign(a, noTracks());
-      syncImage(a);
-      const dup = Object.values(this.data.albums).find((x) => x.id !== a.id && x.mbid === a.mbid);
-      if (dup) { this.mergeInto(dup, a); this.changed(); return dup.id; }
-    }
-    delete a.playerCover;
+    const next = a && blood.call('lib.released', a, found && safe(found));
+    if (!next) return null;
+    const matched = found && next.mbid && String(found.mbid || '').toLowerCase() === next.mbid;
+    become(a, next);
+    const now = matched ? this.meet(a) : a.id;
     this.changed();
-    return a.id;
+    return now;
   }
 
-  /**
-   * An unreleased album you created came out. With `found`, its release on
-   * MusicBrainz, it stops being yours to define and becomes that release: its
-   * name, year, genres and track list are looked up like any album's, and it
-   * merges into the release if that is already in the library. Scores are
-   * kept by song, so the songs that made the release keep theirs. A cover you
-   * chose stays until you go back to the original. Without `found`, it just
-   * stops being marked unreleased and stays an album you created.
-   */
-  releaseAlbum(a, found = null) {
-    const f = found && cleanAlbum({ ...found, rating: null, review: '', plays: 0 });
-    if (!f || !f.mbid) {
-      a.type = String(a.type || '').split(/\s*·\s*/).filter((x) => x && !/^unreleased$/i.test(x)).join(' · ') || 'Album';
-      this.changed();
-      return a.id;
-    }
-    delete a.custom;
-    Object.assign(a, { mbid: f.mbid, title: f.title, artist: f.artist, key: f.key, type: f.type || 'Album', enrich: 'pending', autoFor: '', ...noTracks() });
-    if (f.year) a.year = f.year;
-    if (f.image) Object.assign(a, { autoImage: f.image, autoBy: covers.providerOf(f.image) });
-    syncImage(a);
-    const dup = Object.values(this.data.albums).find((x) => x.id !== a.id && x.mbid === a.mbid);
-    if (dup) { this.mergeInto(dup, a); this.changed(); return dup.id; }
-    this.changed();
-    return a.id;
-  }
-
-  /** Fold a duplicate entry into the one that stays: what you gave the duplicate fills what the other lacks. */
-  mergeInto(dup, a) {
-    if (!dup.rating && a.rating) { dup.rating = a.rating; dup.ratedAt = a.ratedAt; if (a.ratingLog) dup.ratingLog = a.ratingLog; }
-    if (!dup.review && a.review) { dup.review = a.review; dup.reviewedAt = a.reviewedAt || null; }
-    dup.plays = Math.max(dup.plays || 0, a.plays || 0);
-    if (!dup.customImage && a.customImage) { dup.customImage = a.customImage; syncImage(dup); }
-    dup.trackRatings = { ...(a.trackRatings || {}), ...(dup.trackRatings || {}) };
-    dup.files = { ...(a.files || {}), ...(dup.files || {}) }; // its songs still play from the files you had for them
-    if (!dup.tracksEdited && a.tracksEdited) Object.assign(dup, { tracks: a.tracks, trackState: a.trackState, tracksEdited: true });
+  /** An entry that has just been matched may be a duplicate of one already here: they become one. Returns the id that stays. */
+  meet(a) {
+    const dup = this.albums().find((x) => x.id !== a.id && x.mbid === a.mbid);
+    if (!dup) return a.id;
+    change('lib.fold', dup, a);
     delete this.data.albums[a.id];
+    return dup.id;
   }
 
   /** Record an unreleased single's genres, its artist's on MusicBrainz ([] when the artist isn't there). */
   applyArtistGenres(id, genres) {
     const a = this.data.albums[id];
     if (!a) return false;
-    const list = cleanGenres(genres);
-    if (!a.genresEdited && list.length) a.genres = list;
-    a.enrich = list.length ? 'done' : 'none';
+    change('lib.artistGenres', a, genres);
     this.changed();
     return true;
   }
@@ -555,15 +331,7 @@ class Store extends EventEmitter {
   rate(id, rating) {
     const a = this.data.albums[id];
     if (!a) return false;
-    const next = clampRating(rating);
-    const now = Date.now();
-    if (!Array.isArray(a.ratingLog)) a.ratingLog = a.rating && a.ratedAt ? [[a.ratedAt, a.rating]] : [];
-    const last = a.ratingLog[a.ratingLog.length - 1];
-    if (last && now - last[0] < SETTLE_MS) last[1] = next || 0;
-    else a.ratingLog.push([now, next || 0]);
-    if (a.ratingLog.length > MAX_RATING_LOG) a.ratingLog.splice(1, a.ratingLog.length - MAX_RATING_LOG);
-    a.rating = next;
-    a.ratedAt = next ? now : null;
+    change('lib.rate', a, rating, Date.now());
     this.changed();
     return true;
   }
@@ -571,12 +339,7 @@ class Store extends EventEmitter {
   review(id, text) {
     const a = this.data.albums[id];
     if (!a) return false;
-    const next = String(text || '').slice(0, MAX_REVIEW);
-    // When the review was first written. Later edits keep the date; reviews
-    // from before this was recorded have none.
-    if (!String(a.review || '').trim() && next.trim()) a.reviewedAt = Date.now();
-    else if (!next.trim()) a.reviewedAt = null;
-    a.review = next;
+    change('lib.review', a, String(text || ''), Date.now());
     this.changed();
     return true;
   }
@@ -594,8 +357,7 @@ class Store extends EventEmitter {
   setTracks(id, tracks) {
     const a = this.data.albums[id];
     if (!a || a.tracksEdited) return false;
-    a.tracks = Array.isArray(tracks) ? tracks.slice(0, MAX_TRACKS).map(cleanTrack).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t })) : [];
-    a.trackState = a.tracks.length ? 'done' : 'none';
+    change('lib.tracks', a, tracks);
     this.changed();
     return true;
   }
@@ -603,12 +365,9 @@ class Store extends EventEmitter {
   /** Rate one of an album's songs 1–10, or clear its rating (null). */
   rateTrack(id, title, rating) {
     const a = this.data.albums[id];
-    const name = cleanText(title);
+    const name = line(title);
     if (!a || !name) return false;
-    const k = trackKey(name);
-    const r = clampRating(rating);
-    if (r) a.trackRatings[k] = { r, title: name, at: Date.now() };
-    else delete a.trackRatings[k];
+    change('lib.rateTrack', a, name, rating, Date.now());
     this.changed();
     return true;
   }
@@ -617,36 +376,16 @@ class Store extends EventEmitter {
   editTracks(id, tracks) {
     const a = this.data.albums[id];
     if (!a || !Array.isArray(tracks)) return false;
-    this.putTracks(a, tracks);
+    change('lib.editTracks', a, tracks);
     this.changed();
     return true;
-  }
-
-  /** Give an album your track list. On an album you created every track is yours; a track's artist is kept only when it isn't the album's. */
-  putTracks(a, tracks) {
-    for (const t of tracks) {
-      const from = t && t.from ? trackKey(cleanText(t.from)) : '';
-      const to = trackKey(cleanText(t && t.title));
-      if (from && from !== to && a.trackRatings[from] && !a.trackRatings[to]) {
-        a.trackRatings[to] = { ...a.trackRatings[from], title: cleanText(t.title) };
-        delete a.trackRatings[from];
-      }
-    }
-    a.tracks = tracks.slice(0, MAX_TRACKS).map((t) => {
-      const c = cleanTrack(t);
-      if (c.artist && low(c.artist) === low(a.artist)) delete c.artist;
-      return { ...c, own: isCustom(a) || Boolean(t && t.own) };
-    }).filter((t) => t.title).map((t, i) => ({ n: i + 1, ...t }));
-    a.tracksEdited = true;
-    a.trackState = a.tracks.length ? 'done' : 'none';
   }
 
   /** Drop your track list and fetch MusicBrainz's again. */
   resetTracks(id) {
     const a = this.data.albums[id];
     if (!a) return false;
-    // An album you created has no list but yours: clearing it leaves it empty.
-    Object.assign(a, isCustom(a) ? { tracks: [], trackState: 'none', tracksEdited: true } : isUnreleased(a) ? oneSong(a.title) : noTracks());
+    change('lib.resetTracks', a);
     this.changed();
     return true;
   }
@@ -654,9 +393,7 @@ class Store extends EventEmitter {
   setGenres(id, names) {
     const a = this.data.albums[id];
     if (!a) return false;
-    const old = new Map(a.genres.map((g) => [g.name, g.w]));
-    a.genres = cleanGenres((names || []).map((n) => ({ name: n, w: old.get(String(n).toLowerCase()) || 1 })));
-    a.genresEdited = true;
+    change('lib.genres', a, (names || []).map(String));
     this.changed();
     return true;
   }
@@ -665,9 +402,7 @@ class Store extends EventEmitter {
   setCustomCover(id, url, fromPlayer = false) {
     const a = this.data.albums[id];
     if (!a) return false;
-    a.customImage = String(url || '');
-    if (fromPlayer) a.playerCover = a.customImage; else delete a.playerCover;
-    syncImage(a);
+    change('lib.cover', a, String(url || ''), Boolean(fromPlayer));
     this.changed();
     return true;
   }
@@ -676,8 +411,9 @@ class Store extends EventEmitter {
   resetCover(id) {
     const a = this.data.albums[id];
     if (!a) return false;
-    a.customImage = '';
-    syncImage(a);
+    const picture = a.playerCover;
+    change('lib.cover', a, '', false);
+    if (picture !== undefined) a.playerCover = picture;
     this.changed();
     return true;
   }
@@ -694,10 +430,9 @@ class Store extends EventEmitter {
   /** The cover an album you created starts with: another album's (a link), when you didn't choose one. */
   setStartCover(id, url) {
     const a = this.data.albums[id];
-    const image = cleanImage(url);
+    const image = httpsLink(url);
     if (!a || !image) return false;
-    Object.assign(a, { autoImage: image, autoBy: covers.providerOf(image) });
-    syncImage(a);
+    change('lib.startCover', a, image);
     this.changed();
     return true;
   }
@@ -706,17 +441,7 @@ class Store extends EventEmitter {
   setAutoCover(id, found, provider) {
     const a = this.data.albums[id];
     if (!a) return false;
-    if (found.image) {
-      a.autoImage = found.image;
-      a.autoBy = found.by;
-    } else if (covers.providerOf(a.autoImage) === 'caa') {
-      // The Cover Art Archive link was a guess, and the archive has nothing.
-      a.autoImage = '';
-      a.autoBy = '';
-    }
-    // Any other link (from an import, say) is kept when nobody has better.
-    a.autoFor = provider;
-    syncImage(a);
+    change('lib.foundCover', a, found, provider);
     this.changed();
     return true;
   }
@@ -742,24 +467,9 @@ class Store extends EventEmitter {
    * when it isn't here yet. Where its music files are stays this device's own.
    */
   putSynced(id, fields, drop = []) {
-    let a = this.data.albums[id];
-    if (!a) {
-      a = this.data.albums[id] = {
-        id, key: '', mbid: '', title: '', artist: '', year: null, type: '', genres: [], rating: null, review: '', ratedAt: null, plays: 0,
-        ...coverFields(''), ...noTracks(), trackRatings: {}, source: 'sync', addedAt: Date.now(), enrich: 'pending', files: {},
-      };
-    }
-    for (const k of drop) if (!(k in fields)) delete a[k];
-    Object.assign(a, fields);
-    a.id = id;
-    a.title = cleanText(a.title);
-    a.artist = cleanText(a.artist);
-    a.rating = clampRating(a.rating);
-    a.review = String(a.review || '').slice(0, MAX_REVIEW);
-    a.genres = cleanGenres(a.genres);
-    for (const k of ['autoImage', 'customImage']) a[k] = covers.isLocal(a[k]) ? a[k] : cleanImage(a[k]);
-    if (!a.files || typeof a.files !== 'object') a.files = {};
-    upgrade(a);
+    const was = this.data.albums[id];
+    const next = blood.call('lib.synced', was ? linksChecked(was) : null, id, linksChecked(fields), drop, Date.now());
+    const a = was ? become(was, next) : (this.data.albums[id] = next);
     this.changed();
     return a;
   }
@@ -770,10 +480,19 @@ class Store extends EventEmitter {
     this.changed();
   }
 
+  /** An album as a round of sync left it (null: gone). */
+  takeSynced(id, next) {
+    if (!next) { this.removeSynced(id); return; }
+    const a = this.data.albums[id] ? become(this.data.albums[id], next) : (this.data.albums[id] = next);
+    const checked = linksChecked(a);
+    if (checked.autoImage !== a.autoImage || checked.customImage !== a.customImage) this.putSynced(id, {});
+    this.changed();
+  }
+
   /** A profile you imported, as another device has it (null: removed there). */
   putProfileSynced(id, profile) {
     if (profile && typeof profile === 'object' && Array.isArray(profile.albums)) {
-      this.data.profiles[id] = { ...profile, id, name: cleanText(profile.name, 80) || 'Imported profile', albums: profile.albums.map((x) => ({ ...cleanAlbum(x), enrich: ['pending', 'none'].includes(x.enrich) ? x.enrich : 'done' })).filter((x) => x.key) };
+      this.data.profiles[id] = blood.call('lib.profileSynced', id, { ...profile, albums: profile.albums.map(safe) });
     } else delete this.data.profiles[id];
     this.changed();
   }
@@ -791,58 +510,38 @@ class Store extends EventEmitter {
    * @returns {{ added: number, rated: number, kept: number }}
    */
   merge(albums, source) {
-    let added = 0; let rated = 0; let kept = 0;
+    const count = { added: 0, rated: 0, kept: 0 };
+    const now = Date.now();
     for (const raw of albums) {
       const a = cleanAlbum(raw);
       if (!a) continue;
       // An album its owner created comes in as one: with its own track list, and never matched to a release.
-      if (raw && raw.custom) {
-        const res = this.createAlbum({ ...raw, genres: a.genres }, source);
-        if (res.error) continue;
-        const mine = this.data.albums[res.id];
-        if (!res.existing) {
-          added++;
-          if (a.image) Object.assign(mine, { autoImage: a.image, autoBy: covers.providerOf(a.image) });
-          syncImage(mine);
-        }
-        if (a.rating && !mine.rating) { mine.rating = a.rating; mine.ratedAt = a.ratedAt || Date.now(); rated++; } else if (a.rating) kept++;
-        if (a.review && !mine.review) mine.review = a.review;
-        continue;
-      }
-      const existing = this.find(a);
-      if (!existing) {
+      const made = raw.custom ? this.createAlbum({ ...raw, genres: a.genres }, source) : null;
+      if (made && made.error) continue;
+      const mine = made ? this.data.albums[made.id] : this.find(a);
+      if (!mine) {
         const id = newId();
-        this.data.albums[id] = {
-          id, ...a, ...coverFields(a.image), ...(isUnreleased(a) ? oneSong(a.title) : noTracks()), trackRatings: {}, ratedAt: a.rating ? a.ratedAt || Date.now() : null,
-          source, addedAt: Date.now(), enrich: a.genres.length && a.mbid ? 'done' : 'pending',
-        };
-        added++;
-        if (a.rating) rated++;
+        this.data.albums[id] = blood.call('lib.new', a, id, source, now, false, true);
+        count.added++;
+        if (a.rating) count.rated++;
         continue;
       }
-      if (a.rating && !existing.rating) { existing.rating = a.rating; existing.ratedAt = a.ratedAt || Date.now(); rated++; } else if (a.rating) kept++;
-      if (a.review && !existing.review) existing.review = a.review;
-      fillIn(existing, a);
-      if (!existing.genres.length && a.genres.length) existing.genres = a.genres;
-      if (a.plays > existing.plays) existing.plays = a.plays;
+      const met = blood.call('lib.join', mine, a, now, Boolean(made), Boolean(made && !made.existing));
+      become(mine, met.album);
+      if (made && !made.existing) count.added++;
+      if (met.rated) count.rated++;
+      if (met.kept) count.kept++;
     }
     this.changed();
-    return { added, rated, kept };
+    return count;
   }
 
   addProfile(name, source, albums) {
-    const seen = new Set();
-    const list = [];
-    for (const raw of albums) {
-      const a = cleanAlbum(raw);
-      if (!a || seen.has(a.key)) continue;
-      seen.add(a.key);
-      list.push({ ...a, enrich: a.genres.length ? 'done' : 'pending' });
-    }
     const id = newId();
-    this.data.profiles[id] = { id, name: cleanText(name, 80) || 'Imported profile', source, importedAt: Date.now(), albums: list };
+    const profile = blood.call('lib.profile', id, String(name || ''), source, Date.now(), albums.map(safe));
+    this.data.profiles[id] = profile;
     this.changed();
-    return { id, count: list.length };
+    return { id, count: profile.albums.length };
   }
 
   removeProfile(id) {
@@ -884,43 +583,13 @@ class Store extends EventEmitter {
   /** Apply what MusicBrainz found (or `null` when nothing matched) without touching your edits. */
   applyEnrichment(target, found) {
     const a = target.album;
-    if (found) {
-      if (!a.mbid) {
-        a.mbid = found.mbid;
-        if (target.kind === 'album' && !a.tracksEdited) a.trackState = 'pending'; // a match means its track list can be looked up
-      }
-      if (!a.year && found.year) a.year = found.year;
-      if (!a.type && found.type) a.type = cleanText(found.type, 60);
-      const image = /^https:/.test(found.image || '') ? found.image : '';
-      if (target.kind === 'album') {
-        if (!a.autoImage && image) { a.autoImage = image; a.autoBy = covers.providerOf(image); syncImage(a); }
-      } else if (!a.image && image) a.image = image;
-      if (!a.genresEdited && found.genres.length) a.genres = cleanGenres(found.genres);
-    }
-    a.enrich = found ? 'done' : 'none';
-    // A found mbid may reveal a duplicate of an album already in the library.
-    if (target.kind === 'album' && a.mbid) {
-      const dup = Object.values(this.data.albums).find((x) => x.id !== a.id && x.mbid === a.mbid);
-      if (dup) this.mergeInto(dup, a);
-    }
+    const own = target.kind === 'album';
+    change('lib.lookedUp', a, own, found);
+    if (own && a.mbid) this.meet(a);
     this.changed();
   }
 
-  exportProfile(name) {
-    return {
-      format: 'eclipse-profile',
-      version: 1,
-      name: cleanText(name, 80) || 'My taste',
-      exportedAt: new Date().toISOString(),
-      albums: Object.values(this.data.albums).map((a) => ({
-        // Covers saved on this computer can't travel with the file.
-        title: a.title, artist: a.artist, year: a.year, type: a.type || '', mbid: a.mbid, image: covers.isLocal(a.image) ? '' : a.image,
-        genres: a.genres, rating: a.rating, plays: a.plays || 0,
-        // An album you created isn't on MusicBrainz as you have it, so its track list goes along.
-        ...(isCustom(a) ? { custom: true, tracks: a.tracks.map((t) => ({ title: t.title, ms: t.ms, ...(t.artist ? { artist: t.artist } : {}) })) } : {}),
-      })),
-    };
-  }
+  exportProfile(name) { return blood.call('lib.file', String(name || ''), this.albums(), new Date().toISOString()); }
 }
 
 module.exports = { Store, albumKey, cleanAlbum, isUnreleased, isCustom, isUnreleasedAlbum, UNRELEASED_TYPE };

@@ -5,10 +5,9 @@
 // Once the user starts the song in Spotify, the controller picks it up via SMTC.
 
 const host = require('./host');
+const blood = require('./blood');
 
-function cleanQuery(query) {
-  return String(query || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
-}
+const cleanQuery = (query) => blood.call('spotify.words', String(query || ''));
 
 /**
  * Open a Spotify search for `query`. Tries the desktop app first and falls back

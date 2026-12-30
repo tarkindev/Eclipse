@@ -1,0 +1,499 @@
+/// What the services Eclipse talks to are asked, and what their answers say: covers, previews, where
+/// an album is on the service you play from, what Spotify has played, and Last.fm's most played.
+namespace eclipse
+
+fn year_or_none(t: str) -> Val { let y = parse_int(std.text.concat(cut(t, 4), "")); if or0(y) == 0.0 { null() } else { n(y) } }
+
+/// What there is of some values, with " · " between.
+fn dotted(parts: [Val]) -> str {
+    let out = ""
+    for p in parts { if p.truthy() { if out.len() > 0 { out.push(" \u{b7} ") }; out.push(p.str_of()) } }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Covers
+// ---------------------------------------------------------------------------
+
+fn in_quotes(t: str) -> str { "\"${trimmed(t.replace("\"", " "))}\"" }
+
+/// The searches to try for an album's cover on Apple Music or Deezer, in turn. `typed` replaces the artist and title.
+pub fn cover_asks(provider: str, album: Val, typed: str) -> Val {
+    let plain_ask = if typed.len() > 0 { typed.clone() } else { line("${album.t("artist")} ${album.t("title")}", 200) }
+    let out = list([])
+    if provider == "itunes" { plain_ask = std.text.concat(cut(plain_ask, 200), "") }
+    if provider == "deezer" && typed.len() == 0 && album.on("artist") && album.on("title") {
+        
+        out.add(s("artist:${in_quotes(album.t("artist"))} album:${in_quotes(album.t("title"))}"))
+    }
+    if plain_ask.len() > 0 { out.add(s(plain_ask)) }
+    out
+}
+
+fn a_cover(provider: str, title: str, artist: str, label: str, sub: str, image: Val, thumb: Val) -> Val {
+    let v = obj()
+    v.set("provider", s(provider))
+    v.set("title", s(title))
+    v.set("artist", s(artist))
+    v.set("label", s(label))
+    v.set("sub", s(sub))
+    v.set("image", image.clone())
+    v.set("thumb", thumb.clone())
+    v
+}
+
+/// The covers in a provider's answer. The Cover Art Archive's is the album's editions (`covers_of`).
+pub fn covers_in(provider: str, body: Val, album: Val) -> Val {
+    let out = list([])
+    if provider == "itunes" {
+        for r in body.items("results") {
+            if !r.on("artworkUrl100") { continue }
+            let title = std.text.concat(strip_kind(r.t("collectionName")), "")
+            let art = r.t("artworkUrl100")
+            out.add(a_cover(provider, title, r.t("artistName"), title, dotted([r.at("artistName"), year_or_none(r.t("releaseDate"))]), s(sized(art, 600)), s(sized(art, 250))))
+        }
+    } else if provider == "deezer" {
+        for d in body.items("data") {
+            // Albums without artwork have an empty md5_image and a placeholder link.
+            if !d.on("md5_image") || !d.on("cover_big") { continue }
+            let who = d.at("artist").at("name")
+            let kind = if d.on("record_type") && d.t("record_type") != "album" { std.text.ascii_upper_str(d.t("record_type")) } else { "" }
+            out.add(a_cover(provider, d.t("title"), who.or_empty(), d.t("title"), dotted([who, s(kind)]), d.at("cover_big"), if d.on("cover_medium") { d.at("cover_medium") } else { d.at("cover_big") }))
+        }
+    } else {
+        for r in body.vals {
+            if out.count() == 100 { break }
+            let formats = ""
+            for f in r.items("formats") { if formats.len() > 0 { formats.push(" + ") }; formats.push(f.str_of()) }
+            let about = dotted([s(formats), r.at("disambiguation")])
+            let place = if r.on("country") && r.t("country") != "XW" { r.at("country") } else { s("Worldwide") }
+            let at = "https://coverartarchive.org/release/${r.t("id")}/front-"
+            out.add(a_cover("caa", r.t("title"), album.t("artist"), dotted([year_or_none(r.t("date")), place]), if about.len() > 0 { about } else { r.t("title") }, s("${at}500"), s("${at}250")))
+        }
+    }
+    out
+}
+
+/// Of the covers found, the one that is this album's, or "".
+pub fn cover_of(found: Val, album: Val) -> str needs { Host } {
+    let title = normalize(album.t("title"))
+    let artist = normalize(album.t("artist"))
+    if title.len() == 0 || artist.len() == 0 { return "" }
+    for r in found.vals { if normalize(r.t("title")) == title && normalize(r.t("artist")) == artist { return r.t("image") } }
+    ""
+}
+
+/// Where "/600x600" that starts at `at` ends, or `at` when it isn't there.
+fn size_end(t: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < t.len() && digit(t.byte(i)) { i += 1 }
+    if i == at + 1 || i >= t.len() || t.byte(i) != 'x' { return at }
+    let from = i + 1
+    i = from
+    while i < t.len() && digit(t.byte(i)) { i += 1 }
+    if i == from { at } else { i }
+}
+
+/// Larger versions of a cover for share cards, best first, ending with the link itself.
+pub fn larger_covers(url: str) -> Val {
+    let out = list([])
+    match provider_of(url) {
+        "caa" => {
+            let end = url.len()
+            while end > 0 && digit(url.byte(end - 1)) { end -= 1 }
+            if end < url.len() && end > 0 && url.byte(end - 1) == '-' { end -= 1 } else { end = url.len() }
+            for kind in ["release-group/", "release/"] {
+                if !has_at(url, 28, kind) { continue }
+                let from = 28 + kind.len()
+                let good = end == from + 42 && has_at(url, from + 36, "/front")
+                if good { for i in from..from + 36 { let c = std.text.ascii_lower(url.byte(i)); if !digit(c) && !(c >= 'a' && c <= 'f') && c != '-' { good = false } } }
+                if good { for px in ["-1200", "-500"] { out.add(s(std.text.concat(url[0..end], px))) } }
+                break
+            }
+        }
+        "itunes" => { let big = sized(url, 1200); if url.ends_with("bb.jpg") && has_size(url) { out.add(s(big)) } }
+        "deezer" => {
+            let slash = url.len()
+            while slash > 0 && url.byte(slash - 1) != '/' { slash -= 1 }
+            if slash > 0 && url.ends_with(".jpg") {
+                let end = size_end(url, slash - 1)
+                if end > slash && url.byte(end) == '-' && url.len() > end + 5 {
+                    // The first size in the link is the one changed.
+                    for i in 0..slash { if url.byte(i) == '/' { let to = size_end(url, i); if to > i && to < url.len() && url.byte(to) == '-' { out.add(s("${url[0..i]}/1000x1000${url[to..url.len()]}")); break } } }
+                }
+            }
+        }
+        _ => {}
+    }
+    out.add(s(url))
+    out
+}
+
+/// Whether a link ends in Apple's "/100x100bb.jpg".
+fn has_size(url: str) -> bool {
+    let slash = url.len()
+    while slash > 0 && url.byte(slash - 1) != '/' { slash -= 1 }
+    if slash == 0 { return false }
+    let end = size_end(url, slash - 1)
+    end > slash && end + 6 == url.len()
+}
+
+// ---------------------------------------------------------------------------
+// Where music that's out plays
+// ---------------------------------------------------------------------------
+
+/// Words to search for, on one line and without quotes.
+pub fn play_words(parts: [str]) -> str {
+    let all = ""
+    for p in parts { if p.len() > 0 { if all.len() > 0 { all.push(" ") }; all.push(p) } }
+    std.text.concat(cut(squash(all.replace("\"", " ")), 200), "")
+}
+
+fn same_name(a: str, z: str) -> bool needs { Host } { compatible(name_key(a), name_key(z)) }
+
+/// What to ask a service for an album, or one song of it: { q, term }, `term` being the plain words for its own search page.
+pub fn play_asks(provider: str, album: Val, song: Val) -> Val {
+    let some = song.is_obj()
+    let want = if some { song.clone() } else { album.clone() }
+    let term = play_words([want.t("artist"), want.t("title")])
+    let artist = play_words([want.t("artist")])
+    let title = play_words([want.t("title")])
+    let kind = if some { "track" } else { "album" }
+    let v = obj()
+    v.set("q", s(match provider {
+        "spotify" => "$kind:\"$title\" artist:\"$artist\""
+        "deezer" => "artist:\"$artist\" $kind:\"$title\""
+        _ => term.clone()
+    }))
+    v.set("term", s(term))
+    v
+}
+
+/// Where the album (or the song) is, from the service's answer, or "".
+pub fn play_found(provider: str, album: Val, song: Val, body: Val) -> str needs { Host } {
+    let some = song.is_obj()
+    let want = if some { song.clone() } else { album.clone() }
+    let title = want.t("title")
+    let artist = want.t("artist")
+    match provider {
+        "spotify" => {
+            let kind = if some { "track" } else { "album" }
+            for it in body.at("${kind}s").items("items") {
+                if !it.truthy() || !same_name(it.t("name"), title) { continue }
+                let theirs = false
+                for x in it.items("artists") { if same_name(x.t("name"), artist) { theirs = true } }
+                if !theirs { continue }
+                let id = it.t("id")
+                return if id.len() >= 10 && id.len() <= 40 && alnum(id) { "spotify:$kind:$id" } else { "" }
+            }
+        }
+        "apple" => for r in body.items("results") {
+            if !same_name(std.text.concat(strip_kind(r.t(if some { "trackName" } else { "collectionName" })), ""), title) || !same_name(r.t("artistName"), artist) { continue }
+            let url = r.t(if some { "trackViewUrl" } else { "collectionViewUrl" })
+            return if url.starts_with("https://music.apple.com/") { url } else { "" }
+        }
+        _ => for d in body.items("data") {
+            if !same_name(d.t("title"), title) || !same_name(d.at("artist").t("name"), artist) { continue }
+            let url = d.t("link")
+            return if url.starts_with("https://www.deezer.com/") { url } else { "" }
+        }
+    }
+    ""
+}
+
+/// Of the pages MusicBrainz links an album to, its page on a service, or "".
+pub fn play_page(provider: str, urls: Val) -> str {
+    for u in urls.vals {
+        let host = host_of(u.text)
+        let there = match provider {
+            "spotify" => host == "open.spotify.com"
+            "apple" => host == "music.apple.com"
+            "deezer" => host == "deezer.com" || host == "www.deezer.com"
+            _ => host == "music.youtube.com"
+        }
+        if there { return u.text.clone() }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------------------
+// Previews
+// ---------------------------------------------------------------------------
+
+/// What a wanted preview is known by.
+pub fn preview_key(want: Val) -> str needs { Host } { "${name_key(want.t("artist"))}|${name_key(want.t("album"))}|${if want.on("track") { track_key(want.t("track")) } else { "" }}" }
+
+pub fn preview_words(want: Val) -> str {
+    let name = if want.on("track") { want.t("track") } else { want.t("album") }
+    let artist = want.t("artist")
+    let all = if artist.len() > 0 && name.len() > 0 { "$artist $name" } else { "$artist$name" }
+    line(all.replace("\"", "\n"), 200)
+}
+
+/// The same album, give or take "(Deluxe)" and the like.
+fn same_album(a: str, z: str) -> bool needs { Host } {
+    let x = name_key(std.text.concat(strip_kind(a), ""))
+    let y = name_key(std.text.concat(strip_kind(z), ""))
+    x.len() > 0 && y.len() > 0 && (x == y || (units(x) >= 4 && units(y) >= 4 && (x.starts_with(y) || y.starts_with(x))))
+}
+
+fn is_aside(t: str) -> bool {
+    for i in 0..t.len() { if i == 0 || !wordy(t.byte(i - 1)) { for w in ["intro", "interlude", "outro", "skit"] { if has_at(t, i, w) && (i + w.len() == t.len() || !wordy(t.byte(i + w.len()))) { return true } } } }
+    false
+}
+
+/// The previews in a service's answer that are the one wanted, best first: { hits, loose }. With no track named, any
+/// track of the album will do, the earliest on it first. A song has to be by the same artist; `loose` holds ones with the same title
+/// on an album of the same name, which covers an album the services file under another of the artist's names.
+pub fn previews_in(source: str, body: Val, want: Val) -> Val needs { Host } {
+    let itunes = source == "itunes"
+    let who = name_key(want.t("artist"))
+    let album = want.t("album")
+    let track = if want.on("track") { track_key(want.t("track")) } else { "" }
+    let hits: Vec<(Val, f64)> = []
+    let loose = list([])
+    for r in body.items(if itunes { "results" } else { "data" }) {
+        let url = r.t(if itunes { "previewUrl" } else { "preview" })
+        let title = r.t(if itunes { "trackName" } else { "title" })
+        if url.len() == 0 || title.len() == 0 { continue }
+        let on = if itunes { std.text.concat(strip_kind(r.t("collectionName")), "") } else { r.at("album").t("title") }
+        let artist = if itunes { r.t("artistName") } else { r.at("artist").t("name") }
+        let disc = r.f0(if itunes { "discNumber" } else { "disk_number" })
+        let v = obj()
+        v.set("source", s(source))
+        v.set("url", s(url))
+        v.set("title", s(title))
+        v.set("artist", s(artist))
+        v.set("album", s(on))
+        v.set("disc", n(if disc == 0.0 { 1.0 } else { disc }))
+        v.set("n", n(r.f0(if itunes { "trackNumber" } else { "track_position" })))
+        let theirs = compatible(who, name_key(artist))
+        if want.on("track") {
+            if track_key(title) != track { continue }
+            // The album's own version first, then any other release of the same song.
+            if theirs { hits.push((v.clone(), if same_album(on, album) { 0.0 } else { 1.0 })) }
+            if name_key(on).len() > 0 && name_key(on) == name_key(album) { loose.add(v) }
+        } else if theirs && same_album(on, album) {
+            // A full song before an intro, interlude or skit.
+            hits.push((v, if is_aside(title) { 1.0 } else { 0.0 }))
+        }
+    }
+    let whole = !want.on("track")
+    hits.sort_by({ a, z => {
+        let first = by(a.1, z.1)
+        if !(first is .Equal) || !whole { return first }
+        let disc = by(a.0.f("disc"), z.0.f("disc"))
+        if disc is .Equal { by(a.0.f("n"), z.0.f("n")) } else { disc }
+    } })
+    let best = list([])
+    for h in hits { best.add(h.0.clone()) }
+    let out = obj()
+    out.set("hits", best)
+    out.set("loose", loose)
+    out
+}
+
+/// Whether a host is one the previews come from.
+pub fn preview_host(host: str) -> bool {
+    if std.text.ascii_lower_str(host) == "audio-ssl.itunes.apple.com" { return true }
+    if host.len() <= 10 || !has_at(host, host.len() - 10, ".dzcdn.net") { return false }
+    for i in 0..host.len() - 10 { if !std.text.is_ascii_alnum(host.byte(i)) && host.byte(i) != '-' { return false } }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Spotify and Last.fm
+// ---------------------------------------------------------------------------
+
+/// Plays from Spotify's recently played list, and the time they fully cover: { plays, range, full }.
+pub fn spotify_recent(body: Val, now: f64) -> Val needs { Host } {
+    let plays = list([])
+    let oldest = std.f64.INFINITY
+    for it in body.items("items") {
+        let tr = it.at("track")
+        let end = parse_date(it.t("played_at"))
+        if !tr.truthy() || !std.f64.is_finite(end) { continue }
+        let ms = round(tr.f0("duration_ms"))
+        oldest = min(oldest, end - ms)
+        let album = tr.at("album")
+        let artist = clean(album.at("artists").nth(0).t("name"), 300)
+        if artist.len() == 0 { artist = clean(tr.at("artists").nth(0).t("name"), 300) }
+        let track = clean(tr.t("name"), 300)
+        let on = clean(album.t("name"), 300)
+        if track.len() == 0 || artist.len() == 0 || on.len() == 0 || ms < 30000.0 { continue }
+        let p = obj()
+        p.set("t", n(end - ms))
+        p.set("ms", n(ms))
+        p.set("track", s(track))
+        p.set("artist", s(artist))
+        p.set("album", s(on))
+        plays.add(p)
+    }
+    // Spotify gives the 50 newest plays, so nothing in between is missing: the time from the oldest one to now is fully covered.
+    let out = obj()
+    out.set("plays", plays)
+    out.set("range", if std.f64.is_finite(oldest) { list([n(oldest), n(now)]) } else { null() })
+    out.set("full", b(body.items("items").len() >= 50))
+    out
+}
+
+fn no_controls(mut v: Val) { for k in ["canPlayPause", "canNext", "canPrevious"] { v.set(k, b(false)) } }
+
+/// What the Spotify account is playing, as a player's state, or null when nothing is (or it's a podcast or an advert).
+pub fn spotify_playing(body: Val, at: f64) -> Val {
+    let it = body.at("item")
+    if !it.truthy() || body.t("currently_playing_type") != "track" || !it.on("name") { return null() }
+    let album = it.at("album")
+    let first = ""
+    let artists = ""
+    for a in it.items("artists") {
+        let name = clean(a.t("name"), 200)
+        if name.len() == 0 { continue }
+        if artists.len() > 0 { artists.push(", ") } else { first = name.clone() }
+        artists.push(name)
+    }
+    // The middle size when there are three (300 pixels): enough for the record on Home.
+    let image = ""
+    let width = std.f64.INFINITY
+    let any = ""
+    for i in album.items("images") {
+        let url = i.t("url")
+        if !url.starts_with("https://") { continue }
+        if any.len() == 0 { any = url.clone() }
+        let w = i.f0("width")
+        if w >= 300.0 && w < width { image = url; width = w }
+    }
+    if image.len() == 0 { image = any }
+    let dur = max(0.0, round(it.f0("duration_ms")))
+    let owner = clean(album.at("artists").nth(0).t("name"), 200)
+    let id = if it.on("id") { it.t("id") } else if it.on("uri") { it.t("uri") } else { it.t("name") }
+    let v = obj()
+    v.set("status", s("active"))
+    v.set("remote", s("spotify"))
+    v.set("trackKey", s("spotify-account\u{1}$id"))
+    v.set("appId", s("spotify-account"))
+    v.set("appName", s("Spotify"))
+    v.set("title", s(clean(it.t("name"), 300)))
+    v.set("artist", s(artists))
+    v.set("albumArtist", s(if owner.len() > 0 { owner } else { first }))
+    v.set("album", s(clean(album.t("name"), 300)))
+    v.set("playing", b(body.on("is_playing")))
+    v.set("positionMs", n(max(0.0, min(if dur == 0.0 { std.f64.INFINITY } else { dur }, round(body.f0("progress_ms"))))))
+    v.set("durationMs", n(dur))
+    v.set("receivedAt", n(at))
+    no_controls(mut v)
+    v.set("image", s(image))
+    v
+}
+
+/// Last.fm's most played albums, with three plays or more. Its star picture means "no artwork".
+pub fn lastfm_albums(body: Val) -> Val {
+    let from = body.at("topalbums").at("album")
+    let out = list([])
+    let rows: Vec<Val> = []
+    if from.is_list() { rows = from.vals.clone() } else if from.is_obj() { rows.push(from) }
+    for a in rows {
+        let who = a.at("artist")
+        let artist = if who.on("name") { who.t("name") } else { who.t("#text") }
+        let plays = a.f0("playcount")
+        if !a.on("name") || artist.len() == 0 || plays < 3.0 { continue }
+        let image = ""
+        for size in ["extralarge", "large", "medium"] {
+            if image.len() > 0 { break }
+            for i in a.items("image") { if i.t("size") == size && i.on("#text") { image = i.t("#text"); break } }
+        }
+        let v = obj()
+        v.set("title", s(a.t("name")))
+        v.set("artist", s(artist))
+        v.set("plays", n(plays))
+        v.set("image", s(if image.contains("2a96cbd8b46e442fc41c2b86b821562f") { "" } else { image }))
+        out.add(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// What's playing on another device
+// ---------------------------------------------------------------------------
+
+/// What another of your devices is playing, as a player's state.
+fn relayed(p: Val) -> Val {
+    let v = obj()
+    if !p.truthy() { v.set("status", s("empty")); return v }
+    v.set("status", s("active"))
+    v.set("remote", s("device"))
+    let app = p.t("app")
+    v.set("trackKey", s("device\u{1}${p.at("device").or_blank()}\u{1}${p.at("title").or_blank()}\u{1}${p.at("artist").or_blank()}\u{1}${p.at("album").or_blank()}"))
+    v.set("appId", s("another-device"))
+    v.set("appName", s(if app.len() > 0 && std.text.ascii_lower_str(app) != "eclipse" { "$app on another device" } else { "Eclipse on another device" }))
+    for k in ["title", "artist"] { v.set(k, p.at(k)) }
+    v.set("albumArtist", s(p.t("albumArtist")))
+    for k in ["album", "playing", "positionMs", "durationMs", "receivedAt"] { v.set(k, p.at(k)) }
+    no_controls(mut v)
+    v
+}
+
+fn alike(a: str, z: str) -> bool needs { Host } { low(a) == low(z) }
+fn lead_of(t: str) -> str { for part in t.split(",") { return std.text.concat(part, "") }; "" }
+fn began(v: Val) -> f64 { v.f("receivedAt") - v.f("positionMs") }
+
+/// Of what another device plays and what the Spotify account does, the one to show: the one that's playing; when both are, the
+/// one put on later (Spotify's own word for a song both name). Gives { state, sig }: `sig` is the same while the two look the
+/// same to someone (the song, whether it plays, and where in it, give or take).
+pub fn elsewhere(relay: Val, spotify: Val) -> Val needs { Host } {
+    let d = relayed(relay)
+    let mine = spotify.t("status") == "active"
+    let theirs = d.t("status") == "active"
+    let next = if theirs { d.clone() } else { spotify.clone() }
+    if theirs && mine {
+        let first = if d.on("playing") != spotify.on("playing") { d.on("playing") }
+            else if alike(d.t("title"), spotify.t("title")) && alike(lead_of(d.t("artist")), lead_of(spotify.t("artist"))) { false }
+            else { began(d) >= began(spotify) }
+        if !first { next = spotify.clone() }
+    }
+    let out = obj()
+    out.set("sig", s(if next.t("status") == "active" { "${next.at("trackKey").or_blank()}\u{1}${next.at("playing").or_blank()}\u{1}${next.at("durationMs").or_blank()}\u{1}${next.at("appName").or_blank()}\u{1}${num_text(round(began(next) / 3000.0))}" } else { "" }))
+    out.set("state", next)
+    out
+}
+
+/// A name a file can have, for a share card.
+pub fn card_file(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        // Only at the start of a letter: the rest of a longer one comes with it.
+        let c = name.byte(i)
+        if c >= 128 && c < 192 { continue }
+        if c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' { out.push(" ") } else { out.push(name[i..i + std.text.decode_char(name, i).len]) }
+    }
+    let base = std.text.concat(cut(squash(out), 80), "")
+    if base.len() > 0 { "$base.png" } else { "eclipse-card.png" }
+}
+
+/// Questions about the services.
+fn service_rule(name: str, given: Val) -> Option<Val> needs { Host } {
+    let a = given.nth(0)
+    let one = given.nth(1)
+    let two = given.nth(2)
+    match name {
+        "cover.asks" => .Some(cover_asks(a.text, one, line(two.or_empty(), 100000)))
+        "cover.found" => .Some(covers_in(a.text, one, two))
+        "cover.of" => .Some(s(cover_of(a, one)))
+        "cover.larger" => .Some(larger_covers(a.or_empty()))
+        "play.asks" => .Some(play_asks(a.text, one, two))
+        "play.found" => .Some(s(play_found(a.text, one, two, given.nth(3))))
+        "play.page" => .Some(s(play_page(a.text, one)))
+        "play.words" => .Some(s(play_words([a.or_empty()])))
+        "preview.key" => .Some(s(preview_key(a)))
+        "preview.words" => .Some(s(preview_words(a)))
+        "preview.found" => .Some(previews_in(a.text, one, two))
+        "preview.host" => .Some(b(preview_host(a.or_empty())))
+        "spotify.recent" => .Some(spotify_recent(a, one.num()))
+        "spotify.playing" => .Some(spotify_playing(a, one.num()))
+        "spotify.words" => .Some(s(std.text.concat(cut(squash(a.or_empty()), 200), "")))
+        "lastfm.albums" => .Some(lastfm_albums(a))
+        "elsewhere" => .Some(elsewhere(a, one))
+        "share.name" => .Some(s(card_file(a.or_empty())))
+        _ => .None
+    }
+}

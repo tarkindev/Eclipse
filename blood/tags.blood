@@ -1,0 +1,614 @@
+/// What a music file says about itself: the song, artist, album, track number, year, length and cover
+/// in its tags. Reads MP3 (ID3v2, ID3v1), FLAC, Ogg Vorbis and Opus, M4A/MP4, WAV and AIFF, straight
+/// from the bytes: only the parts of the file that hold tags are read, never the audio.
+///
+/// The rule can't read files itself. It works from the pieces it has been given and, when it needs one
+/// it doesn't have, says which; the app reads that piece and asks again.
+namespace eclipse
+
+const MAX_TAG_BYTES: f64 = 25165824.0 // a tag block with a large embedded cover
+const MAX_ART_BYTES: u64 = 16777216
+const PIECE: f64 = 65536.0 // the least worth reading at once
+
+/// A piece of the file that's needed first.
+@derive(Show) pub struct More { pub from: f64, pub len: f64 }
+/// Bytes that end before what they promise.
+@derive(Show) pub struct Short { pub at: u64 }
+
+struct Piece { from: f64, to: f64, data: Vec<u8> }
+
+/// A file being read: the pieces of it so far, and its tags once they're found.
+pub struct Tape { size: f64, pieces: Vec<Piece>, art: Vec<u8> }
+
+pub fn Tape.new(size: f64) -> Tape { Tape { size, pieces: [], art: [] } }
+
+/// A piece that was asked for: `from` and how much was wanted, and the bytes there (fewer at the file's end).
+pub fn Tape.give(mut tape: Tape, from: f64, len: f64, data: [u8]) {
+    let kept = Vec.with_capacity<u8>(data.len())
+    add_bytes(mut kept, data)
+    tape.pieces.push(Piece { from, to: from + len, data: kept })
+}
+
+/// Up to `len` bytes from `pos` (fewer at the file's end).
+fn Tape.at(tape: Tape, pos: f64, len: f64) -> [u8] fails { More } {
+    if len <= 0.0 || pos >= tape.size { return [] }
+    let end = min(pos + len, tape.size)
+    for p in tape.pieces {
+        if p.from <= pos && end <= p.to {
+            let a = std.num.min((pos - p.from).to_u64(), p.data.len())
+            return p.data[a..std.num.min((end - p.from).to_u64(), p.data.len())]
+        }
+    }
+    fail More { from: pos, len: min(max(len, PIECE), tape.size - pos) }
+}
+
+/// The tags as they're found. The first of each wins.
+struct Found {
+    title: str = "", artist: str = "", album_artist: str = "", album: str = "", track: str = "", disc: str = "", year: str = "", ms: str = ""
+    art: Vec<u8>, art_type: u64 = 0
+}
+
+fn Found.put(mut f: Found, field: u8, text: str) {
+    if text.len() == 0 { return }
+    match field {
+        1 => if f.title.len() == 0 { f.title = text.clone() }
+        2 => if f.artist.len() == 0 { f.artist = text.clone() }
+        3 => if f.album_artist.len() == 0 { f.album_artist = text.clone() }
+        4 => if f.album.len() == 0 { f.album = text.clone() }
+        5 => if f.track.len() == 0 { f.track = text.clone() }
+        6 => if f.disc.len() == 0 { f.disc = text.clone() }
+        7 => if f.year.len() == 0 { f.year = text.clone() }
+        8 => if f.ms.len() == 0 { f.ms = text.clone() }
+        _ => {}
+    }
+}
+
+fn image(d: [u8]) -> bool { d.len() > 8 && ((d[0] == 0xff && d[1] == 0xd8) || (d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4e && d[3] == 0x47)) }
+
+/// Keeps the front cover when there is one, else the first picture. `kind` 3 is "front cover".
+fn Found.keep_art(mut f: Found, d: [u8], kind: u64) {
+    if !image(d) || d.len() > MAX_ART_BYTES { return }
+    if f.art.is_empty() || (kind == 3 && f.art_type != 3) {
+        f.art = Vec.with_capacity<u8>(d.len())
+        add_bytes(mut f.art, d)
+        f.art_type = kind
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bytes
+// ---------------------------------------------------------------------------
+
+fn add_bytes(mut out: Vec<u8>, d: [u8]) { out.reserve(d.len()); for c in d { out.push(c) } }
+
+fn be(d: [u8], at: u64, count: u64) -> u64 fails { Short } {
+    if at + count > d.len() { fail Short { at } }
+    let x: u64 = 0
+    for i in 0..count { x = x * 256 + d[at + i].to_u64() }
+    x
+}
+fn le(d: [u8], at: u64, count: u64) -> u64 fails { Short } {
+    if at + count > d.len() { fail Short { at } }
+    let x: u64 = 0
+    for i in 0..count { x = x * 256 + d[at + count - 1 - i].to_u64() }
+    x
+}
+/// Eight bytes, as far as a float holds them.
+fn be8(d: [u8], at: u64) -> f64 fails { Short } { be(d, at, 4)?.to_f64() * 4294967296.0 + be(d, at + 4, 4)?.to_f64() }
+
+fn part(d: [u8], from: u64, to: u64) -> [u8] { let end = std.num.min(to, d.len()); d[std.num.min(from, end)..end] }
+
+/// Whether `d` has the letters of `t` at `at`.
+fn says(d: [u8], at: u64, t: str) -> bool {
+    if at + t.len() > d.len() { return false }
+    for i in 0..t.len() { if d[at + i] != t.byte(i) { return false } }
+    true
+}
+
+fn latin(d: [u8]) -> str {
+    let out = std.text.with_capacity(d.len())
+    for c in d { out.push_char(std.text.Char(c.to_u32())) }
+    out
+}
+
+fn two(d: [u8], at: u64, big: bool) -> u32 { if big { d[at].to_u32() * 256 + d[at + 1].to_u32() } else { d[at + 1].to_u32() * 256 + d[at].to_u32() } }
+
+fn utf16(d: [u8], big: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i + 1 < d.len() {
+        let c = two(d, i, big)
+        i += 2
+        if c >= 0xd800 && c < 0xdc00 && i + 1 < d.len() {
+            let next = two(d, i, big)
+            if next >= 0xdc00 && next < 0xe000 { c = 0x10000 + (c - 0xd800) * 1024 + (next - 0xdc00); i += 2 }
+        }
+        out.push_char(std.text.Char.check(c) ?? std.text.Char(0xfffd))
+    }
+    out
+}
+
+/// What comes before the first zero.
+fn before_zero(t: str) -> str { let end = t.find("\u{0}") catch { NotFound => t.len() }; trimmed(t[0..end]) }
+
+/// Base64 as it comes: anything that isn't a digit of it is skipped.
+fn unbase64(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let held: u32 = 0
+    let bits: u32 = 0
+    for c in d {
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 }
+            else if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else if c == '=' { break } else { continue }
+        held = (held % 65536) * 64 + v
+        bits += 6
+        if bits >= 8 { bits -= 8; out.push(((held >> bits) % 256).to_u8()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ID3v2 (MP3, and inside WAV and AIFF)
+// ---------------------------------------------------------------------------
+
+fn synchsafe(d: [u8], at: u64) -> u64 fails { Short } { let _ = be(d, at, 4)?; let x: u64 = 0; for i in 0..4 { x = x * 128 + (d[at + i] % 128).to_u64() }; x }
+
+/// The whole tag's length from its 10-byte header, or 0 when it isn't one.
+fn id3_length(head: [u8]) -> u64 {
+    if head.len() < 10 || !says(head, 0, "ID3") || head[3] == 0xff || head[4] == 0xff { return 0 }
+    10 + (synchsafe(head, 6) catch { Short { .. } => 0 }) + (if head[5] & 0x10 != 0 { 10 } else { 0 })
+}
+
+/// Undoes "unsynchronisation": a zero byte written after every 0xFF.
+fn unsync(d: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        out.push(d[i])
+        if d[i] == 0xff && i + 1 < d.len() && d[i + 1] == 0 { i += 1 }
+        i += 1
+    }
+    out
+}
+
+/// Text in one of ID3's four encodings. Several values (separated by zero bytes) are joined with commas.
+fn id3_text(d: [u8], enc: u8) -> str {
+    let all = match enc {
+        1 => {
+            let big = d.len() >= 2 && d[0] == 0xfe && d[1] == 0xff
+            let marked = big || (d.len() >= 2 && d[0] == 0xff && d[1] == 0xfe)
+            utf16(if marked { d[2..d.len()] } else { d }, big)
+        }
+        2 => utf16(d, true)
+        3 => std.text.from_utf8_lossy(d)
+        _ => latin(d)
+    }
+    let out = ""
+    for value in all.replace(BOM, "").split("\u{0}") {
+        let v = trimmed(std.text.concat(value, ""))
+        if v.len() == 0 { continue }
+        if out.len() > 0 { out.push(", ") }
+        out.push(v)
+    }
+    out
+}
+
+/// Where a zero-terminated string in `enc` ends, past its zeros.
+fn past_zero(d: [u8], from: u64, enc: u8) -> u64 {
+    let wide = enc == 1 || enc == 2
+    let i = from
+    while i + (if wide { 1 } else { 0 }) < d.len() {
+        if d[i] == 0 && (!wide || d[i + 1] == 0) { return i + (if wide { 2 } else { 1 }) }
+        i += if wide { 2 } else { 1 }
+    }
+    d.len()
+}
+
+fn id3_field(id: str) -> u8 {
+    match id {
+        "TIT2" | "TT2" => 1
+        "TPE1" | "TP1" => 2
+        "TPE2" | "TP2" => 3
+        "TALB" | "TAL" => 4
+        "TRCK" | "TRK" => 5
+        "TPOS" | "TPA" => 6
+        "TDRC" | "TYER" | "TYE" | "TDOR" | "TORY" | "TDRL" => 7
+        "TLEN" | "TLE" => 8
+        _ => 0
+    }
+}
+
+fn id3v2(d: [u8], mut out: Found) fails { Short } {
+    if id3_length(d) == 0 || d[3] < 2 || d[3] > 4 { return }
+    let ver = d[3]
+    let flags = d[5]
+    let raw = part(d, 10, 10 + synchsafe(d, 6)?)
+    let body: Vec<u8> = if flags & 0x80 != 0 && ver < 4 { unsync(raw) } else { let all = Vec.with_capacity<u8>(raw.len()); add_bytes(mut all, raw); all }
+    let pos: u64 = 0
+    if flags & 0x40 != 0 && ver >= 3 && body.len() >= 4 { pos = if ver == 4 { synchsafe(body, 0)? } else { be(body, 0, 4)? + 4 } }
+    let id_len: u64 = if ver == 2 { 3 } else { 4 }
+    let head_len: u64 = if ver == 2 { 6 } else { 10 }
+    while pos + head_len <= body.len() {
+        let id = latin(body[pos..pos + id_len])
+        if !id.is_ascii() || !std.bytes.of_str(id).all({ c => std.text.is_ascii_digit(c) || (c >= 65 && c <= 90) }) { break } // padding
+        // v2.4 sizes are synchsafe, but some taggers write them plain.
+        let size = if ver == 2 { be(body, pos + 3, 3)? } else if ver == 4 && !body[pos + 4..pos + 8].any({ c => c >= 128 }) { synchsafe(body, pos + 4)? } else { be(body, pos + 4, 4)? }
+        let ff = if ver == 2 { 0 } else { be(body, pos + 8, 2)? }
+        pos += head_len
+        if size == 0 || pos + size > body.len() { break }
+        let from = pos
+        pos += size
+        let data: Vec<u8> = []
+        if ver == 4 {
+            if ff & 0x0c != 0 { continue } // compressed or encrypted
+            if ff & 0x01 != 0 { from = std.num.min(from + 4, pos) }
+            if ff & 0x02 != 0 || flags & 0x80 != 0 { data = unsync(body[from..pos]) } else { add_bytes(mut data, body[from..pos]) }
+        } else if ver == 3 && ff & 0xc0 != 0 { continue } else { add_bytes(mut data, body[from..pos]) }
+        if data.is_empty() { continue }
+        let field = id3_field(id)
+        if field > 0 { out.put(field, id3_text(data[1..data.len()], data[0])) } else if id == "APIC" || id == "PIC" {
+            let p = if id == "PIC" { 4 } else { past_zero(data, 1, 0) }
+            let kind: u64 = if p < data.len() { data[p].to_u64() } else { 0 }
+            let start = past_zero(data, p + 1, data[0])
+            out.keep_art(part(data, start, data.len()), kind)
+        }
+    }
+}
+
+fn v1_text(d: [u8], from: u64, len: u64) -> str { before_zero(latin(d[from..from + len])) }
+
+fn id3v1(d: [u8], mut out: Found) {
+    out.put(1, v1_text(d, 3, 30))
+    out.put(2, v1_text(d, 33, 30))
+    out.put(4, v1_text(d, 63, 30))
+    out.put(7, v1_text(d, 93, 4))
+    if d[125] == 0 && d[126] != 0 { out.put(5, "${d[126]}") }
+}
+
+// ---------------------------------------------------------------------------
+// MP3 length: the frame count in a Xing/Info or VBRI header, else bitrate × size.
+// ---------------------------------------------------------------------------
+
+const KBPS_1: [f64; 15] = [0.0, 32.0, 40.0, 48.0, 56.0, 64.0, 80.0, 96.0, 112.0, 128.0, 160.0, 192.0, 224.0, 256.0, 320.0]
+const KBPS_2: [f64; 15] = [0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 48.0, 56.0, 64.0, 80.0, 96.0, 112.0, 128.0, 144.0, 160.0]
+const HERTZ: [f64; 3] = [44100.0, 48000.0, 32000.0]
+
+struct Frame { kbps: f64, hz: f64, samples: f64, side: u64, len: u64 }
+
+/// A Layer III frame header at `i`.
+fn mp3_frame(d: [u8], i: u64) -> Option<Frame> {
+    if i + 4 > d.len() || d[i] != 0xff || d[i + 1] & 0xe0 != 0xe0 { return .None }
+    let version = (d[i + 1] >> 3) & 3 // 3 = MPEG 1, 2 = MPEG 2, 0 = MPEG 2.5
+    let layer = (d[i + 1] >> 1) & 3 // 1 = Layer III
+    let rate = (d[i + 2] >> 4).to_u64()
+    let hz_at = ((d[i + 2] >> 2) & 3).to_u64()
+    if version == 1 || layer != 1 || rate == 0 || rate == 15 || hz_at == 3 { return .None }
+    let one = version == 3
+    let kbps = if one { KBPS_1[rate] } else { KBPS_2[rate] }
+    let hz = HERTZ[hz_at] / (if one { 1.0 } else if version == 2 { 2.0 } else { 4.0 })
+    let mono = d[i + 3] >> 6 == 3
+    let len = std.f64.floor((if one { 144.0 } else { 72.0 }) * kbps * 1000.0 / hz).to_u64() + ((d[i + 2] >> 1) & 1).to_u64()
+    .Some(Frame { kbps, hz, samples: if one { 1152.0 } else { 576.0 }, side: if one { if mono { 17 } else { 32 } } else if mono { 9 } else { 17 }, len })
+}
+
+fn mp3_ms(d: [u8], audio: f64) -> f64 fails { Short } {
+    let i: u64 = 0
+    while i + 4 < d.len() {
+        if d[i] != 0xff { i += 1; continue }
+        let .Some(f) = mp3_frame(d, i) else { i += 1; continue }
+        // A real frame is followed by another one.
+        if i + f.len + 4 <= d.len() && mp3_frame(d, i + f.len).is_none() { i += 1; continue }
+        let x = i + 4 + f.side
+        let frames: u64 = 0
+        if x + 12 <= d.len() && (says(d, x, "Xing") || says(d, x, "Info")) && d[x + 7] & 1 != 0 { frames = be(d, x + 8, 4)? }
+        else if i + 54 <= d.len() && says(d, i + 36, "VBRI") { frames = be(d, i + 50, 4)? }
+        if frames > 0 { return round(frames.to_f64() * f.samples * 1000.0 / f.hz) }
+        return round((audio - i.to_f64()) * 8.0 / f.kbps)
+    }
+    0.0
+}
+
+// ---------------------------------------------------------------------------
+// Vorbis comments (FLAC, Ogg Vorbis, Opus) and FLAC pictures
+// ---------------------------------------------------------------------------
+
+fn vorbis_field(key: str) -> u8 {
+    match key {
+        "TITLE" => 1
+        "ARTIST" => 2
+        "ALBUMARTIST" | "ALBUM ARTIST" | "ALBUM_ARTIST" => 3
+        "ALBUM" => 4
+        "TRACKNUMBER" => 5
+        "DISCNUMBER" => 6
+        "DATE" | "YEAR" | "ORIGINALDATE" => 7
+        _ => 0
+    }
+}
+
+fn flac_picture(d: [u8], mut out: Found) fails { Short } {
+    let kind = be(d, 0, 4)?
+    let p: u64 = 4
+    p += 4 + be(d, p, 4)? // MIME type
+    p += 4 + be(d, p, 4)? // description
+    p += 16 // width, height, depth, colors
+    out.keep_art(part(d, p + 4, p + 4 + be(d, p, 4)?), kind)
+}
+
+fn vorbis(d: [u8], from: u64, mut out: Found) fails { Short } {
+    let pos = from + 4 + le(d, from, 4)? // vendor
+    let count = le(d, pos, 4)?
+    pos += 4
+    let i: u64 = 0
+    while i < count && pos + 4 <= d.len() {
+        i += 1
+        let len = le(d, pos, 4)?
+        pos += 4
+        if pos + len > d.len() { break }
+        let line = d[pos..pos + len]
+        pos += len
+        let eq: u64 = 0
+        while eq < len && line[eq] != '=' { eq += 1 }
+        if eq == 0 || eq == len { continue }
+        let key = std.text.ascii_upper_str(latin(line[0..eq]))
+        let field = vorbis_field(key)
+        if field > 0 {
+            let value = trimmed(std.text.from_utf8_lossy(line[eq + 1..len]))
+            // Several ARTIST lines name several artists.
+            if field == 2 && value.len() > 0 && out.artist.len() > 0 { out.artist = "${out.artist}, $value" } else { out.put(field, value) }
+        } else if key == "METADATA_BLOCK_PICTURE" {
+            flac_picture(unbase64(line[eq + 1..len]), mut out) catch { Short { .. } => {} } // a truncated picture
+        } else if key == "COVERART" { out.keep_art(unbase64(line[eq + 1..len]), 0) }
+    }
+}
+
+fn read_flac(tape: Tape, start: f64, mut out: Found) fails { More, Short } {
+    let pos = start + 4.0
+    for _ in 0..64 {
+        let head = tape.at(pos, 4.0)?
+        if head.len() < 4 { break }
+        let kind = head[0] % 128
+        let last = head[0] >= 128
+        let len = be(head, 1, 3)?.to_f64()
+        if (kind == 0 || kind == 4 || kind == 6) && len <= MAX_TAG_BYTES {
+            let body = tape.at(pos + 4.0, len)?
+            if kind == 0 && body.len() >= 18 {
+                let hz = body[10].to_u64() * 4096 + body[11].to_u64() * 16 + (body[12] >> 4).to_u64()
+                let samples = (body[13] % 16).to_f64() * 4294967296.0 + be(body, 14, 4)?.to_f64()
+                if hz > 0 && samples > 0.0 { out.ms = num_text(round(samples * 1000.0 / hz.to_f64())) }
+            } else if kind == 4 { vorbis(body, 0, mut out) catch { Short { .. } => {} } } // truncated comments: keep what was read
+            else if kind == 6 { flac_picture(body, mut out) catch { Short { .. } => {} } }
+        }
+        pos += 4.0 + len
+        if last { break }
+    }
+}
+
+fn read_ogg(tape: Tape, mut out: Found) fails { More, Short } {
+    // The first two packets: the stream's header, then its comments.
+    let packets: Vec<Vec<u8>> = []
+    let now: Vec<u8> = []
+    let pos: f64 = 0.0
+    let done: f64 = 0.0
+    while packets.len() < 2 && done < MAX_TAG_BYTES {
+        let head = tape.at(pos, 27.0)?
+        if head.len() < 27 || !says(head, 0, "OggS") { break }
+        let table = tape.at(pos + 27.0, head[26].to_f64())?
+        let total: u64 = 0
+        for x in table { total += x.to_u64() }
+        let data = tape.at(pos + 27.0 + table.len().to_f64(), total.to_f64())?
+        let o: u64 = 0
+        for x in table {
+            if packets.len() == 2 { break }
+            add_bytes(mut now, part(data, o, o + x.to_u64()))
+            o += x.to_u64()
+            if x < 255 { packets.push(std.mem.take(mut now)) }
+        }
+        pos += 27.0 + table.len().to_f64() + total.to_f64()
+        done += total.to_f64()
+    }
+    if packets.len() < 2 { return }
+    let hz: f64 = 0.0
+    let skip: f64 = 0.0
+    let ident = packets[0]
+    if ident.len() >= 16 && says(ident, 1, "vorbis") {
+        hz = le(ident, 12, 4)?.to_f64()
+        vorbis(packets[1], 7, mut out) catch { Short { .. } => {} }
+    } else if ident.len() >= 12 && says(ident, 0, "OpusHead") {
+        hz = 48000.0
+        skip = le(ident, 10, 2)?.to_f64()
+        vorbis(packets[1], 8, mut out) catch { Short { .. } => {} }
+    }
+    // Length: the sample position stamped on the last page.
+    if hz == 0.0 { return }
+    let tail_len = min(tape.size, 65536.0)
+    let tail = tape.at(tape.size - tail_len, tail_len)?
+    let last = tail.len()
+    while last > 0 {
+        last -= 1
+        if !says(tail, last, "OggS") { continue }
+        if last + 14 <= tail.len() && tail[last + 13] < 128 {
+            let at = le(tail, last + 10, 4)?.to_f64() * 4294967296.0 + le(tail, last + 6, 4)?.to_f64()
+            if at > 0.0 { out.ms = num_text(max(0.0, round((at - skip) * 1000.0 / hz))) }
+        }
+        break
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MP4 / M4A: atoms under moov.udta.meta.ilst
+// ---------------------------------------------------------------------------
+
+struct Atom { kind: str, from: u64, to: u64 }
+
+/// The atoms inside a stretch of the file.
+fn atoms(d: [u8], from: u64, to: u64) -> Vec<Atom> fails { Short } {
+    let out: Vec<Atom> = []
+    let pos = from
+    while pos + 8 <= to {
+        let len = be(d, pos, 4)?.to_f64()
+        let head: u64 = 8
+        if len == 1.0 && pos + 16 <= to { len = be8(d, pos + 8)?; head = 16 } else if len == 0.0 { len = (to - pos).to_f64() }
+        if len < head.to_f64() || pos.to_f64() + len > to.to_f64() { break }
+        out.push(Atom { kind: latin(d[pos + 4..pos + 8]), from: pos + head, to: pos + len.to_u64() })
+        pos += len.to_u64()
+    }
+    out
+}
+
+fn child(d: [u8], from: u64, to: u64, kind: str) -> Option<Atom> fails { Short } {
+    for a in atoms(d, from, to)? { if a.kind == kind { return .Some(a.clone()) } }
+    .None
+}
+
+fn moov(d: [u8], mut out: Found) fails { Short } {
+    if child(d, 0, d.len(), "mvhd")? is .Some(a) {
+        if a.to - a.from >= 20 {
+            let one = d[a.from] == 1
+            let scale = be(d, a.from + (if one { 20 } else { 12 }), 4)?.to_f64()
+            let long = if one && a.to - a.from >= 32 { be8(d, a.from + 24)? } else { be(d, a.from + 16, 4)?.to_f64() }
+            if scale > 0.0 && long > 0.0 && long != 4294967295.0 { out.ms = num_text(round(long * 1000.0 / scale)) }
+        }
+    }
+    let .Some(udta) = child(d, 0, d.len(), "udta")? else { return }
+    let .Some(meta) = child(d, udta.from, udta.to, "meta")? else { return }
+    // meta usually starts with a 4-byte version; QuickTime's doesn't.
+    let inner = if says(d, meta.from + 4, "hdlr") { meta.from } else { meta.from + 4 }
+    let .Some(ilst) = child(d, inner, meta.to, "ilst")? else { return }
+    for item in atoms(d, ilst.from, ilst.to)? {
+        for a in atoms(d, item.from, item.to)? {
+            if a.kind != "data" || a.to - a.from < 8 { continue }
+            let value = d[a.from + 8..a.to]
+            let field: u8 = match item.kind { "\u{a9}nam" => 1, "\u{a9}ART" => 2, "aART" => 3, "\u{a9}alb" => 4, "\u{a9}day" => 7, _ => 0 }
+            if field > 0 { out.put(field, trimmed(std.text.from_utf8_lossy(value))) }
+            else if (item.kind == "trkn" || item.kind == "disk") && value.len() >= 4 {
+                let at = be(value, 2, 2)?
+                let text = if at > 0 { "$at" } else { "" }
+                if item.kind == "trkn" { out.track = text } else { out.disc = text }
+            } else if item.kind == "covr" { out.keep_art(value, 3) }
+        }
+    }
+}
+
+fn read_mp4(tape: Tape, mut out: Found) fails { More, Short } {
+    let pos: f64 = 0.0
+    for _ in 0..4096 {
+        if pos + 8.0 > tape.size { break }
+        let head = tape.at(pos, 16.0)?
+        if head.len() < 8 { break }
+        let len = be(head, 0, 4)?.to_f64()
+        let head_len: f64 = 8.0
+        if len == 1.0 && head.len() >= 16 { len = be8(head, 8)?; head_len = 16.0 } else if len == 0.0 { len = tape.size - pos }
+        if len < head_len { break }
+        if says(head, 4, "moov") {
+            if len - head_len <= MAX_TAG_BYTES { moov(tape.at(pos + head_len, len - head_len)?, mut out)? }
+            break
+        }
+        pos += len
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WAV and AIFF: chunks, with tags in a LIST/INFO chunk or an ID3 chunk
+// ---------------------------------------------------------------------------
+
+fn info_field(id: str) -> u8 {
+    match id { "INAM" => 1, "IART" => 2, "IPRD" => 4, "ICRD" => 7, "ITRK" | "IPRT" => 5, _ => 0 }
+}
+
+fn read_chunks(tape: Tape, big: bool, mut out: Found) fails { More, Short } {
+    let pos: f64 = 12.0
+    let byte_rate: f64 = 0.0
+    let data_bytes: f64 = 0.0
+    for _ in 0..1024 {
+        if pos + 8.0 > tape.size { break }
+        let head = tape.at(pos, 8.0)?
+        if head.len() < 8 { break }
+        let id = latin(head[0..4])
+        let len = (if big { be(head, 4, 4)? } else { le(head, 4, 4)? }).to_f64()
+        if id == "fmt " && len >= 12.0 { byte_rate = le(tape.at(pos + 8.0, 12.0)?, 8, 4)?.to_f64() }
+        else if id == "data" { data_bytes = len }
+        else if has_at(id, 0, "id3 ") && len <= MAX_TAG_BYTES { id3v2(tape.at(pos + 8.0, len)?, mut out)? }
+        else if id == "LIST" && len <= MAX_TAG_BYTES {
+            let body = tape.at(pos + 8.0, len)?
+            if says(body, 0, "INFO") {
+                let p: u64 = 4
+                while p + 8 <= body.len() {
+                    let count = le(body, p + 4, 4)?
+                    out.put(info_field(latin(body[p..p + 4])), before_zero(std.text.from_utf8_lossy(part(body, p + 8, p + 8 + count))))
+                    p += 8 + count + count % 2
+                }
+            }
+        }
+        pos += 8.0 + len + (if len % 2.0 != 0.0 { 1.0 } else { 0.0 })
+    }
+    if byte_rate > 0.0 && data_bytes > 0.0 { out.ms = num_text(round(data_bytes * 1000.0 / byte_rate)) }
+}
+
+// ---------------------------------------------------------------------------
+
+fn read_all(tape: Tape, mut out: Found) fails { More, Short } {
+    let start: f64 = 0.0
+    let tag = id3_length(tape.at(0.0, 12.0)?).to_f64()
+    if tag > 0.0 {
+        if tag <= MAX_TAG_BYTES { id3v2(tape.at(0.0, tag)?, mut out)? }
+        start = tag
+    }
+    let head = tape.at(start, 12.0)?
+    if says(head, 0, "fLaC") { read_flac(tape, start, mut out)? }
+    else if says(head, 0, "OggS") { read_ogg(tape, mut out)? }
+    else if says(head, 4, "ftyp") { read_mp4(tape, mut out)? }
+    else if says(head, 0, "RIFF") && says(head, 8, "WAVE") { read_chunks(tape, false, mut out)? }
+    else if says(head, 0, "FORM") && (says(head, 8, "AIFF") || says(head, 8, "AIFC")) { read_chunks(tape, true, mut out)? }
+    else if head.len() >= 4 && be(head, 0, 4)? == 0x3026b275 {} // WMA: no tags read
+    else {
+        // MP3 (or AAC): ID3v1 at the very end, and the length from the first frames.
+        let end = tape.size
+        if tape.size >= 128.0 {
+            let old = tape.at(tape.size - 128.0, 128.0)?
+            if old.len() == 128 && says(old, 0, "TAG") { id3v1(old, mut out); end = tape.size - 128.0 }
+        }
+        let said = or0(parse_int(out.ms))
+        out.ms = num_text(if said > 0.0 { said } else { mp3_ms(tape.at(start, 131072.0)?, end - start)? })
+    }
+}
+
+/// Text without control characters.
+fn tag_text(t: str) -> Val {
+    let out = ""
+    let gap = false
+    let i: u64 = 0
+    while i < t.len() {
+        let w = std.text.decode_char(t, i).len
+        if t.byte(i) < 32 { if !gap { out.push(" ") }; gap = true } else { out.push(t[i..i + w]); gap = false }
+        i += w
+    }
+    s(std.text.concat(cut(trim(out), 300), ""))
+}
+
+/// Reads the tags from what's been given of the file: { title, artist, albumArtist, album, track, disc, year,
+/// ms, art }, empty for whatever the file doesn't say (`art` is the cover's size), or { from, len }, the piece needed first.
+pub fn Tape.read(mut tape: Tape) -> Val {
+    let f = Found { art: [] }
+    let more = nothing()
+    read_all(tape, mut f) catch {
+        More { from, len } => { more = obj(); more.set("from", n(from)); more.set("len", n(len)) }
+        Short { .. } => {} // unreadable from here on: the file's name will have to do for what's missing
+    }
+    if more.is_obj() { return more }
+    let year = year_in(f.year, 1500.0, 2999.0)
+    let ms = round(or0(to_num(f.ms)))
+    let out = obj()
+    out.set("title", tag_text(f.title))
+    out.set("artist", tag_text(f.artist))
+    out.set("albumArtist", tag_text(f.album_artist))
+    out.set("album", tag_text(f.album))
+    out.set("track", n(or0(parse_int(f.track))))
+    out.set("disc", n(or0(parse_int(f.disc))))
+    out.set("year", if year > 0.0 { n(year) } else { null() })
+    out.set("ms", n(if ms > 0.0 && ms < 86400000.0 { ms } else { 0.0 }))
+    out.set("art", nu(f.art.len()))
+    tape.art = f.art
+    out
+}
+
+/// The cover, as base64.
+pub fn Tape.cover(tape: Tape) -> str { std.enc.base64_str(tape.art, .Standard) }

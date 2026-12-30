@@ -1,5 +1,7 @@
 // Small things every part of the Worker uses.
 
+import { rule } from './blood.mjs';
+
 /** Something to refuse a request with: the status, and words the app can show. */
 export class Refusal extends Error {
   constructor(status, message, code = '') {
@@ -30,23 +32,21 @@ export async function sha256(text, as = 'hex') {
   return as === 'base64url' ? b64url(digest) : [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function cookie(request, name) {
-  for (const part of (request.headers.get('Cookie') || '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return '';
-}
+export const cookie = (request, name) => rule('site.cookie', request.headers.get('Cookie') || '', name);
 
 /** A cookie only this site's own requests carry, that the page's scripts can't read. */
-export function setCookie(url, name, value, maxAge, path = '/') {
-  return `${name}=${value}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${url.protocol === 'https:' ? '; Secure' : ''}`;
+export const setCookie = (url, name, value, maxAge, path = '/') => rule('site.setCookie', name, value, maxAge, path, url.protocol === 'https:');
+
+/** The body of a request, up to a size. */
+export async function words(request, max) {
+  const text = await request.text();
+  if (text.length > max) throw new Refusal(413, 'That is too much at once.');
+  return text;
 }
 
 /** The body of a request as JSON, up to a size. */
 export async function body(request, max = 512 * 1024) {
-  const text = await request.text();
-  if (text.length > max) throw new Refusal(413, 'That is too much at once.');
+  const text = await words(request, max);
   try { return JSON.parse(text); } catch { throw new Refusal(400, 'Expected JSON.'); }
 }
 

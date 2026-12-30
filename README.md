@@ -483,8 +483,13 @@ shell/                 inside the exe; changing it needs a new installer
 scripts/
   release.js           builds and publishes releases (npm run release, build:win)
   keygen.js            makes the signing key pair (npm run keygen)
+  blood.js             builds Eclipse's rules (npm run blood)
+blood/                 Eclipse's rules, written in Blood: matching, imports, plays, Wrapped, tags, links, sync, the site's checks
+  checks/              compares the rules with the JavaScript they replaced
 src/                   the app code; ships as code updates
   core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
+    eclipse.wasm       Eclipse's rules, built from blood/ (npm run blood)
+    blood.js           starts the rules and carries questions to them and answers back
     host.js            what the code asks of where it runs (saved data, the user's files, dialogs, sign-ins); each app fills it in
     app.js             everything the window asks for, by channel; background genre tagging, covers, track lists; what's playing
     store.js           the library: albums, ratings, profiles
@@ -498,7 +503,6 @@ src/                   the app code; ships as code updates
     covers.js          cover providers, automatic covers and covers you add
     previews.js        song previews for Wrapped, from Apple Music and Deezer
     importers.js       RateYourMusic, Album of the Year, CSV, Spotify, Apple Music and Eclipse profile parsers
-    applemusic.js      Apple Music data export: library tracks, play activity, daily tracks
     lastfm.js          Last.fm top-albums import
     spotify.js         opens searches in the Spotify app or web player
     playback.js        playing music: the embedded players' addresses, finding a record in your service
@@ -605,6 +609,14 @@ The account server and sync have checks of their own, run against the site on th
 ```powershell
 $env:ECLIPSE_DATA_DIR = "$env:TEMP\eclipse-test"; $env:ECLIPSE_CAPTURE = "$env:TEMP\eclipse-shots"; mkdir $env:ECLIPSE_CAPTURE -Force; npm start
 ```
+
+### The rules
+
+What Eclipse works out, as opposed to what it fetches, saves or draws, is written in [Blood](https://github.com/anomalyco/blood) in `blood/` and runs as WebAssembly in the Windows app, the web app and the site. The JavaScript in `src/core` and `cloud/` asks it (`blood.call('lib.key', artist, title)`), and does the network, the files and the database itself. Checking Discord's signatures and hashing stay with the platform's own cryptography.
+
+After changing anything in `blood/`, run `npm run blood` and commit the new `src/core/eclipse.wasm` with it. That needs Blood 0.0.26 and LLVM 21, on `PATH` or in `BLOOD_HOME` and `LLVM_HOME`; nothing else does, releases included. `node scripts/blood.js --check` only checks the code.
+
+`node blood/checks/compare.js <folder>` asks the rules and the JavaScript they replaced the same made-up questions and shows any answer that differs. `<folder>` holds that older source (for example `git worktree add ../eclipse-before 7ba157d`); add names such as `library sync` to compare only those parts.
 
 ## Troubleshooting
 

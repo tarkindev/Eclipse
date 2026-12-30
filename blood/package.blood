@@ -1,0 +1,9 @@
+/// Eclipse's rules: what the Windows app, the web app and the site all work out the same way.
+Package {
+    name: "eclipse"
+    caps: []
+    ffi: Ffi {
+        symbols: ["eclipse_*", "host_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

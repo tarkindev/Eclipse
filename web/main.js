@@ -8,6 +8,7 @@
 // the same `eclipse` object the Windows app's preload does. The window's own
 // scripts (src/renderer) load after this file and run unchanged.
 
+const blood = require('../src/core/blood');
 const host = require('../src/core/host');
 const core = require('../src/core/app');
 const bridge = require('./bridge');
@@ -34,6 +35,13 @@ function notice(title, text) {
     document.body.append(el);
   };
   if (document.body) show(); else document.addEventListener('DOMContentLoaded', show);
+}
+
+/** Eclipse's rules (the blood folder), which everything else asks. */
+async function rules() {
+  const got = await window.fetch('eclipse.wasm');
+  if (!got.ok) throw new Error(`eclipse.wasm: ${got.status}`);
+  blood.start(await WebAssembly.compile(await got.arrayBuffer()));
 }
 
 /**
@@ -139,7 +147,7 @@ async function boot() {
     navigator.locks.request(LOCK, () => { location.reload(); return new Promise(() => {}); });
     return new Promise(() => {});
   }
-  await load();
+  await Promise.all([load(), rules()]);
   Object.assign(host, webHost({
     send: bridge.send,
     audioUrl,

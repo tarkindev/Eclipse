@@ -16,15 +16,13 @@
 // the two, and for 20 minutes at most.
 
 import { Refusal, json, body, random, isLocal } from './http.mjs';
+import { rule, is } from './blood.mjs';
 import { signedIn } from './auth.mjs';
 import { playingNow } from './friends.mjs';
 
 const API = 'https://discord.com/api/v10';
 const EPHEMERAL = 64;                   // a message only the person who asked can see
 const VERSION = 1;                      // of COMMAND: registering again is offered when it changes
-const DEVICE = /^[0-9a-f]{8}$/;
-const ASK = /^[A-Za-z0-9_-]{10,40}$/;
-const SNOWFLAKE = /^\d{5,25}$/;
 const HOLD_MS = 22_000;                 // how long a device's question is kept open (its own patience is 30 s)
 const LOOK_EVERY = 1500;
 const OPEN_MS = 40_000;                 // a device that asked this recently is open
@@ -34,9 +32,6 @@ const KEEP_MS = 20 * 60_000;
 const IDLE_AGAIN = 300;                 // seconds until a device asks again, for someone who has never used Discord
 const MAX_FILE = 1_900_000;             // the database takes 2 MB a row
 const FILE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg' };
-const FORMATS = ['wide', 'square', 'story'];
-const THEMES = ['dark', 'light'];
-const RATING_WORDS = ['', 'Awful', 'Bad', 'Poor', 'Weak', 'Okay', 'Decent', 'Good', 'Great', 'Excellent', 'Masterpiece'];
 
 const FORMAT = { type: 3, name: 'format', description: 'The card’s shape (wide unless you say)', choices: [{ name: 'Wide', value: 'wide' }, { name: 'Square', value: 'square' }, { name: 'Story (tall)', value: 'story' }] };
 const THEME = { type: 3, name: 'theme', description: 'Dark or light (dark unless you say)', choices: [{ name: 'Dark', value: 'dark' }, { name: 'Light', value: 'light' }] };
@@ -60,26 +55,10 @@ const COMMAND = {
   ],
 };
 
-const clean = (s, max) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
-const clip = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
-const https = (s) => (/^https:\/\/[a-z0-9.-]+\//i.test(String(s || '')) ? String(s).slice(0, 600) : '');
 const parse = (text) => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : null; } catch { return null; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const unhex = (s) => Uint8Array.from(s.match(/../g), (b) => parseInt(b, 16));
-/** Words as Discord shows them plainly: its own marks (bold, links and so on) written out. */
-const md = (s) => String(s || '').replace(/([\\*_~`|[\]()<>#])/g, '\\$1');
-const stars = (r) => '★'.repeat(Math.floor(r / 2)) + (r % 2 ? '½' : '');
-const outOf5 = (r) => (r / 2).toFixed(1).replace(/\.0$/, '');
-const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
-const folded = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
-
-/** An album's name as the library keys it. The same as `normalize` in src/core/musicbrainz.js: change them together. */
-const normalize = (s) => folded(s)
-  .replace(/\s*[([].*?(deluxe|remaster|edition|expanded|anniversary|version|bonus).*?[)\]]/g, '')
-  .replace(/&/g, 'and').replace(/^the\s+/, '').replace(/[^a-z0-9]+/g, '');
-const albumKey = (artist, title) => `${normalize(artist)}|${normalize(title)}`;
-
-const ready = (env) => /^[0-9a-f]{64}$/i.test(String(env.DISCORD_PUBLIC_KEY || '')) && SNOWFLAKE.test(String(env.DISCORD_CLIENT_ID || ''));
+const ready = (env) => is('key', env.DISCORD_PUBLIC_KEY) && is('discord', env.DISCORD_CLIENT_ID);
 /** Discord itself, or (only for the site running on this computer) something standing in for it. */
 const apiOf = (env, url) => (env.DISCORD_API && isLocal(url) ? String(env.DISCORD_API).replace(/\/+$/, '') : API);
 
@@ -92,7 +71,7 @@ async function genuine(request, env, text) {
   const key = String(env.DISCORD_PUBLIC_KEY || '');
   const signature = request.headers.get('X-Signature-Ed25519') || '';
   const time = request.headers.get('X-Signature-Timestamp') || '';
-  if (!/^[0-9a-f]{64}$/i.test(key) || !/^[0-9a-f]{128}$/i.test(signature) || !time || time.length > 40) return false;
+  if (!is('key', key) || !is('signature', signature) || !time || time.length > 40) return false;
   try {
     const k = await crypto.subtle.importKey('raw', unhex(key), { name: 'Ed25519' }, false, ['verify']);
     return await crypto.subtle.verify('Ed25519', k, unhex(signature), new TextEncoder().encode(time + text));
@@ -131,48 +110,25 @@ const whisper = (content) => json({ type: 4, data: { flags: EPHEMERAL, content, 
 const standIn = (env, url) => (env.DEV_SIGNIN === '1' && isLocal(url) ? 'dev' : 'discord');
 
 async function accountOf(env, url, discordId) {
-  if (!SNOWFLAKE.test(discordId)) return null;
+  if (!is('discord', discordId)) return null;
   const also = standIn(env, url);
   return env.DB.prepare("SELECT i.account, a.name FROM identities i JOIN accounts a ON a.id = i.account WHERE i.subject = ?1 AND i.provider IN ('discord', ?2)").bind(discordId, also).first();
 }
 
-// What is read of each part of an album. A picture kept on the person's own devices can't be shown; the one found for the album can.
-const READ = {
-  info: (o) => ({ title: clean(o.title, 300), artist: clean(o.artist, 300), key: clean(o.key, 400), year: Number(o.year) || null }),
-  rating: (o) => ({ rating: Math.max(0, Math.min(10, Math.round(Number(o.rating) || 0))), ratedAt: Number(o.ratedAt) || 0 }),
-  genres: (o) => ({ genres: Array.isArray(o.genres) ? o.genres.slice(0, 12).map((g) => clean(g && g.name, 60)).filter(Boolean) : [] }),
-  cover: (o) => ({ image: https(o.image) || https(o.autoImage) }),
-  review: (o) => ({ review: clean(o.review, 5000) }),
-};
-/** Parts only the person changes: one of these newer than an album's removal means it is still theirs (as in src/core/sync.js). */
-const YOURS = ['rating', 'review', 'songs'];
-
-/** A person's albums as their devices last synced them, by id. `only` is one album's id. */
-async function albumsOf(env, account, parts, only = '') {
+/** The parts of a person's albums as their devices last synced them, for the rules to read. `only` is one album's id. */
+async function partsOf(env, account, parts, only = '') {
   const read = parts.map((p) => `'${p}'`).join(', ');
   const rows = await env.DB.prepare(
     `SELECT id, part, t, CASE WHEN part IN (${read}) THEN v END AS v FROM items
      WHERE account = ?1 AND kind = 'album' AND part IN (${read}, 'gone', 'rating', 'review', 'songs') AND (?2 = '' OR id = ?2)`,
   ).bind(account, only).all();
-  const seen = new Map();
-  for (const r of rows.results) {
-    const a = seen.get(r.id) || { album: { id: r.id, genres: [], rating: 0, image: '' }, gone: 0, yours: 0 };
-    seen.set(r.id, a);
-    if (r.part === 'gone') a.gone = r.t;
-    if (YOURS.includes(r.part)) a.yours = Math.max(a.yours, r.t);
-    const o = r.v == null ? null : parse(r.v);
-    if (o && READ[r.part]) Object.assign(a.album, READ[r.part](o));
-  }
-  const out = new Map();
-  for (const [id, a] of seen) if (a.album.title && a.album.artist && !(a.gone && a.yours <= a.gone)) out.set(id, a.album);
-  return out;
+  return rows.results;
 }
 
-/** Rated albums whose title or artist has what was typed, the latest rated first. */
-async function search(env, account, typed, max) {
-  const q = folded(clean(typed, 80));
-  // The database narrows it roughly (it sees the album's details as text); the names are then checked here.
-  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+/** Rated albums that may have what was typed, the latest rated first. */
+async function search(env, account, typed) {
+  // The database narrows it roughly (it sees the album's details as text); the names are then checked by the rule that gets the rows.
+  const like = rule('discord.like', typed);
   const rows = await env.DB.prepare(
     `SELECT i.id, i.v, r.v AS rated FROM items i
      JOIN items r ON r.account = i.account AND r.kind = 'album' AND r.id = i.id AND r.part = 'rating'
@@ -180,111 +136,37 @@ async function search(env, account, typed, max) {
        AND NOT EXISTS (SELECT 1 FROM items g WHERE g.account = i.account AND g.kind = 'album' AND g.id = i.id AND g.part = 'gone' AND g.t >= r.t)
      ORDER BY r.t DESC LIMIT 300`,
   ).bind(account, like).all();
-  const out = [];
-  for (const r of rows.results) {
-    const info = parse(r.v);
-    const rated = parse(r.rated);
-    if (!info || !rated || !(Number(rated.rating) > 0)) continue;
-    const a = { id: r.id, ...READ.info(info), ...READ.rating(rated) };
-    if (!a.title || !a.artist || (q && !folded(`${a.title} ${a.artist}`).includes(q))) continue;
-    out.push(a);
-    if (out.length >= max) break;
-  }
-  return out;
+  return rows.results;
 }
 
 // ---------------------------------------------------------------------------
 // The answer in words, for when no Eclipse is open to draw the card
 // ---------------------------------------------------------------------------
 
-const brand = (extra = '') => ({ text: [extra, 'Eclipse'].filter(Boolean).join(' · ') });
-const line = (a) => `${stars(a.rating)} ${md(clip(a.title, 80))}, by ${md(clip(a.artist, 60))}`;
-
-async function albumWords(env, ask, o) {
-  const a = (await albumsOf(env, ask.account, ['info', 'rating', 'genres', 'cover', ...(o.review ? ['review'] : [])], o.album)).get(o.album);
-  if (!a) throw new Refusal(404, 'That album isn’t in your library any more.');
-  if (!a.rating) throw new Refusal(400, `Rate ${clip(a.title, 100)} in Eclipse to share it.`);
-  return { message: { embeds: [{
-    author: { name: clip(`${ask.name}’s rating`, 250) },
-    title: clip(a.title, 250),
-    description: [
-      `by ${md(clip(a.artist, 300))}`,
-      `${stars(a.rating)}  ${RATING_WORDS[a.rating]}, ${outOf5(a.rating)} out of 5`,
-      o.review && a.review ? `\n“${md(clip(a.review, 1500))}”` : '',
-    ].filter(Boolean).join('\n'),
-    ...(a.image ? { thumbnail: { url: a.image } } : {}),
-    footer: brand([a.year, ...a.genres.slice(0, 2)].filter(Boolean).join(', ')),
-  }] } };
-}
-
-async function tasteWords(env, ask, o, title) {
-  const rated = [...(await albumsOf(env, ask.account, ['info', 'rating', 'genres', 'cover'])).values()].filter((a) => a.rating);
-  if (rated.length < 3) throw new Refusal(400, `Rate at least 3 albums in Eclipse to share your taste${rated.length ? ` (you have ${rated.length})` : ''}.`);
-  const counts = new Map();
-  for (const a of rated) for (const g of a.genres.slice(0, 4)) counts.set(g, (counts.get(g) || 0) + 1);
-  const genres = [...counts].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, 5);
-  const best = [...rated].sort((x, y) => y.rating - x.rating || y.ratedAt - x.ratedAt).slice(0, 5);
-  const mean = rated.reduce((n, a) => n + a.rating, 0) / rated.length / 2;
-  const cover = best.find((a) => a.image);
-  return { message: { embeds: [{
-    title: clip(title(ask.name), 250),
-    description: `**${plural(rated.length, 'album', 'albums')}** rated · **${mean.toFixed(2)}★** on average`,
-    fields: [
-      ...(genres.length ? [{ name: 'Top genres', value: genres.map(([g, n]) => `${md(g)} (${n})`).join('\n'), inline: true }] : []),
-      { name: 'Highest rated', value: clip(best.map(line).join('\n'), 1000), inline: true },
-    ],
-    ...(cover ? { thumbnail: { url: cover.image } } : {}),
-    footer: brand(),
-  }] } };
-}
-
-async function matchWords(env, ask, o) {
-  // Of a friend, only what friends are shown anywhere: albums with ratings (cloud/friends.mjs).
-  const [mine, theirs] = await Promise.all([albumsOf(env, ask.account, ['info', 'rating', 'cover']), albumsOf(env, o.friend, ['info', 'rating'])]);
-  const byKey = new Map();
-  for (const a of theirs.values()) byKey.set(a.key || albumKey(a.artist, a.title), a);
-  const shared = [];
-  for (const m of mine.values()) { const t = byKey.get(m.key || albumKey(m.artist, m.title)); if (t) shared.push({ m, t }); }
-  const both = shared.filter((x) => x.m.rating && x.t.rating).sort((x, y) => (y.m.rating + y.t.rating) - (x.m.rating + x.t.rating));
-  const cover = (both[0] || shared[0] || { m: {} }).m.image;
-  return { message: { embeds: [{
-    title: clip(`${ask.name} & ${o.name}`, 250),
-    description: `**${plural(shared.length, 'album', 'albums')}** in common · **${both.length.toLocaleString('en-US')}** rated by both`,
-    fields: both.length ? [{ name: 'We both love', value: clip(both.slice(0, 5).map(({ m, t }) => `${md(clip(m.title, 70))}, by ${md(clip(m.artist, 50))}: ${stars(m.rating)} and ${stars(t.rating)}`).join('\n'), 1000) }] : [],
-    ...(cover ? { thumbnail: { url: cover } } : {}),
-    footer: brand('Taste match'),
-  }] } };
-}
-
-async function playingWords(env, ask, o) {
-  const s = o.song;
-  const a = o.album ? (await albumsOf(env, ask.account, ['info', 'rating', 'cover'], o.album)).get(o.album) : null;
-  // The song's own picture when any device can load it by its address, then the one the playing device sent, then the album's cover.
-  let file = null;
-  if (!s.image && o.artKey) {
-    const row = await env.DB.prepare('SELECT art FROM playing WHERE account = ? AND device = ? AND art_key = ?').bind(ask.account, o.device, o.artKey).first();
-    if (row && row.art) file = { name: 'playing.jpg', type: 'image/jpeg', bytes: new Uint8Array(row.art) };
-  }
-  const picture = s.image || (file ? 'attachment://playing.jpg' : a ? a.image : '');
-  return { file, message: { embeds: [{
-    author: { name: clip(`${ask.name} is playing`, 250) },
-    title: clip(s.title, 250),
-    description: [
-      s.artist ? `by ${md(clip(s.artist, 300))}` : '',
-      s.album ? `on ${md(clip(s.album, 300))}` : '',
-      a && a.rating ? `${stars(a.rating)}  the album, ${outOf5(a.rating)} out of 5` : '',
-    ].filter(Boolean).join('\n') || undefined,
-    ...(picture ? { thumbnail: { url: picture } } : {}),
-    footer: brand(),
-  }] } };
-}
+const taste = async (env, ask) => ({ message: rule('discord.tasteWords', ask.name, await partsOf(env, ask.account, ['info', 'rating', 'genres', 'cover'])) });
 
 const WORDS = {
-  album: albumWords,
-  taste: (env, ask, o) => tasteWords(env, ask, o, (name) => `${name}’s taste`),
-  map: (env, ask, o) => tasteWords(env, ask, o, (name) => `${name}’s taste`),
-  match: matchWords,
-  playing: playingWords,
+  async album(env, ask, o) {
+    const parts = await partsOf(env, ask.account, ['info', 'rating', 'genres', 'cover', ...(o.review ? ['review'] : [])], o.album);
+    return { message: rule('discord.albumWords', ask.name, o.album, Boolean(o.review), parts) };
+  },
+  taste,
+  map: taste,
+  async match(env, ask, o) {
+    // Of a friend, only what friends are shown anywhere: albums with ratings (cloud/friends.mjs).
+    const [mine, theirs] = await Promise.all([partsOf(env, ask.account, ['info', 'rating', 'cover']), partsOf(env, o.friend, ['info', 'rating'])]);
+    return { message: rule('discord.matchWords', ask.name, o.name, mine, theirs) };
+  },
+  async playing(env, ask, o) {
+    const parts = o.album ? await partsOf(env, ask.account, ['info', 'rating', 'cover'], o.album) : [];
+    // The picture the playing device sent, for a song with none that any device can load by its address.
+    let file = null;
+    if (!o.song.image && o.artKey) {
+      const row = await env.DB.prepare('SELECT art FROM playing WHERE account = ? AND device = ? AND art_key = ?').bind(ask.account, o.device, o.artKey).first();
+      if (row && row.art) file = { name: 'playing.jpg', type: 'image/jpeg', bytes: new Uint8Array(row.art) };
+    }
+    return { file, message: rule('discord.playingWords', ask.name, o.song, o.album, parts, file ? 'attachment://playing.jpg' : '') };
+  },
 };
 
 const SEEN_FIRST = 'Only you can see this so far. **Post** puts it in the chat.';
@@ -344,20 +226,18 @@ async function settle(env, url, ask, open) {
 /** What a command is about, checked: throws a Refusal with the words to answer instead. */
 const ABOUT = {
   async album(env, url, who, opt) {
-    const typed = clean(opt.album, 120);
+    const typed = rule('site.clean', opt.album, 120);
     // What was picked from the suggestions is an album's id; anything else is what was typed.
-    const picked = /^[\w .:|+@-]{1,100}$/.test(typed) ? (await albumsOf(env, who.account, ['info', 'rating'], typed)).get(typed) : null;
-    const a = picked || (typed ? (await search(env, who.account, typed, 1))[0] : null);
-    if (!a) throw new Refusal(404, typed ? `No album you’ve rated matches “${clip(typed, 80)}”. Pick one from the suggestions as you type.` : 'Which album?');
-    if (!a.rating) throw new Refusal(400, `Rate ${clip(a.title, 100)} in Eclipse to share it.`);
-    return { album: a.id, review: opt.review === true };
+    const picked = is('id', typed) ? await partsOf(env, who.account, ['info', 'rating'], typed) : [];
+    const found = typed && !picked.length ? await search(env, who.account, typed) : [];
+    return { album: rule('discord.album', typed, picked, found).id, review: opt.review === true };
   },
   async taste() { return {}; },
   async map() { return {}; },
   async match(env, url, who, opt, i, user) {
     const id = String(opt.friend || '');
     const named = (((i.data.resolved || {}).users || {})[id]) || {};
-    const name = clean(named.global_name || named.username, 60) || 'They';
+    const name = rule('site.clean', named.global_name || named.username, 60) || 'They';
     if (id === String(user.id)) throw new Refusal(400, 'Pick a friend to match with, not yourself.');
     const them = await accountOf(env, url, id);
     if (!them) throw new Refusal(404, `${name} isn’t on this Eclipse, or doesn’t sign in to it with Discord.`);
@@ -368,7 +248,7 @@ const ABOUT = {
   async playing(env, url, who) {
     const p = await playingNow(env, who.account);
     if (!p) throw new Refusal(404, 'Nothing is playing that Eclipse knows of. It sees what you play while it’s open.');
-    const key = p.album ? albumKey(p.albumArtist || p.artist, p.album) : '';
+    const key = rule('discord.songKey', p);
     const found = key.length > 1 ? await env.DB.prepare("SELECT id FROM items WHERE account = ? AND kind = 'album' AND part = 'info' AND v LIKE ? LIMIT 1").bind(who.account, `%"key":"${key}"%`).first() : null;
     return { song: { title: p.title, artist: p.artist, album: p.album, image: p.image }, device: p.device, artKey: p.artKey, album: found ? found.id : '' };
   },
@@ -388,7 +268,7 @@ async function command(i, env, url, ctx, user) {
     if (err instanceof Refusal) return whisper(err.message);
     throw err;
   }
-  const opts = { ...about, format: FORMATS.includes(opt.format) ? opt.format : 'wide', theme: THEMES.includes(opt.theme) ? opt.theme : 'dark' };
+  const opts = { ...about, ...rule('discord.look', opt.format, opt.theme) };
   const ask = { id: random(12), account: who.account, name: who.name, kind, opts, app: String(i.application_id), token: String(i.token) };
   const now = Date.now();
   const done = await env.DB.batch([
@@ -410,15 +290,14 @@ async function suggest(i, env, url, user) {
   const sub = ((i.data && i.data.options) || [])[0] || {};
   const typing = (sub.options || []).find((o) => o.focused);
   if (!who || !typing) return json({ type: 8, data: { choices: [] } });
-  const found = await search(env, who.account, typing.value, 25);
-  return json({ type: 8, data: { choices: found.filter((a) => a.id.length <= 100).map((a) => ({ name: clip(`${a.title} · ${a.artist}`, 100), value: a.id })) } });
+  return json({ type: 8, data: { choices: rule('discord.choices', await search(env, who.account, typing.value), typing.value) } });
 }
 
 /** Post was pressed under a preview: the same thing goes to the chat, and the preview goes away. */
 async function post(i, env, url, ctx, user) {
   const id = String((i.data && i.data.custom_id) || '').slice(5);
   const who = await accountOf(env, url, String(user.id || ''));
-  const row = who && ASK.test(id)
+  const row = who && is('code', id)
     ? await env.DB.prepare("UPDATE discord_asks SET state = 'posting' WHERE id = ? AND account = ? AND state = 'shown' RETURNING message, file_name, file_type, bytes").bind(id, who.account).first()
     : null;
   if (!row) return json({ type: 7, data: { content: 'This preview has run out, or is already posted. Ask again for a new one.', components: [] } });
@@ -468,7 +347,7 @@ async function interactions(request, env, url, ctx) {
  */
 async function waiting(env, who, url) {
   const device = url.searchParams.get('device') || '';
-  if (!DEVICE.test(device)) throw new Refusal(400, 'Which device?');
+  if (!is('device', device)) throw new Refusal(400, 'Which device?');
   const me = await env.DB.prepare('SELECT discord_at FROM accounts WHERE id = ?').bind(who.account).first();
   // Someone who has never added Eclipse to Discord: nothing can be waiting, so their devices look in rarely.
   if (!ready(env) || !me || !me.discord_at) return json({ asks: [], again: IDLE_AGAIN });
@@ -530,7 +409,7 @@ async function status(env, who, url) {
     env.DB.prepare("SELECT k, v FROM site WHERE k IN ('discord_command', 'discord_reached')"),
   ]);
   const known = Object.fromEntries(site.results.map((r) => [r.k, r.v]));
-  const app = SNOWFLAKE.test(String(env.DISCORD_CLIENT_ID || '')) ? String(env.DISCORD_CLIENT_ID) : '';
+  const app = is('discord', env.DISCORD_CLIENT_ID) ? String(env.DISCORD_CLIENT_ID) : '';
   return json({
     ready: ready(env) && Number(known.discord_command) === VERSION,
     linked: Boolean(linked.results[0]),
@@ -539,7 +418,7 @@ async function status(env, who, url) {
     add: app ? `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: app, integration_type: '1', scope: 'applications.commands' })}` : '',
     owner: who.owner ? {
       app,
-      key: /^[0-9a-f]{64}$/i.test(String(env.DISCORD_PUBLIC_KEY || '')),
+      key: is('key', env.DISCORD_PUBLIC_KEY),
       secret: Boolean(env.DISCORD_CLIENT_SECRET),
       registered: Number(known.discord_command) === VERSION,
       outdated: Boolean(known.discord_command) && Number(known.discord_command) !== VERSION,
@@ -562,7 +441,7 @@ async function on(env, who) {
  */
 async function setup(env, who, url) {
   if (!who.owner) throw new Refusal(403, 'Only the owner of this Eclipse can set up Discord.');
-  if (!SNOWFLAKE.test(String(env.DISCORD_CLIENT_ID || '')) || !env.DISCORD_CLIENT_SECRET) throw new Refusal(400, 'This site has no Discord application yet. Set up signing in with Discord first.');
+  if (!is('discord', env.DISCORD_CLIENT_ID) || !env.DISCORD_CLIENT_SECRET) throw new Refusal(400, 'This site has no Discord application yet. Set up signing in with Discord first.');
   const api = apiOf(env, url);
   const asked = await fetch(`${api}/oauth2/token`, {
     method: 'POST',
@@ -607,6 +486,6 @@ export async function discord(request, env, url, ctx) {
   if (path === '/api/discord/setup' && isPost) return setup(env, who, url);
   if (path === '/api/discord/asks') return get ? waiting(env, who, url) : request.method === 'DELETE' ? closed(env, who, url) : null;
   const one = /^\/api\/discord\/asks\/([^/]{1,60})$/.exec(path);
-  if (one && isPost && ASK.test(one[1])) return drawn(request, env, who, url, one[1]);
+  if (one && isPost && is('code', one[1])) return drawn(request, env, who, url, one[1]);
   return null;
 }

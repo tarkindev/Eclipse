@@ -1,0 +1,433 @@
+/// Links to albums and songs: what a pasted link points at, what each service's answer says, and
+/// what a person's title for a song ("Artist - Song (Unreleased) [prod. X]") most likely names.
+/// (Fetching is JavaScript's.)
+namespace eclipse
+
+const SHORT_HOSTS: [str; 5] = ["spotify.link", "link.deezer.com", "deezer.page.link", "on.soundcloud.com", "soundcloud.app.goo.gl"] // links that redirect to a full one
+/// SoundCloud's own pages, which sit where an uploader's name would.
+const SOUNDCLOUD_PAGES: [str; 20] = ["discover", "search", "stream", "upload", "you", "charts", "settings", "pages", "people", "feed", "notifications", "messages", "terms-of-use", "imprint", "popular", "stations", "tags", "mobile", "pro", "jobs"]
+const SOUNDCLOUD_LISTS: [str; 9] = ["sets", "tracks", "albums", "likes", "reposts", "popular-tracks", "followers", "following", "comments"]
+
+fn of_kind(t: str, want: |u8| -> bool) -> bool {
+    for c in std.bytes.of_str(t) { if !want(c) { return false } }
+    t.len() > 0
+}
+pub fn digits(t: str) -> bool { of_kind(t, { c => digit(c) }) }
+fn alnum(t: str) -> bool { of_kind(t, { c => std.text.is_ascii_alnum(c) }) }
+fn letters(t: str) -> bool { of_kind(t, { c => std.text.is_ascii_alnum(c) && !digit(c) }) }
+
+/// Whether `t` is a MusicBrainz id.
+pub fn is_mbid(t: str) -> bool {
+    if t.len() != 36 { return false }
+    for i in 0..36 {
+        let c = std.text.ascii_lower(t.byte(i))
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != '-' { return false } } else if !digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+/// `encodeURIComponent`.
+pub fn encoded(t: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(t) {
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == 39 || c == '(' || c == ')' { out.push_byte(c) }
+        else { out.push("%"); out.push_byte(std.enc.hex_digit_upper((c / 16).to_u64())); out.push_byte(std.enc.hex_digit_upper((c % 16).to_u64())) }
+    }
+    out
+}
+
+/// Whether text looks like a link Eclipse might read.
+pub fn looks_like_link(text: str) -> bool {
+    let t = trimmed(text)
+    let from: u64 = if has_at(t, 0, "https://") { 8 } else if has_at(t, 0, "http://") { 7 } else { 0 }
+    if from > 0 { return t.len() > from && words_of(t).len() == 1 }
+    for kind in ["spotify:album:", "spotify:track:"] { if has_at(t, 0, kind) { return of_kind(std.text.concat(t[kind.len()..t.len()], ""), { c => wordy(c) }) } }
+    false
+}
+
+fn link(service: str, kind: str, id: str) -> Val {
+    let v = obj()
+    v.set("service", s(service))
+    v.set("kind", s(kind))
+    v.set("id", s(id))
+    v
+}
+
+fn under(host: str, site: str) -> bool { host == site || host.ends_with(".$site") }
+
+/// What a link points at, without fetching anything: { service, kind: "album" | "song" | "release" | "recording",
+/// id, country? }, { short } for a short link to follow, or null. `url` is the link taken apart:
+/// { href, web, host, parts, i, v }, or null when it isn't one.
+pub fn parse_link(raw: str, url: Val) -> Val {
+    let t = trimmed(raw)
+    for kind in ["album", "track"] {
+        let start = "spotify:$kind:"
+        if !t.starts_with(start) { continue }
+        let id = std.text.concat(t[start.len()..t.len()], "")
+        if id.len() >= 10 && id.len() <= 40 && alnum(id) { return link("spotify", if kind == "track" { "song" } else { "album" }, id) }
+    }
+    if !url.on("web") { return null() }
+    let host = std.text.ascii_lower_str(url.t("host"))
+    if host.starts_with("www.") { host = std.text.concat(host[4..host.len()], "") }
+    let parts: Vec<str> = []
+    for p in url.items("parts") { parts.push(p.str_of()) }
+    let first = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let second = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if one_of(host, SHORT_HOSTS) {
+        let v = obj()
+        v.set("short", url.at("href"))
+        return v
+    }
+    // Where /album/ or /track/ is, for the services whose links have a country or language first.
+    let song_word = if host == "itunes.apple.com" || under(host, "music.apple.com") { "song" } else { "track" }
+    let at = parts.find_index({ p => p == "album" || p == song_word })
+    let is_song = at is .Some(i) && parts[i] == song_word
+    let kind = if is_song { "song" } else { "album" }
+    let id = match at { .Some(i) => if i + 1 < parts.len() { parts[i + 1].clone() } else { "" }, .None => "" }
+
+    if song_word == "song" {
+        // /{country}/album/{slug}/{id}?i={song}, /{country}/song/{slug}/{id}; the slug is optional.
+        let .Some(from) = at else { return null() }
+        id = ""
+        for i in from + 1..parts.len() {
+            let p = if parts[i].starts_with("id") { std.text.concat(parts[i][2..parts[i].len()], "") } else { parts[i].clone() }
+            if digits(p) { id = p }
+        }
+        if id.len() == 0 { return null() }
+        let song = url.t("i")
+        let v = if !is_song && digits(song) { link("apple", "song", song) } else { link("apple", kind, id) }
+        v.set("country", s(if first.len() == 2 && letters(first) { std.text.ascii_lower_str(first) } else { "us" }))
+        return v
+    }
+    if host == "open.spotify.com" || host == "play.spotify.com" { return if id.len() >= 10 && id.len() <= 40 && alnum(id) { link("spotify", kind, id) } else { null() } }
+    if under(host, "deezer.com") { return if digits(id) { link("deezer", kind, id) } else { null() } }
+    if host.ends_with(".bandcamp.com") {
+        if first != "album" && first != "track" { return null() }
+        return link("bandcamp", if first == "track" { "song" } else { "album" }, "https://$host/$first/${encoded(second)}")
+    }
+    if host == "soundcloud.com" || host == "m.soundcloud.com" {
+        // /{uploader}/{track}, with /s-… after it for a private link. A set is a playlist, not a song.
+        if second.len() == 0 || parts.len() > 3 || one_of(std.text.ascii_lower_str(first), SOUNDCLOUD_PAGES) || one_of(std.text.ascii_lower_str(second), SOUNDCLOUD_LISTS) { return null() }
+        let to = "https://soundcloud.com/${encoded(first)}/${encoded(second)}"
+        if parts.len() == 3 {
+            if !parts[2].starts_with("s-") || !of_kind(std.text.concat(parts[2][2..parts[2].len()], ""), { c => wordy(c) }) { return null() }
+            to.push("/")
+            to.push(encoded(parts[2]))
+        }
+        return link("soundcloud", "song", to)
+    }
+    if host == "youtu.be" || host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" {
+        let v = if host == "youtu.be" { first } else if first == "watch" { url.t("v") } else if first == "shorts" || first == "live" || first == "embed" { second } else { "" }
+        return if v.len() == 11 && of_kind(v, { c => wordy(c) || c == '-' }) { link("youtube", "song", v) } else { null() }
+    }
+    if under(host, "musicbrainz.org") {
+        let what = match first { "release-group" => "album", "release" => "release", "recording" => "recording", _ => "" }
+        return if what.len() > 0 && is_mbid(second) { link("musicbrainz", what, std.text.ascii_lower_str(second)) } else { null() }
+    }
+    null()
+}
+
+// ---------------------------------------------------------------------------
+// Each service's answer, as { kind: "album" | "song", artist, title, song?, year, image, type?
+// ("single" | "ep" | "album" | ""), albumKind? }. For a song, `title` is the album (or single) it's
+// on and `albumKind` that one's type.
+// ---------------------------------------------------------------------------
+
+fn info(kind: str, artist: str, title: str, year: Val, image: str) -> Val {
+    let v = obj()
+    v.set("kind", s(kind))
+    v.set("artist", s(artist))
+    v.set("title", s(title))
+    v.set("year", year.clone())
+    v.set("image", s(image))
+    v
+}
+fn a_song(artist: str, song: str, title: str, year: Val, image: str, album_kind: str) -> Val {
+    let v = info("song", artist, title, year, image)
+    v.set("song", s(song))
+    v.set("albumKind", s(album_kind))
+    v
+}
+fn an_album(artist: str, title: str, year: Val, image: str, type: str) -> Val {
+    let v = info("album", artist, title, year, image)
+    v.set("type", s(type))
+    v
+}
+
+/// ".../100x100bb.jpg" at a size worth keeping.
+fn bigger(url: str) -> str { sized(url, 600) }
+
+/// ".../100x100bb.jpg" at another size.
+pub fn sized(url: str, px: u64) -> str {
+    if !url.ends_with("bb.jpg") && !url.ends_with("bb.png") { return url.clone() }
+    let i = url.len() - 6
+    let j = i
+    while j > 0 && digit(url.byte(j - 1)) { j -= 1 }
+    if j == i || j == 0 || url.byte(j - 1) != 'x' { return url.clone() }
+    let k = j - 1
+    while k > 0 && digit(url.byte(k - 1)) { k -= 1 }
+    if k == j - 1 || k == 0 || url.byte(k - 1) != '/' { return url.clone() }
+    "${url[0..k]}${px}x${px}bb.jpg"
+}
+
+pub fn from_apple(body: Val) -> Val {
+    let r = body.at("results").nth(0)
+    if !r.is_obj() { return null() }
+    let on = r.t("collectionName")
+    let title = std.text.concat(strip_kind(on), "")
+    let said = kind_of_name(on)
+    let kind = if said.len() > 0 { said } else { "album" }
+    let image = bigger(r.t("artworkUrl100"))
+    let year = year_of(r.t("releaseDate"))
+    if r.at("wrapperType").is_text("track") { a_song(r.t("artistName"), r.t("trackName"), title, year, image, kind) } else { an_album(r.t("artistName"), title, year, image, kind) }
+}
+
+/// Deezer's album, or its track with the record type of the album it's on.
+pub fn from_deezer(kind: str, a: Val, album_kind: str) -> Val {
+    if kind == "album" { return an_album(a.at("artist").t("name"), a.t("title"), year_of(a.t("release_date")), a.t("cover_xl"), a.t("record_type")) }
+    let on = a.at("album")
+    a_song(a.at("artist").t("name"), if a.on("title_short") { a.t("title_short") } else { a.t("title") }, on.t("title"), year_of(a.t("release_date")), on.t("cover_xl"), album_kind)
+}
+
+/// Spotify's album or track, from its Web API.
+pub fn from_spotify(kind: str, a: Val) -> Val {
+    let artist = a.at("artists").nth(0).t("name")
+    if kind == "album" { return an_album(artist, a.t("name"), year_of(a.t("release_date")), a.at("images").nth(0).t("url"), a.t("album_type")) }
+    let on = a.at("album")
+    a_song(artist, a.t("name"), on.t("name"), year_of(on.t("release_date")), on.at("images").nth(0).t("url"), on.t("album_type"))
+}
+
+/// Spotify's embed page, the one its web player shows inside other sites. The full page is an empty app
+/// shell, but the embed carries the details as JSON: a track's name, artists and release date (not its
+/// album), an album's name, artist (`subtitle`) and track list.
+pub fn from_embed(kind: str, html: str) -> Val needs { Host } {
+    let open = html.find("<script id=\"__NEXT_DATA__\"") catch { NotFound => return null() }
+    let from = open
+    while from < html.len() && html.byte(from) != '>' { from += 1 }
+    let to = from
+    while to < html.len() && !html.matches_at(to, "</script>") { to += 1 }
+    if to >= html.len() { return null() }
+    let json = Val.parse(std.bytes.of_str(html[from + 1..to])) catch { std.json.Bad { .. } => return null() }
+    let e = json.at("props").at("pageProps").at("state").at("data").at("entity")
+    if !e.is_obj() { return null() }
+    let image = ""
+    let wide: f64 = -1.0
+    for i in e.at("visualIdentity").items("image") { if i.t("url").starts_with("https:") && i.f0("maxWidth") > wide { image = i.t("url"); wide = i.f0("maxWidth") } }
+    let artist = e.at("artists").nth(0).t("name")
+    if artist.len() == 0 { artist = e.t("subtitle") }
+    let year = year_of(e.at("releaseDate").t("isoString"))
+    let name = if e.on("name") { e.t("name") } else { e.t("title") }
+    if kind != "album" { return a_song(artist, name, "", year, image, "") }
+    // Spotify calls a release of up to three songs a single.
+    let count = e.at("trackList").count()
+    an_album(artist, name, year, image, if count > 0 && count <= 3 { "single" } else { "" })
+}
+
+fn unslug(t: str) -> str {
+    let out = ""
+    let gap = false
+    let plain_text = std.text.from_utf8_lossy(std.enc.percent_decode_bytes(std.bytes.of_str(t)) catch { std.Malformed { .. } => return trimmed(t) })
+    let i: u64 = 0
+    while i < plain_text.len() {
+        let w = std.text.decode_char(plain_text, i).len
+        if plain_text.byte(i) == '-' || plain_text.byte(i) == '_' { if !gap { out.push(" ") }; gap = true } else { out.push(plain_text[i..i + w]); gap = false }
+        i += w
+    }
+    trimmed(out)
+}
+
+/// Bandcamp turns apps away from its pages, so its link itself is a guess: the artist's subdomain and the title's slug.
+pub fn from_bandcamp(link: Val) -> Val {
+    let id = link.t("id")
+    let parts: Vec<str> = []
+    for p in id.split("/") { parts.push(std.text.concat(p, "")) } // "https:", "", host, kind, slug
+    if parts.len() < 5 { return null() }
+    let dot = parts[2].find(".") catch { NotFound => parts[2].len() }
+    let artist = unslug(std.text.concat(parts[2][0..dot], ""))
+    let title = unslug(parts[4])
+    if link.at("kind").is_text("album") { an_album(artist, title, null(), "", "") } else { a_song(artist, title, "", null(), "", "") }
+}
+
+/// A SoundCloud page's title reads "Song by Uploader".
+pub fn from_soundcloud(e: Val, url: str) -> Val {
+    let by = e.t("author_name")
+    let title = e.t("title")
+    let tail = " by $by"
+    if by.len() > 0 && title.ends_with(tail) { title = std.text.concat(title[0..title.len() - tail.len()], "") }
+    let image = e.t("thumbnail_url")
+    let v = guess_song(title, by, false)
+    v.set("image", s(if image.starts_with("https:") && !has_any(image, ["placeholder"]) { image } else { "" }))
+    v.set("url", s(url))
+    v.set("kind", s("song"))
+    v
+}
+
+/// A service's answer as something to add: an album as search gives it, with what it is (`role`).
+pub fn offer(v: Val, role: str) -> Val {
+    let single = role == "single"
+    let kind = if single { "single" } else if v.at("kind").is_text("album") { v.t("type") } else { v.t("albumKind") }
+    let out = obj()
+    out.set("title", if single { v.at("song") } else { v.at("title") })
+    out.set("artist", v.at("artist"))
+    out.set("year", v.at("year"))
+    out.set("type", s(match kind { "single" => "Single", "ep" => "EP", "compilation" => "Album \u{b7} Compilation", _ => "Album" }))
+    out.set("image", v.at("image"))
+    out.set("genres", list([]))
+    out.set("role", s(role))
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Songs from a person's title for them
+// ---------------------------------------------------------------------------
+
+/// What uploaders add to a title that isn't its name. Version marks ("OG", "V2", "snippet") stay: with
+/// unreleased songs they tell recordings apart.
+const TITLE_NOISE: [str; 16] = ["official", "video", "audio", "lyric", "lyrics", "visualiser", "visualizer", "unreleased", "leak", "leaked", "prod", "produced", "hq", "hd", "4k", "free"]
+const TITLE_TAILS: [str; 8] = ["unreleased", "leaked", "leak", "official music video", "official video", "official audio", "lyrics", "lyric"]
+
+fn closes(c: u8) -> bool { c == ')' || c == ']' || c == '}' }
+
+fn without_noise(t: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '(' || c == '[' || c == '{' {
+            let j = i + 1
+            while j < t.len() && !closes(t.byte(j)) { j += 1 }
+            if j < t.len() && says_noise(t, i + 1, j) {
+                out = std.text.concat(out[0..back_space(out, out.len())], "")
+                i = j + 1
+                continue
+            }
+        }
+        let w = std.text.decode_char(t, i).len
+        out.push(t[i..i + w])
+        i += w
+    }
+    out
+}
+
+fn says_noise(t: str, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if !wordy(t.byte(i)) { i += 1; continue }
+        let j = i
+        while j < to && wordy(t.byte(j)) { j += 1 }
+        for w in TITLE_NOISE { if w.len() == j - i && has_at(t, i, w) { return true } }
+        i = j
+    }
+    false
+}
+
+/// Where a mark like " - Official Video" or "*leaked*" at the end of a title starts, or the whole length.
+fn mark_at(t: str) -> u64 {
+    let end = back_space(t, t.len())
+    if end > 0 && t.byte(end - 1) == '*' { end -= 1 }
+    for w in TITLE_TAILS {
+        if end < w.len() || !has_at(t, end - w.len(), w) { continue }
+        let at = end - w.len()
+        if at > 0 && wordy(t.byte(at - 1)) { continue }
+        if at > 0 && t.byte(at - 1) == '*' { at -= 1 }
+        let before = back_space(t, at)
+        for dash in ["-", "\u{2013}", "\u{2014}", "|", "*"] { if before >= dash.len() && t.matches_at(before - dash.len(), dash) { return back_space(t, before - dash.len()) } }
+        return before
+    }
+    t.len()
+}
+
+fn quote_mark(c: u32) -> bool { c == 34 || c == 39 || c == 0x201c || c == 0x201d || c == 0x2018 || c == 0x2019 }
+
+/// Without the quotes around it.
+fn unquoted(t: str) -> str {
+    let from = skip_space(t, 0)
+    let to = back_space(t, t.len())
+    while from < to { let d = std.text.decode_char(t, from); if !quote_mark(d.c) { break }; from += d.len }
+    while to > from {
+        let i = to - 1
+        while i > from && t.byte(i) >= 128 && t.byte(i) < 192 { i -= 1 }
+        if !quote_mark(std.text.decode_char(t, i).c) { break }
+        to = i
+    }
+    if from >= to { return "" }
+    std.text.concat(cut(trim(t[from..to]), 300), "")
+}
+
+fn drop_tail(t: str, tail: str) -> str { if t.len() >= tail.len() && has_at(t, t.len() - tail.len(), tail) { std.text.concat(t[0..t.len() - tail.len()], "") } else { t.clone() } }
+
+fn names(artist: str, song: str) -> Val {
+    let v = obj()
+    v.set("artist", s(artist))
+    v.set("song", s(song))
+    v
+}
+
+/// The artist and song a title most likely names: { artist, song }. `uploader` is the account or channel,
+/// used when the title names no artist. `tagged` says the names come from a file's or a service's own tags,
+/// so the artist is the artist and a dash in the title is part of it.
+pub fn guess_song(title: str, uploader: str, tagged: bool) -> Val {
+    let line = title.replace("\r", "\n").replace("\t", "\n")
+    while line.contains("\n\n") { line = line.replace("\n\n", "\n") }
+    let t = trimmed(without_noise(line.replace("\n", " ")))
+    for _ in 0..3 {
+        let end = mark_at(t)
+        if end == t.len() { break }
+        t = trimmed(t[0..end])
+    }
+    if tagged { return names(std.text.concat(cut(trim(uploader), 300), ""), std.text.concat(cut(if t.len() > 0 { t } else { trimmed(title) }, 300), "")) }
+
+    // "Artist - Topic", "ArtistVEVO" and "Artist Official" are the artist.
+    let who = uploader.clone()
+    if has_at(who, who.len() - std.num.min(5, who.len()), "topic") {
+        let a = back_space(who, who.len() - 5)
+        if a < who.len() - 5 && a > 0 && who.byte(a - 1) == '-' { let z = back_space(who, a - 1); if z < a - 1 { who = std.text.concat(who[0..z], "") } }
+    }
+    let less = drop_tail(who, "vevo")
+    if less.len() < who.len() { who = std.text.concat(less[0..back_space(less, less.len())], "") }
+    less = drop_tail(who, "official")
+    if less.len() < who.len() { let z = back_space(less, less.len()); if z < less.len() { who = std.text.concat(less[0..z], "") } }
+
+    // "Artist - Song", or Artist "Song".
+    let dashed_at = false
+    let i: u64 = if t.len() > 0 { std.text.decode_char(t, 0).len } else { 0 }
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if space(d.c) && one_line(std.text.concat(t[0..i], ""), 0) {
+            let k = skip_space(t, i)
+            let mark = std.text.decode_char(t, k)
+            let m = skip_space(t, k + mark.len)
+            if (mark.c == '-' || mark.c == 0x2013 || mark.c == 0x2014) && m > k + mark.len && m < t.len() && one_line(t, m) {
+                let a = unquoted(std.text.concat(t[0..i], ""))
+                let b = unquoted(std.text.concat(t[m..t.len()], ""))
+                if a.len() > 0 && b.len() > 0 { return names(a, b) }
+                dashed_at = true
+                break
+            }
+        }
+        i += d.len
+    }
+    i = if t.len() > 0 && !dashed_at { std.text.decode_char(t, 0).len } else { t.len() }
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if space(d.c) && one_line(std.text.concat(t[0..i], ""), 0) {
+            let k = skip_space(t, i)
+            let mark = std.text.decode_char(t, k)
+            if mark.c == 34 || mark.c == 0x201c {
+                let j = k + mark.len
+                while j < t.len() { let e = std.text.decode_char(t, j).c; if e == 34 || e == 0x201d { break }; j += std.text.decode_char(t, j).len }
+                if j < t.len() && j > k + mark.len {
+                    let rest = skip_space(t, j + std.text.decode_char(t, j).len)
+                    if one_line(t, rest) {
+                        let a = unquoted(std.text.concat(t[0..i], ""))
+                        if a.len() > 0 { return names(a, unquoted("${std.text.concat(t[k + mark.len..j], "")} ${std.text.concat(t[rest..t.len()], "")}")) }
+                        break
+                    }
+                }
+            }
+        }
+        i += d.len
+    }
+    let song = unquoted(t)
+    names(unquoted(who), if song.len() > 0 { song } else { unquoted(title) })
+}

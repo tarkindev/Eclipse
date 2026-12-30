@@ -8,6 +8,7 @@
 // the owner makes the invite links; each lets one person in.
 
 import { Refusal, json, redirect, random, sha256, cookie, setCookie, body, isLocal } from './http.mjs';
+import { rule, is } from './blood.mjs';
 import { friendsByInvite, forgetFriends } from './friends.mjs';
 import { forgetDiscord } from './discord.mjs';
 
@@ -19,8 +20,7 @@ const PENDING_MS = 10 * 60e3;
 const GRANT_MS = 2 * 60e3;
 const MAX_INVITES = 50;
 
-const clean = (s, max) => String(s || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
-const picture = (url) => (/^https:\/\/[a-z0-9.-]+\//i.test(String(url || '')) ? String(url).slice(0, 500) : '');
+const clean = (s, max) => rule('site.clean', s || '', max);
 
 async function form(url, fields) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams(fields) });
@@ -36,7 +36,8 @@ async function withToken(url, token) {
 
 /**
  * Each way of signing in: whether it's set up here, the page to send the
- * browser to, and who came back ({ subject, name, picture }).
+ * browser to, and what it says about who came back (`site.person` in
+ * blood/site.blood makes a person of it).
  */
 const PROVIDERS = {
   discord: {
@@ -44,9 +45,7 @@ const PROVIDERS = {
     authorize: (env, back, state) => `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: env.DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: back, scope: 'identify', state, prompt: 'none' })}`,
     async identify(env, code, back) {
       const t = await form('https://discord.com/api/oauth2/token', { client_id: env.DISCORD_CLIENT_ID, client_secret: env.DISCORD_CLIENT_SECRET, grant_type: 'authorization_code', code, redirect_uri: back });
-      const u = await withToken('https://discord.com/api/users/@me', t.access_token);
-      if (!/^\d{5,25}$/.test(String(u.id || ''))) throw new Error('Discord named nobody');
-      return { subject: String(u.id), name: u.global_name || u.username, picture: u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=128` : '' };
+      return withToken('https://discord.com/api/users/@me', t.access_token);
     },
   },
   google: {
@@ -54,9 +53,7 @@ const PROVIDERS = {
     authorize: (env, back, state) => `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', redirect_uri: back, scope: 'openid profile', state, prompt: 'select_account' })}`,
     async identify(env, code, back) {
       const t = await form('https://oauth2.googleapis.com/token', { client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, grant_type: 'authorization_code', code, redirect_uri: back });
-      const u = await withToken('https://openidconnect.googleapis.com/v1/userinfo', t.access_token);
-      if (!u.sub) throw new Error('Google named nobody');
-      return { subject: String(u.sub), name: u.name || u.given_name, picture: u.picture };
+      return withToken('https://openidconnect.googleapis.com/v1/userinfo', t.access_token);
     },
   },
   // For working on Eclipse on this computer: signs in as whoever is named,
@@ -65,14 +62,11 @@ const PROVIDERS = {
   dev: {
     ready: (env, url) => env.DEV_SIGNIN === '1' && isLocal(url),
     authorize: (env, back, state, url) => `${back}?${new URLSearchParams({ code: clean(url.searchParams.get('name'), 40) || 'Tester', state })}`,
-    identify: async (env, code) => ({ subject: clean(code, 40).toLowerCase(), name: clean(code, 40), picture: '' }),
+    identify: async (env, code) => ({ id: clean(code, 40).toLowerCase(), name: clean(code, 40) }),
   },
 };
 
 const callbackOf = (url, provider) => `${url.origin}/api/auth/callback/${provider}`;
-
-/** The Windows app comes back to an address on its own computer, and nowhere else. */
-const APP_BACK = /^http:\/\/127\.0\.0\.1:\d{2,5}\/callback$/;
 
 // ---------------------------------------------------------------------------
 // The signed-in device
@@ -80,8 +74,8 @@ const APP_BACK = /^http:\/\/127\.0\.0\.1:\d{2,5}\/callback$/;
 
 /** Who is asking: { account, name, picture, owner, rev, hash }, or null. */
 export async function whoIs(request, env, url) {
-  const bearer = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(request.headers.get('Authorization') || '');
-  const token = bearer ? bearer[1] : cookie(request, SESSION);
+  const bearer = rule('site.bearer', request.headers.get('Authorization') || '');
+  const token = bearer || cookie(request, SESSION);
   if (!token) return null;
   // A cookie rides along on its own, so a change must come from Eclipse's own page.
   if (!bearer && request.method !== 'GET' && request.method !== 'HEAD' && request.headers.get('Origin') !== url.origin) return null;
@@ -120,11 +114,12 @@ async function start(request, env, url) {
   const name = q.get('provider') || '';
   const p = Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : null;
   const app = q.get('app') || '';
-  if (app && !APP_BACK.test(app)) throw new Refusal(400, 'Not an address the Windows app comes back to.');
+  // The Windows app comes back to an address on its own computer, and nowhere else.
+  if (app && !is('app', app)) throw new Refusal(400, 'Not an address the Windows app comes back to.');
   const appState = clean(q.get('state'), 100);
   if (!p || !p.ready(env, url)) return app ? redirect(`${app}?${new URLSearchParams({ error: 'unavailable', state: appState })}`) : redirect('/?signin=unavailable');
   const challenge = q.get('challenge') || '';
-  if (app && !/^[A-Za-z0-9_-]{43}$/.test(challenge)) throw new Refusal(400, 'The Windows app’s sign-in is missing its check.');
+  if (app && !is('challenge', challenge)) throw new Refusal(400, 'The Windows app’s sign-in is missing its check.');
   let link = '';
   if (q.get('link') === '1') {
     const who = await whoIs(request, env, url);
@@ -160,14 +155,14 @@ async function callback(request, env, url, name) {
 
   let who;
   try {
-    who = await p.identify(env, q.get('code'), callbackOf(url, name));
+    who = rule('site.person', name, await p.identify(env, q.get('code'), callbackOf(url, name)));
+    if (!who) throw new Error('it named nobody');
   } catch (err) {
     console.error(`[eclipse] ${name} sign-in failed: ${err.message}`);
     return fail('failed');
   }
   const now = Date.now();
-  const subject = clean(who.subject, 100);
-  const display = clean(who.name, 60) || 'Listener';
+  const { subject, name: display, picture } = who;
   const known = await env.DB.prepare('SELECT account FROM identities WHERE provider = ? AND subject = ?').bind(name, subject).first();
 
   // A second sign-in being added to an account that's already open.
@@ -191,7 +186,7 @@ async function callback(request, env, url, name) {
       if (!claimed) return fail(row.invite ? 'invite-used' : 'uninvited');
     }
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO accounts (id, name, picture, owner, rev, created_at) VALUES (?, ?, ?, ?, 0, ?)').bind(account, display, picture(who.picture), first ? 1 : 0, now),
+      env.DB.prepare('INSERT INTO accounts (id, name, picture, owner, rev, created_at) VALUES (?, ?, ?, ?, 0, ?)').bind(account, display, picture, first ? 1 : 0, now),
       env.DB.prepare('INSERT INTO identities (provider, subject, account, name, added_at) VALUES (?, ?, ?, ?, ?)').bind(name, subject, account, display, now),
       // Whoever invited them is their first friend.
       ...(first ? [] : friendsByInvite(env, account, row.invite, now)),

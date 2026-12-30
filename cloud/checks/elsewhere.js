@@ -8,6 +8,7 @@ const path = require('node:path');
 const CORE = path.join(__dirname, '..', '..', 'src', 'core') + path.sep;
 let failed = 0;
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail !== '' ? `  (${detail})` : ''}`); };
+require(CORE + 'blood').start(new WebAssembly.Module(require('node:fs').readFileSync(CORE + 'eclipse.wasm'))); // Eclipse's rules
 const host = require(CORE + 'host');
 const mem = new Map();
 Object.assign(host, {
@@ -119,5 +120,5 @@ const track = (over = {}) => new Response(JSON.stringify({
   check('offline, nothing is shown and nothing breaks', el.state.status === 'empty');
 
   console.log(failed ? `${failed} FAILED` : 'all passed');
-  process.exit(failed ? 1 : 0);
+  process.exitCode = failed ? 1 : 0;
 })().catch((e) => { console.error(e); process.exit(1); });

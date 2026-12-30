@@ -24,7 +24,7 @@ const OFFLINE = process.argv.includes('--worker');
 const SEED = process.argv.includes('--seed') ? path.resolve(process.argv[process.argv.indexOf('--seed') + 1] || '.') : '';
 const TYPES = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', json: 'application/json; charset=utf-8',
-  map: 'application/json; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+  map: 'application/json; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', wasm: 'application/wasm', jpg: 'image/jpeg', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
   ttf: 'font/ttf', otf: 'font/otf', woff: 'font/woff', woff2: 'font/woff2',
 };
 

@@ -1,0 +1,381 @@
+/// Apple Music, from the data Apple sends when you ask privacy.apple.com for a copy of your data.
+/// Three files of that export are read: your library's songs (JSON), one row per playback (CSV),
+/// and plays per song per day (CSV). Apple doesn't document these files and has renamed columns
+/// between exports, so columns and keys are matched loosely, and an error names what was found.
+namespace eclipse
+
+pub const MIN_PLAY: f64 = 30000.0
+const MAX_PLAY: f64 = 21600000.0
+pub const DAY: f64 = 86400000.0
+
+const LIB_TITLE: [str; 4] = ["title", "name", "songname", "trackname"]
+const LIB_ARTIST: [str; 3] = ["artist", "artistname", "trackartist"]
+const LIB_ALBUM_ARTIST: [str; 2] = ["albumartist", "albumartistname"]
+const LIB_ALBUM: [str; 3] = ["album", "albumname", "albumtitle"]
+const LIB_YEAR: [str; 5] = ["trackyear", "year", "releaseyear", "releasedate", "albumyear"]
+const LIB_PLAYS: [str; 4] = ["trackplaycount", "playcount", "plays", "numberofplays"]
+const LIB_LIKE: [str; 8] = ["tracklikerating", "likerating", "trackrating", "loved", "islove", "isloved", "favorite", "isfavorite"]
+const LIB_ALBUM_LIKE: [str; 3] = ["albumlikerating", "albumloved", "albumfavorite"]
+const LIB_KIND: [str; 4] = ["contenttype", "mediatype", "mediakind", "kind"]
+
+/// One play: when it started, how long it lasted, and what was played. `aa` is the album's artist
+/// when it isn't the track's; `app` is who says so.
+pub struct Play {
+    pub t: f64
+    pub ms: f64
+    pub track: str
+    pub artist: str
+    pub album: str
+    pub aa: str = ""
+    pub app: str = ""
+    pub imported: bool = false
+    pub synced: bool = false
+    pub exact: bool = false
+}
+
+/// A song in an Apple Music library.
+pub struct Song {
+    pub title: str
+    pub album: str
+    pub artist: str
+    pub album_artist: str
+    pub year: f64
+    pub plays: f64
+    pub like: f64
+    pub album_like: f64
+}
+
+/// A key as Apple's files are matched by: lowercase letters and digits only.
+fn key_of(t: str) -> str needs { Host } {
+    let low = lower(t)
+    let out = std.text.with_capacity(low.len())
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) { out.push_byte(c) }
+    }
+    out
+}
+
+/// Whether a member of a file's row is one the importers read.
+fn row_key(key: str) -> bool needs { Host } {
+    if key == "ts" || key == "ms_played" || key == "msPlayed" || key == "endTime" || key == "artistName" || key.starts_with("master_metadata_") { return true }
+    let k = key_of(key)
+    one_of(k, LIB_TITLE) || one_of(k, LIB_ARTIST) || one_of(k, LIB_ALBUM_ARTIST) || one_of(k, LIB_ALBUM) || one_of(k, LIB_YEAR)
+        || one_of(k, LIB_PLAYS) || one_of(k, LIB_LIKE) || one_of(k, LIB_ALBUM_LIKE) || one_of(k, LIB_KIND)
+}
+
+/// The value of the first of `names` a row has, matching keys loosely. `keys` are the row's own, by `key_of`.
+fn pick(row: Val, keys: Vec<str>, names: [str]) -> Val {
+    for name in names {
+        let i = keys.len()
+        while i > 0 {
+            i -= 1
+            if keys[i] != name { continue }
+            if !(row.vals[i].kind is .Null) && !(row.vals[i].kind is .Str && row.vals[i].text.len() == 0) { return row.vals[i].clone() }
+            break
+        }
+    }
+    nothing()
+}
+
+fn loose_keys(row: Val) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    for k in row.keys { out.push(key_of(k)) }
+    out
+}
+
+/// LIKE, LOVE, true and 1 are 1; DISLIKE is -1; anything else 0.
+fn like_value(v: Val) -> f64 needs { Host } {
+    if (v.kind is .Bool | .Num) && v.x == 1.0 { return 1.0 }
+    let t = lower(trimmed(v.or_blank()))
+    if t.starts_with("dislik") || t.starts_with("unlik") || t.starts_with("dislove") || t == "false" || t == "-1" { return -1.0 }
+    for w in ["like", "love", "true", "1", "yes", "favorite", "favourite"] { if t.starts_with(w) { return 1.0 } }
+    0.0
+}
+
+/// Which items of a parsed file are its songs, or none when it isn't a library.
+fn library_rows(json: Val) -> Vec<u64> needs { Host } {
+    let out: Vec<u64> = []
+    for i in 0..json.vals.len() {
+        let row = json.vals[i]
+        if !row.is_obj() { continue }
+        // Spotify's files have their own shapes.
+        if row.has("master_metadata_album_album_name") || row.has("ts") || row.has("msPlayed") { return [] }
+        out.push(i)
+    }
+    let sample = std.num.min(out.len(), 200)
+    let looks: u64 = 0
+    for i in 0..sample {
+        let row = json.vals[out[i]]
+        let keys = loose_keys(row)
+        if !(pick(row, keys, LIB_ALBUM).kind is .Undef) && !(pick(row, keys, LIB_TITLE).kind is .Undef) { looks += 1 }
+    }
+    if sample > 0 && looks * 2 >= sample { out } else { [] }
+}
+
+/// Where in a parsed file its songs would be: the file itself, or the first list of things in it.
+fn library_list(json: Val) -> Option<view Val> {
+    if json.is_list() { return .Some(json) }
+    if json.is_obj() {
+        for i in 0..json.vals.len() {
+            if json.vals[i].is_list() && json.vals[i].vals.any({ x => x.is_obj() || x.is_list() }) { return .Some(json.vals[i]) }
+        }
+    }
+    .None
+}
+
+pub fn is_library(json: Val) -> bool needs { Host } {
+    let .Some(rows) = library_list(json) else { return false }
+    !library_rows(rows).is_empty()
+}
+
+pub fn library_songs(json: Val) -> Vec<Song> needs { Host } {
+    let out: Vec<Song> = []
+    let .Some(list) = library_list(json) else { return out }
+    for at in library_rows(list) {
+        let row = list.vals[at]
+        let keys = loose_keys(row)
+        let kind = pick(row, keys, LIB_KIND).or_empty()
+        if has_any(kind, ["video", "podcast", "book", "movie", "tv"]) { continue }
+        let title = clean(pick(row, keys, LIB_TITLE).or_blank(), 300)
+        let album = clean(pick(row, keys, LIB_ALBUM).or_blank(), 300)
+        let artist = clean(pick(row, keys, LIB_ARTIST).or_blank(), 300)
+        let album_artist = clean(pick(row, keys, LIB_ALBUM_ARTIST).or_blank(), 300)
+        if title.len() == 0 || album.len() == 0 || (artist.len() == 0 && album_artist.len() == 0) { continue }
+        out.push(Song {
+            title, album
+            artist: if artist.len() > 0 { artist.clone() } else { album_artist.clone() }
+            album_artist: if album_artist.len() > 0 { album_artist.clone() } else { artist.clone() }
+            year: year_in(pick(row, keys, LIB_YEAR).or_blank(), 1800.0, 2099.0)
+            plays: max(0.0, or0(parse_int(pick(row, keys, LIB_PLAYS).str_of())))
+            like: like_value(pick(row, keys, LIB_LIKE))
+            album_like: like_value(pick(row, keys, LIB_ALBUM_LIKE))
+        })
+    }
+    out
+}
+
+struct Shelf { artist: str, title: str, year: f64, plays: f64, songs: f64, liked: f64, like: f64 }
+
+/// Library songs as albums. An album counts when you have 3 or more of its songs, or loved the
+/// album or 2 of its songs; a single saved song isn't an album taste signal. Disliked albums are left out.
+pub fn library_albums(songs: Vec<Song>) -> Val needs { Host } {
+    let index = Map.new<str, u64>()
+    let shelves: Vec<Shelf> = []
+    for t in songs {
+        let k = "${loose(t.album_artist)}\u{1}${loose(t.album)}"
+        let i = index.lookup(k) ?? shelves.len()
+        if i == shelves.len() {
+            index.insert(k, i)
+            shelves.push(Shelf { artist: t.album_artist.clone(), title: t.album.clone(), year: 0.0, plays: 0.0, songs: 0.0, liked: 0.0, like: 0.0 })
+        }
+        shelves[i].songs += 1.0
+        shelves[i].plays += t.plays
+        if t.like > 0.0 { shelves[i].liked += 1.0 }
+        if t.album_like != 0.0 { shelves[i].like = t.album_like }
+        if t.year != 0.0 && (shelves[i].year == 0.0 || t.year < shelves[i].year) { shelves[i].year = t.year }
+    }
+    shelves.retain({ g => g.like >= 0.0 && (g.songs >= 3.0 || g.like > 0.0 || g.liked >= 2.0) })
+    shelves.sort_by({ x, y =>
+        if x.like != y.like { by(y.like, x.like) } else if x.plays != y.plays { by(y.plays, x.plays) } else { by(y.songs, x.songs) }
+    })
+    let out = list([])
+    for g in shelves {
+        let a = obj()
+        a.set("artist", s(g.artist))
+        a.set("title", s(g.title))
+        a.set("year", if g.year == 0.0 { null() } else { n(g.year) })
+        a.set("plays", n(g.plays))
+        out.add(a)
+    }
+    out
+}
+
+/// Finds a song's album and artists in a library, for history files that leave them out.
+pub struct Lookup { songs: Vec<Song>, by_album: Map<str, u64>, by_artist: Map<str, u64> }
+
+pub fn Lookup.of(move songs: Vec<Song>) -> Lookup needs { Host } {
+    let by_album = Map.new<str, u64>()
+    let by_artist = Map.new<str, u64>()
+    for i in 0..songs.len() {
+        let song = loose(songs[i].title)
+        let _ = by_album.ensure("$song|${loose(songs[i].album)}", i)
+        let _ = by_artist.ensure("$song|${loose(songs[i].artist)}", i)
+        let _ = by_artist.ensure("$song|${loose(songs[i].album_artist)}", i)
+    }
+    Lookup { songs, by_album, by_artist }
+}
+
+const ACT_SONG: [str; 4] = ["song name", "content name", "track name", "title"]
+const ACT_ALBUM: [str; 2] = ["album name", "container album name"]
+const ACT_ARTIST: [str; 2] = ["artist name", "artist"]
+const ACT_CONTAINER: [str; 1] = ["container artist name"]
+const ACT_MS: [str; 3] = ["play duration milliseconds", "play duration in milliseconds", "play duration ms"]
+const ACT_START: [str; 2] = ["event start timestamp", "event start time"]
+const ACT_END: [str; 2] = ["event end timestamp", "event end time"]
+
+/// Which Apple Music history file a table is, from its header row: "activity", "daily" or "".
+pub fn history_kind(first: Vec<str>) -> str needs { Host } {
+    let h = headers(first)
+    if column(h, ACT_MS) != -1 && column(h, ACT_SONG) != -1 && (column(h, ACT_START) != -1 || column(h, ACT_END) != -1) { return "activity" }
+    if column(h, ["track description"]) != -1 && column(h, ["date played"]) != -1 { "daily" } else { "" }
+}
+
+fn time_of(t: str) -> f64 needs { Host } {
+    let v = trim(t)
+    if v.len() == 0 { return std.f64.NAN }
+    let at = parse_date(v)
+    if std.f64.is_finite(at) && at > 0.0 { at } else { std.f64.NAN }
+}
+
+/// What a history file held: its plays, the times it covers, and how many plays had to be left out.
+pub struct Heard { pub plays: Vec<Play>, pub ranges: Vec<(f64, f64)>, pub missing: u64 }
+
+/// Plays from Play Activity rows. Songs with no artist column are matched to your library, by song and album.
+pub fn plays_from_activity(rows: Vec<Vec<str>>, lookup: Lookup) -> Heard needs { Host } fails { Refused } {
+    let h = headers(rows[0])
+    let song = column(h, ACT_SONG)
+    let album = column(h, ACT_ALBUM)
+    let artist = column(h, ACT_ARTIST)
+    let container = column(h, ACT_CONTAINER)
+    let ms_at = column(h, ACT_MS)
+    let start_at = column(h, ACT_START)
+    let end_at = column(h, ACT_END)
+    let received = column(h, ["event received timestamp"])
+    let kind = column(h, ["event type"])
+    let media = column(h, ["media type"])
+    if song == -1 || album == -1 { fail Refused { why: "This Play Activity file has no song or album column. Columns found: ${columns_found(h, 14)}." } }
+    // Some exports log a start and an end event for each play: count the ends only.
+    let ends = false
+    if kind != -1 { for i in 1..rows.len() { if trim(cell(rows[i], kind)).eq_ignore_ascii_case("PLAY_END") { ends = true; break } } }
+    let plays: Vec<Play> = []
+    let from = std.f64.INFINITY
+    let to = std.f64.NEG_INFINITY
+    let missing: u64 = 0
+    for i in 1..rows.len() {
+        let r = rows[i]
+        if ends && !trim(cell(r, kind)).eq_ignore_ascii_case("PLAY_END") { continue }
+        if media != -1 && has_any(cell(r, media), ["video"]) { continue }
+        let start = time_of(cell(r, start_at))
+        let end = time_of(cell(r, end_at))
+        let ms = to_num(cell(r, ms_at))
+        if !std.f64.is_finite(ms) || ms <= 0.0 { ms = if std.f64.is_finite(start) && std.f64.is_finite(end) { end - start } else { 0.0 } }
+        ms = min(MAX_PLAY, max(0.0, round(ms)))
+        let t = if std.f64.is_finite(start) { start } else if std.f64.is_finite(end) { end - ms } else { time_of(cell(r, received)) - ms }
+        if !std.f64.is_finite(t) { continue }
+        from = min(from, t)
+        to = max(to, t + ms)
+        let track = clean(cell(r, song), 300)
+        let on = clean(cell(r, album), 300)
+        if track.len() == 0 || on.len() == 0 || ms < MIN_PLAY { continue }
+        let who = clean(cell(r, artist), 300)
+        let known = lookup.by_album.lookup("${loose(track)}|${loose(on)}")
+        if who.len() == 0 { if known is .Some(k) { who = lookup.songs[k].artist.clone() } }
+        if who.len() == 0 { who = clean(cell(r, container), 300) }
+        if who.len() == 0 { missing += 1; continue }
+        let aa = match known { .Some(k) => other_artist(lookup.songs[k].album_artist, who), .None => "" }
+        plays.push(Play { t: round(t), ms, track, artist: who, album: on, aa })
+    }
+    let ranges: Vec<(f64, f64)> = if from <= to { [(from, to)] } else { [] }
+    Heard { plays, ranges, missing }
+}
+
+fn other_artist(album_artist: str, artist: str) -> str needs { Host } { if loose(album_artist) != loose(artist) { album_artist.clone() } else { "" } }
+
+/// "2024-05-06" or "20240506" at the start of `t`: the start of that day here, or NaN.
+fn day_start(t: str) -> f64 needs { Host } {
+    let digits = ""
+    let i: u64 = 0
+    while i < t.len() && digits.len() < 8 {
+        let c = t.byte(i)
+        if std.text.is_ascii_digit(c) { digits.push_byte(c) } else if c != '-' || (digits.len() != 4 && digits.len() != 6) || t.byte(i - 1) == '-' { return std.f64.NAN }
+        i += 1
+    }
+    if digits.len() < 8 { return std.f64.NAN }
+    Host.midnight(to_num(digits[0..4]), to_num(digits[4..6]) - 1.0, to_num(digits[6..8]))
+}
+
+/// Splits "Artist - Title" at its first spaced dash: where the first part ends and the second starts.
+pub fn spaced_dash(t: str, dashes: [u32]) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if !space(d.c) { i += d.len; continue }
+        let j = skip_space(t, i)
+        if j < t.len() {
+            let dash = std.text.decode_char(t, j)
+            if dashes.any({ x => x == dash.c }) {
+                let k = skip_space(t, j + dash.len)
+                if k > j + dash.len && one_line(t, k) { return .Some((i, k)) }
+            }
+        }
+        if !one_line(t[i..j], 0) { return .None }
+        i = j
+    }
+    .None
+}
+
+/// Plays from "Play History Daily Tracks.csv": a count per song per day, with no album and no exact
+/// time. The album comes from your library; each play is placed in the first hour Apple lists for that day.
+pub fn plays_from_daily(rows: Vec<Vec<str>>, lookup: Lookup) -> Heard needs { Host } {
+    let h = headers(rows[0])
+    let desc = column(h, ["track description"])
+    let date = column(h, ["date played"])
+    let count = column(h, ["play count", "plays"])
+    let ms_at = column(h, ACT_MS)
+    let hours = column(h, ["hours", "hour"])
+    let plays: Vec<Play> = []
+    let ranges: Vec<(f64, f64)> = []
+    let missing: u64 = 0
+    for i in 1..rows.len() {
+        let r = rows[i]
+        let day = day_start(trim(cell(r, date)))
+        if !std.f64.is_finite(day) { continue }
+        ranges.push((day, day + DAY - 1.0))
+        let times = max(1.0, or1(parse_int(cell(r, count))))
+        let each = min(MAX_PLAY, round(or0(to_num(cell(r, ms_at))) / times))
+        if each < MIN_PLAY { continue }
+        let said = cell(r, desc)
+        let .Some((end, start)) = spaced_dash(said, [45]) else { continue }
+        let artist = clean(said[0..end], 300)
+        let track = clean(said[start..said.len()], 300)
+        let .Some(k) = lookup.by_artist.lookup("${loose(track)}|${loose(artist)}") else { missing += times.to_u64(); continue }
+        let hour = first_hour(cell(r, hours))
+        let t = day + (if hour >= 0.0 && hour < 24.0 { hour } else { 12.0 }) * 3600000.0
+        let aa = other_artist(lookup.songs[k].album_artist, artist)
+        for _ in 0..times.to_u64() {
+            plays.push(Play { t, ms: each, track: track.clone(), artist: artist.clone(), album: lookup.songs[k].album.clone(), aa: aa.clone() })
+            t += each
+        }
+    }
+    Heard { plays, ranges, missing }
+}
+
+fn or1(x: f64) -> f64 { if std.f64.is_nan(x) || x == 0.0 { 1.0 } else { x } }
+
+/// The first of "17, 18" or "17 18".
+fn first_hour(t: str) -> f64 {
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if d.c != ',' && !space(d.c) { break }
+        i += d.len
+    }
+    let j = i
+    while j < t.len() {
+        let d = std.text.decode_char(t, j)
+        if d.c == ',' || space(d.c) { break }
+        j += d.len
+    }
+    parse_int(t[i..j])
+}
+
+/// Play counts per album (5 or more plays), for the album importer.
+pub fn albums_from_plays(plays: Vec<Play>) -> Val needs { Host } {
+    let tally = Tally.new()
+    for p in plays {
+        let artist = if p.aa.len() > 0 { p.aa.clone() } else { p.artist.clone() }
+        tally.count("${loose(artist)}\u{1}${loose(p.album)}", artist, p.album)
+    }
+    tally.albums(5.0)
+}

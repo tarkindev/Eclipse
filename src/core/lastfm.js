@@ -3,17 +3,10 @@
 // Last.fm import: a user's most-played albums, via the official API
 // (https://www.last.fm/api). Read-only; needs an API key and a public profile.
 
+const blood = require('./blood');
+
 const API = 'https://ws.audioscrobbler.com/2.0/';
 const USER_AGENT = 'Eclipse/0.2.0 (desktop music rating app)';
-
-function pickImage(images) {
-  if (!Array.isArray(images)) return '';
-  for (const size of ['extralarge', 'large', 'medium']) {
-    const img = images.find((i) => i.size === size && i['#text']);
-    if (img) return img['#text'];
-  }
-  return '';
-}
 
 async function call(method, params, apiKey) {
   const qs = new URLSearchParams({ method, api_key: apiKey, format: 'json', ...params });
@@ -46,9 +39,6 @@ function explain(err) {
   }
 }
 
-// Last.fm's placeholder star image means "no artwork".
-const PLACEHOLDER = /2a96cbd8b46e442fc41c2b86b821562f/;
-
 /**
  * @param {string} apiKey
  * @param {string} username
@@ -60,18 +50,7 @@ async function getTopAlbums(apiKey, username, limit = 300) {
   if (!user) throw new Error('Enter a Last.fm username.');
   try {
     const body = await call('user.gettopalbums', { user, period: 'overall', limit: String(limit) }, apiKey);
-    const albums = [].concat((body.topalbums && body.topalbums.album) || [])
-      .map((a) => {
-        const image = pickImage(a.image);
-        return {
-          title: a.name || '',
-          artist: (a.artist && (a.artist.name || a.artist['#text'])) || '',
-          plays: Number(a.playcount) || 0,
-          image: PLACEHOLDER.test(image) ? '' : image,
-        };
-      })
-      .filter((a) => a.title && a.artist && a.plays >= 3);
-    return { albums, username: user };
+    return { albums: blood.call('lastfm.albums', body), username: user };
   } catch (err) {
     throw new Error(explain(err));
   }

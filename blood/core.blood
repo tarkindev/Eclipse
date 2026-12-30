@@ -1,0 +1,238 @@
+namespace eclipse
+
+/// Every rule the apps ask for, by name. Some take a piece of text, the rest a list of values.
+fn core_answer(name: str, input: [u8]) -> str needs { Host } {
+    core_ask(name, input) catch {
+        Refused { why } => std.text.concat("e", why)
+        std.json.Bad { .. } => "eEclipse asked its rules something they can\u{2019}t read."
+    }
+}
+
+fn core_ask(name: str, input: [u8]) -> str needs { Host } fails { Refused, std.json.Bad } {
+    if name == "plays.hold" { return text_answer("${std.hot.box_new<Held>(hold(input)?)}") }
+    if name == "tags.give" { return give_tape(input) }
+    if name == "site.changes" { return text_answer(changes(input)) }
+    if text_rule(name, input)? is .Some(t) { return t }
+    let a = Val.parse(input)?
+    // Each group of rules answers for the names that start its way.
+    let dot = name.find(".") ?? name.len()
+    let found = match name[0..dot] {
+        "lib" => library_rule(name, mut a)
+        "sync" => sync_rule(name, a)
+        "mb" => catalog_rule(name, a)
+        "link" | "file" | "tags" => link_rule(name, a)
+        "cover" | "play" | "preview" | "spotify" | "lastfm" | "elsewhere" | "share" => service_rule(name, a)
+        "site" | "discord" | "friends" => site_rule(name, a)
+        _ => play_rule(name, a)?
+    }
+    if found is .Some(v) { return json_answer(v) }
+    match name {
+        "compatible" => json_answer(b(compatible(a.nth(0).str_of(), a.nth(1).str_of())))
+        "text" => json_answer(s(a.nth(0).str_of()))
+        "echo" => json_answer(a)
+        _ => "eEclipse has no rule by that name."
+    }
+}
+
+fn text_rule(name: str, input: [u8]) -> Option<str> needs { Host } fails { Refused } {
+    let text = std.text.from_utf8_lossy(input)
+    match name {
+        "normalize" => .Some(text_answer(normalize(text)))
+        "trackKey" => .Some(text_answer(track_key(text)))
+        "nameKey" => .Some(text_answer(name_key(text)))
+        "stripKind" => .Some(text_answer(strip_kind(text)))
+        "plain" => .Some(text_answer(plain(text)))
+        "loose" => .Some(text_answer(loose(text)))
+        "lower" => .Some(text_answer(lower(text)))
+        "clean" => .Some(text_answer(clean(text, 300)))
+        "number" => .Some(json_answer(n(to_num(text))))
+        "parseInt" => .Some(json_answer(n(parse_int(text))))
+        "parseFloat" => .Some(json_answer(n(parse_float(text))))
+        "import.file" => .Some(json_answer(parse_file(text)?))
+        "history.add" => {
+            // The import's number, then the file.
+            let one = text.find("\u{1}") catch { NotFound => return .None }
+            let at = number_of(text[0..one])
+            let im = std.hot.box_take<Import>(at)
+            let res = try im.add(text[one + 1..text.len()])
+            std.hot.box_put<Import>(at, im)
+            res?
+            .Some("n")
+        }
+        _ => .None
+    }
+}
+
+/// A piece of a music file: the reader's number, where the piece starts and how much was asked for, then its bytes.
+fn give_tape(input: [u8]) -> str {
+    let at: u64 = 0
+    let head: Vec<str> = []
+    let from: u64 = 0
+    while at < input.len() && head.len() < 3 {
+        if input[at] == 1 { head.push(std.text.from_utf8_lossy(input[from..at])); from = at + 1 }
+        at += 1
+    }
+    if head.len() < 3 { return "n" }
+    let tape = std.hot.box_take<Tape>(number_of(head[0]))
+    tape.give(to_num(head[1]), to_num(head[2]), input[from..input.len()])
+    std.hot.box_put<Tape>(number_of(head[0]), tape)
+    "n"
+}
+
+/// Questions about MusicBrainz: what to ask it, and what its answers (the first value) say.
+fn catalog_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    let body = if a.vals.is_empty() { nothing() } else { a.vals[0].clone() }
+    let one = a.nth(1).or_empty()
+    let two = a.nth(2).or_empty()
+    match name {
+        "mb.genres" => .Some(genres(body, if a.nth(1).nil() { 1.0 } else { a.nth(1).num() }))
+        "mb.album" => .Some(album_details(body))
+        "mb.searchFor" => .Some(s(album_query(body.or_empty(), one)))
+        "mb.search" => .Some(albums_found(body, one))
+        "mb.songsFor" => .Some(s(song_query(body.or_empty())))
+        "mb.songs" => .Some(songs_found(body, one))
+        "mb.findFor" => .Some(s(find_query(body.or_empty(), one)))
+        "mb.find" => .Some(s(best_match(body, one, two, a.nth(3).or_empty())))
+        "mb.singleFor" => .Some(s(single_query(body.or_empty(), one)))
+        "mb.single" => .Some(single_found(body, one, two))
+        "mb.recordingFor" => .Some(s(recording_query(body.or_empty(), one)))
+        "mb.albumOf" => .Some(s(album_of(body, one, two)))
+        "mb.artistNames" => .Some(artist_names(body.or_empty()))
+        "mb.artistFor" => .Some(s(artist_query(body.or_empty())))
+        "mb.artist" => .Some(s(artist_found(body, one)))
+        "mb.artistName" => .Some(s(artist_name(body)))
+        "mb.page" => .Some(page_links(body))
+        "mb.streaming" => .Some(stream_links(body))
+        "mb.covers" => .Some(covers_of(body))
+        "mb.tracks" => .Some(track_list(body))
+        _ => .None
+    }
+}
+
+/// Questions about pasted links and music files.
+fn link_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    let body = a.nth(0)
+    match name {
+        "link.looks" => .Some(b(looks_like_link(body.or_empty())))
+        "link.parse" => .Some(parse_link(body.or_empty(), a.nth(1)))
+        "link.apple" => .Some(from_apple(body))
+        "link.deezer" => .Some(from_deezer(body.or_empty(), a.nth(1), a.nth(2).or_empty()))
+        "link.spotify" => .Some(from_spotify(body.or_empty(), a.nth(1)))
+        "link.embed" => .Some(from_embed(body.or_empty(), a.nth(1).or_empty()))
+        "link.bandcamp" => .Some(from_bandcamp(body))
+        "link.soundcloud" => .Some(from_soundcloud(body, a.nth(1).or_empty()))
+        "link.guess" => .Some(guess_song(body.or_empty(), a.nth(1).or_empty(), a.nth(2).truthy()))
+        "link.offer" => .Some(offer(body, a.nth(1).or_empty()))
+        "file.name" => .Some(from_name(body.or_empty()))
+        "file.track" => .Some(file_track(body, a.nth(1).or_empty()))
+        "file.group" => .Some(group_files(a.vals[0].vals))
+        "file.named" => .Some(as_named(body))
+        "file.hint" => .Some(s(album_hint(body)))
+        "tags.open" => .Some(s("${std.hot.box_new<Tape>(Tape.new(body.num()))}"))
+        "tags.drop" => { std.hot.box_drop<Tape>(number_of(body.text)); .Some(null()) }
+        "tags.read" | "tags.cover" => {
+            let tape = std.hot.box_take<Tape>(number_of(body.text))
+            let v = if name == "tags.read" { tape.read() } else { s(tape.cover()) }
+            std.hot.box_put<Tape>(number_of(body.text), tape)
+            .Some(v)
+        }
+        _ => .None
+    }
+}
+
+/// The number something held goes by. It travels as text: it has more digits than a JavaScript number keeps.
+fn number_of(t: str) -> u64 { std.num.parse_u64(t) ?? 0 }
+
+/// Questions about plays. The first value is the number of the merged list or of the import they're about.
+fn play_rule(name: str, a: Val) -> Option<Val> needs { Host } fails { Refused } {
+    let at = number_of(a.nth(0).text)
+    match name {
+        "plays.drop" => { std.hot.box_drop<Held>(at); .Some(null()) }
+        "plays.status" | "plays.all" | "listening.home" | "listening.album" | "wrapped" => {
+            let held = std.hot.box_take<Held>(at)
+            let v = match name {
+                "plays.status" => held.status.clone()
+                "plays.all" => { let all = list([]); for p in held.plays { all.add(play_val(p)) }; all }
+                "listening.home" => home(held.plays, albums_of(a.vals[1].vals))
+                "wrapped" => wrap(held.plays, a.nth(1))
+                _ => album_plays(held.plays, a.nth(1).str_of(), a.vals[2].vals)
+            }
+            std.hot.box_put<Held>(at, held)
+            .Some(v)
+        }
+        "listening.scores" => .Some(track_scores(a.vals[0].vals))
+        "history.open" => .Some(s("${std.hot.box_new<Import>(Import.new())}"))
+        "history.drop" => { std.hot.box_drop<Import>(at); .Some(null()) }
+        "history.done" => {
+            let im = std.hot.box_into_inner<Import>(at)
+            .Some(im.done(a.nth(1), a.nth(2))?)
+        }
+        "plays.observe" => .Some(observe(a.nth(0), a.nth(1).truthy(), a.nth(2), a.nth(3), a.nth(4).num(), a.nth(5).truthy()))
+        "plays.finish" => .Some(finish(a.nth(0)))
+        "plays.log" => .Some(log_rows(a.nth(0).str_of(), a.nth(1)))
+        "plays.history" => .Some(history_rows(a.nth(0).str_of(), a.nth(1).str_of(), a.nth(2)))
+        "plays.spotify" => .Some(spotify_rows(a.nth(0).str_of(), a.nth(1)))
+        "plays.ranges" => .Some(ranges_val(merge_ranges(ranges_in(a.vals[0].vals))))
+        "day" => .Some(s(day_of(a.nth(0).num())))
+        "month" => .Some(s(month_of(a.nth(0).num())))
+        "single" => .Some(b(Album.of(a.nth(0)).is_single()))
+        _ => .None
+    }
+}
+
+/// Questions about the library, and changes to one of its entries (the first value, given back changed).
+fn library_rule(name: str, mut given: Val) -> Option<Val> needs { Host } {
+    let a = given.out(0)
+    let one = given.out(1)
+    let two = given.out(2)
+    let three = given.out(3)
+    match name {
+        "lib.line" => return .Some(s(line(a.or_empty(), if one.nil() { 300 } else { one.num().to_u64() })))
+        "lib.customKey" => return .Some(s(custom_key(line(a.or_empty(), 300), line(one.or_empty(), 300))))
+        "lib.key" => return .Some(s(album_key(a.or_empty(), one.or_empty())))
+        "lib.isUnreleased" => return .Some(b(is_unreleased(a.or_empty())))
+        "lib.saysUnreleased" => return .Some(b(says_unreleased(a.or_empty())))
+        "lib.provider" => return .Some(s(provider_of(a.or_empty())))
+        "lib.service" => return .Some(s(link_service(a.or_empty())))
+        "lib.clean" => return .Some(clean_album(a))
+        "lib.new" => return .Some(new_entry(a, one.text, two.text, three.num(), given.nth(4).truthy(), given.nth(5).truthy()))
+        "lib.unreleased" => return .Some(unreleased_entry(a, one.text, two.text, three.num()))
+        "lib.heard" => return .Some(remember_heard(a, one))
+        "lib.created" => return .Some(created_entry(a, one.text, two.text, three.num()))
+        "lib.updated" => return .Some(updated_entry(a, one))
+        "lib.blend" => return .Some(blend_genres(a.vals))
+        "lib.claimCreated" => return .Some(claim_created(a.vals, one))
+        "lib.claimUnreleased" => return .Some(claim_unreleased(a.vals, one))
+        "lib.albumOfSingle" => return .Some(album_of_single(a.vals, one, two.vals))
+        "lib.sources" => return .Some(sources_of(a.vals))
+        "lib.source" => return .Some(source_of(a.vals, one.text, two))
+        "lib.shown" => return .Some(shown_with(a.vals))
+        "lib.upgradeAll" => { for i in 0..a.vals.len() { upgrade(mut a.vals[i]) }; return .Some(a) }
+        "lib.released" => return .Some(released(a, one))
+        "lib.fold" => return .Some(folded_into(a, one))
+        "lib.join" => return .Some(joined(a, one, two.num(), three.truthy(), given.nth(4).truthy()))
+        "lib.profile" => return .Some(profile_from(a.text, one.or_empty(), two.str_of(), three.num(), given.nth(4).vals))
+        "lib.profileSynced" => return .Some(profile_synced(a.text, one))
+        "lib.synced" => return .Some(synced_entry(a, one.text, two, three.vals, given.nth(4).num()))
+        "lib.file" => return .Some(profile_file(a.or_empty(), one.vals, two.text))
+        _ => {}
+    }
+    match name {
+        "lib.upgrade" => upgrade(mut a)
+        "lib.better" => better_copy(mut a, one)
+        "lib.rate" => rate(mut a, one, two.num())
+        "lib.review" => review(mut a, one.or_empty(), two.num())
+        "lib.tracks" => found_tracks(mut a, one)
+        "lib.editTracks" => put_tracks(mut a, one)
+        "lib.resetTracks" => reset_tracks(mut a)
+        "lib.rateTrack" => rate_track(mut a, one.text, two, three.num())
+        "lib.genres" => set_genres(mut a, one)
+        "lib.artistGenres" => artist_genres(mut a, one)
+        "lib.cover" => custom_cover(mut a, one.or_empty(), two.truthy())
+        "lib.startCover" => start_cover(mut a, one.text)
+        "lib.foundCover" => found_cover(mut a, one, two.text)
+        "lib.lookedUp" => looked_up(mut a, one.truthy(), two)
+        _ => return .None
+    }
+    .Some(a)
+}

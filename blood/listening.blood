@@ -1,0 +1,515 @@
+/// Matching plays to albums, tracks and artists.
+namespace eclipse
+
+/// A track of an album, as much of it as these rules read.
+pub struct Track { pub title: str, pub artist: str, pub own: bool }
+
+/// A library album, as much of it as these rules read. `key` is its title in plain form.
+pub struct Album {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub kind: str
+    pub custom: bool
+    pub edited: bool
+    pub tracks: Vec<Track>
+}
+
+pub fn Album.of(v: Val) -> Album {
+    let tracks: Vec<Track> = []
+    for t in v.items("tracks") { tracks.push(Track { title: t.t("title"), artist: t.t("artist"), own: t.on("own") }) }
+    Album { id: v.t("id"), title: v.t("title"), artist: v.t("artist"), kind: v.t("type"), custom: v.on("custom"), edited: v.on("tracksEdited"), tracks }
+}
+
+pub fn albums_of(items: [Val]) -> Vec<Album> {
+    let out: Vec<Album> = []
+    for v in items { out.push(Album.of(v)) }
+    out
+}
+
+/// A single is a library entry MusicBrainz calls one or, when its type isn't known, one of at most
+/// three tracks (a song, maybe an instrumental or B-side).
+pub fn Album.is_single(a: Album) -> bool { if a.kind.len() > 0 { has_at(a.kind, 0, "single") } else { a.tracks.len() <= 3 } }
+
+/// Who a track of a library album is by: the track's own artist when it names one (a compilation you made), else the album's.
+fn Album.by(a: Album, t: Track) -> str needs { Host } { name_key(if t.artist.len() > 0 { t.artist } else { a.artist }) }
+
+// ---------------------------------------------------------------------------
+// Which act a credit belongs to
+// ---------------------------------------------------------------------------
+
+/// " feat. ", " (ft " and the like in a credit: where the first starts, or the whole length.
+pub fn feat_at(t: str) -> u64 {
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if !space(d.c) { i += d.len; continue }
+        let j = skip_space(t, i)
+        let k = if j < t.len() && (t.byte(j) == '(' || t.byte(j) == '[') { j + 1 } else { j }
+        for w in GUEST {
+            if !has_at(t, k, w) { continue }
+            let e = k + w.len()
+            if e < t.len() && t.byte(e) == '.' && w != "featuring" { e += 1 }
+            if skip_space(t, e) > e { return i }
+        }
+        i = j
+    }
+    t.len()
+}
+
+/// Where each ", ", " & ", " x " and " × " of a credit starts.
+pub fn joins(t: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let j = skip_space(t, i)
+        if j < t.len() {
+            let d = std.text.decode_char(t, j)
+            if d.c == ',' || (j > i && (d.c == '&' || d.c == 'x' || d.c == 'X' || d.c == 0xd7)) {
+                let k = skip_space(t, j + d.len)
+                if k > j + d.len { out.push(i); i = k; continue }
+            }
+            i = if j > i { j } else { j + d.len }
+        } else { break }
+    }
+    out
+}
+
+/// The acts known on their own. "Drake, 21 Savage" is Drake when Drake is one; "Tyler, The Creator"
+/// and "Earth, Wind & Fire" stay whole because no shorter part of them is.
+pub struct Artists { known: Map<str, str>, asked: Set<str>, mains: Map<str, str> }
+
+pub fn Artists.new() -> Artists { Artists { known: Map.new<str, str>(), asked: Set.new<str>(), mains: Map.new<str, str>() } }
+
+/// A name that stands for one act: an album artist from Spotify (`whole`), or any credit with no separator in it.
+pub fn Artists.know(mut a: Artists, name: str, whole: bool) needs { Host } {
+    if !a.asked.insert("${if whole { "1" } else { "0" }}$name") { return }
+    let t = trimmed(name)
+    if t.len() == 0 || (!whole && (feat_at(t) < t.len() || !joins(t).is_empty())) { return }
+    let k = name_key(t)
+    if !a.known.contains(k) { a.known.insert(k, t) }
+}
+
+pub fn Artists.main(mut a: Artists, name: str) -> str needs { Host } {
+    if a.mains.lookup(name) is .Some(hit) { return hit }
+    let found = a.find_main(name)
+    a.mains.insert(name.clone(), found.clone())
+    found
+}
+
+fn Artists.find_main(a: Artists, name: str) -> str needs { Host } {
+    let full = trimmed(name)
+    if full.len() == 0 { return "" }
+    if a.known.lookup(name_key(full)) is .Some(hit) { return hit }
+    let lead = trimmed(full[0..feat_at(full)])
+    if lead.len() == 0 { lead = full }
+    if a.known.lookup(name_key(lead)) is .Some(hit) { return hit }
+    // The longest opening part that is a known act.
+    let cuts = joins(lead)
+    let i = cuts.len()
+    while i > 0 {
+        i -= 1
+        if a.known.lookup(name_key(lead[0..cuts[i]])) is .Some(part) { return part }
+    }
+    lead
+}
+
+// ---------------------------------------------------------------------------
+// Sorting plays into albums
+// ---------------------------------------------------------------------------
+
+/// An album at `album` in the list whose song or name something matches, and who by.
+struct Claim { album: u64, artist: str }
+struct Titled { album: u64, credits: Vec<str> }
+
+/// What a play is filed under: a library album (`lib`, its place in the list) or one of its own (-1).
+pub struct Hit { pub key: str, pub lib: i64, pub title: str, pub artist: str }
+
+/// An album in the library is matched by title and a compatible artist; then a track you added to a
+/// library album claims its plays from albums outside the library (a single, a deluxe edition);
+/// anything else becomes an album of its own, keyed by artist and title.
+///
+/// An album you created shares its songs with the albums they came from, so a play can count for more
+/// than one album: `resolve` says which album the play is filed under, `also` which others get credit for it too.
+pub struct Resolver {
+    pub albums: Vec<Album>
+    pub artists: Artists
+    pub hits: Vec<Hit>
+    by_title: Map<str, Vec<Titled>>
+    cache: Map<str, u64>
+    claimed: Map<str, u64>
+    own: Map<str, Vec<Claim>>
+    created: Map<str, Vec<Claim>>
+    listed: Map<str, Vec<Claim>>
+    names: Map<str, str>
+    songs: Map<str, str>
+}
+
+/// The albums with each song, by track key.
+fn tracks_by(albums: Vec<Album>, want: |Album, Track| -> bool) -> Map<str, Vec<Claim>> needs { Host } {
+    let out = Map.new<str, Vec<Claim>>()
+    for i in 0..albums.len() {
+        for t in albums[i].tracks {
+            if !want(albums[i], t) { continue }
+            let k = track_key(t.title)
+            if out.get_view(k) is .Some(had) { if had.any({ c => c.album == i }) { continue } }
+            out.push_entry(k, Claim { album: i, artist: albums[i].by(t) })
+        }
+    }
+    out
+}
+
+pub fn Resolver.new(move albums: Vec<Album>, plays: Vec<Play>) -> Resolver needs { Host } {
+    let artists = Artists.new()
+    let by_title = Map.new<str, Vec<Titled>>()
+    for i in 0..albums.len() {
+        let a = albums[i]
+        // A compilation you made is by its songs' artists as much as by the name on its cover.
+        let credits: Vec<str> = [name_key(a.artist)]
+        if a.custom { for t in a.tracks { let c = a.by(t); if !credits.contains(c) { credits.push(c) } } }
+        if !a.custom || credits.len() == 1 { artists.know(a.artist, false) }
+        by_title.push_entry(name_key(a.title), Titled { album: i, credits })
+    }
+    for p in plays {
+        if p.exact { artists.know(p.artist, true) } else {
+            artists.know(p.artist, false)
+            if p.aa.len() > 0 { artists.know(p.aa, false) }
+        }
+    }
+    let own = tracks_by(albums, { a, t => a.edited && t.own })
+    // Albums you created, by song, and (only needed when there are any) every other album's songs.
+    let created = tracks_by(albums, { a, _ => a.custom })
+    let listed = if created.is_empty() { Map.new<str, Vec<Claim>>() } else { tracks_by(albums, { a, _ => !a.custom }) }
+    Resolver { albums, artists, hits: [], by_title, cache: Map.new<str, u64>(), claimed: Map.new<str, u64>(), own, created, listed, names: Map.new<str, str>(), songs: Map.new<str, str>() }
+}
+
+/// `name_key` and `track_key`, remembered: a history repeats the same few thousand names.
+pub fn Resolver.name(mut r: Resolver, t: str) -> str needs { Host } {
+    if r.names.lookup(t) is .Some(k) { return k }
+    let k = name_key(t)
+    r.names.insert(t.clone(), k.clone())
+    k
+}
+pub fn Resolver.song(mut r: Resolver, t: str) -> str needs { Host } {
+    if r.songs.lookup(t) is .Some(k) { return k }
+    let k = track_key(t)
+    r.songs.insert(t.clone(), k.clone())
+    k
+}
+
+/// A play by the album's artist (in either credit).
+fn by_artist(artist: str, credit: str, aa: str) -> bool { compatible(artist, credit) || (aa.len() > 0 && compatible(artist, aa)) }
+
+fn credit(p: Play) -> str { if p.aa.len() > 0 { p.aa.clone() } else { p.artist.clone() } }
+
+fn Resolver.keep(mut r: Resolver, move h: Hit) -> u64 {
+    r.hits.push(h)
+    r.hits.len() - 1
+}
+
+/// Where in `hits` the album a play is filed under is.
+pub fn Resolver.resolve(mut r: Resolver, p: Play) -> u64 needs { Host } {
+    let ck = "${p.album}\u{1}${p.aa}\u{1}${p.artist}\u{1}${if p.exact { "1" } else { "0" }}"
+    let hit = match r.cache.lookup(ck) {
+        .Some(i) => i
+        .None => {
+            let i = r.by_album(p)
+            r.cache.insert(ck, i)
+            i
+        }
+    }
+    if r.hits[hit].lib >= 0 || r.own.is_empty() { return hit }
+    let artist = r.name(p.artist)
+    let aa = if p.aa.len() > 0 { r.name(p.aa) } else { "" }
+    let k = r.song(p.track)
+    let claim = match r.own.get_view(k) {
+        .Some(claims) => match claims.find_index({ c => by_artist(c.artist, artist, aa) }) { .Some(i) => claims[i].album.to_i64(), .None => -1 }
+        .None => -1
+    }
+    if claim < 0 { return hit }
+    // A library album as a play's album: by its own artist, or on a compilation by the song's.
+    let at = claim.to_u64()
+    let its = by_artist(r.name(r.albums[at].artist.clone()), artist, aa)
+    let who = r.artists.main(if its { r.albums[at].artist.clone() } else { credit(p) })
+    let mk = "${r.albums[at].id}\u{1}$who"
+    if r.claimed.lookup(mk) is .Some(i) { return i }
+    let i = r.keep(Hit { key: "lib:${r.albums[at].id}", lib: claim, title: r.albums[at].title.clone(), artist: who })
+    r.claimed.insert(mk, i)
+    i
+}
+
+fn Resolver.by_album(mut r: Resolver, p: Play) -> u64 needs { Host } {
+    let title = r.name(p.album)
+    let credits: Vec<str> = []
+    if p.aa.len() > 0 { credits.push(r.name(p.aa)) }
+    if p.artist.len() > 0 { credits.push(r.name(p.artist)) }
+    let fits: Vec<(u64, str)> = [] // the album, and its own artist
+    if r.by_title.get_view(title) is .Some(list) {
+        for c in list { if c.credits.any({ ca => credits.any({ x => compatible(ca, x) }) }) { fits.push((c.album, c.credits[0].clone())) } }
+    }
+    if fits.is_empty() {
+        let artist = r.artists.main(credit(p))
+        let key = "x:${r.name(artist)}|$title"
+        return r.keep(Hit { key, lib: -1, title: p.album.clone(), artist })
+    }
+    // An edition you created shares its album's name ("Deluxe" and the like aside): the one the play
+    // names exactly gets it, and failing that the release rather than your edition.
+    let best: u64 = 0
+    if fits.len() > 1 {
+        let said = lower(trimmed(p.album))
+        let exact: i64 = -1
+        let release: i64 = -1
+        for i in 0..fits.len() {
+            let a = r.albums[fits[i].0]
+            if exact < 0 && lower(trimmed(a.title)) == said { exact = i.to_i64() }
+            if release < 0 && !a.custom { release = i.to_i64() }
+        }
+        if exact >= 0 { best = exact.to_u64() } else if release >= 0 { best = release.to_u64() }
+    }
+    let at = fits[best].0
+    let whole = credits.any({ x => compatible(fits[best].1, x) }) // by the album's own artist, not just one of its songs'
+    // Spotify's history names the album's artist exactly; a player or Apple's history names the track's.
+    let who = r.artists.main(if p.exact { p.artist.clone() } else if whole { r.albums[at].artist.clone() } else { credit(p) })
+    r.keep(Hit { key: "lib:${r.albums[at].id}", lib: at.to_i64(), title: r.albums[at].title.clone(), artist: who })
+}
+
+/// The other library albums a play also counts for, besides the one it's filed under: albums you
+/// created that have the song, and, when the play was of an album you created, the albums in your library the song is on.
+pub fn Resolver.also(mut r: Resolver, p: Play, hit: u64) -> Vec<u64> needs { Host } {
+    let out: Vec<u64> = []
+    if r.created.is_empty() { return out }
+    let lib = r.hits[hit].lib
+    let k = r.song(p.track)
+    let artist = r.name(p.artist)
+    let aa = if p.aa.len() > 0 { r.name(p.aa) } else { "" }
+    if r.created.get_view(k) is .Some(made) { for c in made { if c.album.to_i64() != lib && by_artist(c.artist, artist, aa) { out.push(c.album) } } }
+    if lib >= 0 && r.albums[lib.to_u64()].custom {
+        if r.listed.get_view(k) is .Some(from) { for c in from { if c.album.to_i64() != lib && by_artist(c.artist, artist, aa) { out.push(c.album) } } }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// What Home and the album panel ask
+// ---------------------------------------------------------------------------
+
+/// How often each album has been played, the albums you've played that aren't in the library, and the last play.
+pub fn home(plays: Vec<Play>, move albums: Vec<Album>) -> Val needs { Host } {
+    let r = Resolver.new(albums, plays)
+    let counts: Vec<(f64, f64)> = []
+    for _ in r.albums { counts.push((0.0, 0.0)) }
+    let order: Vec<u64> = []
+    let index = Map.new<str, u64>()
+    let outside: Vec<(u64, f64, f64)> = [] // where its hit is, its plays, the last of them
+    let last_hit: u64 = 0
+    for p in plays {
+        let h = r.resolve(p)
+        last_hit = h
+        let into = r.also(p, h)
+        if r.hits[h].lib >= 0 { into.push(r.hits[h].lib.to_u64()) } else {
+            let i = index.ensure(r.hits[h].key.clone(), outside.len())
+            if i == outside.len() { outside.push((h, 0.0, 0.0)) }
+            outside[i].1 += 1.0
+            outside[i].2 = p.t
+        }
+        for a in into {
+            if counts[a].0 == 0.0 { order.push(a) }
+            counts[a].0 += 1.0
+            counts[a].1 = p.t
+        }
+    }
+    let lib = obj()
+    for a in order { lib.set(r.albums[a].id, list([n(counts[a].0), n(counts[a].1)])) }
+    // Two plays or more: one play of an album is usually a single song from a playlist.
+    outside.retain({ e => e.1 >= 2.0 })
+    outside.sort_by({ x, y => by(y.2, x.2) })
+    let strangers = list([])
+    for e in outside {
+        if strangers.count() == 40 { break }
+        let v = counted(s(r.hits[e.0].artist), s(r.hits[e.0].title), e.1)
+        v.set("last", n(e.2))
+        strangers.add(v)
+    }
+    let last = null()
+    if !plays.is_empty() {
+        let p = plays[plays.len() - 1]
+        last = obj()
+        last.set("track", s(p.track))
+        last.set("artist", s(p.artist))
+        last.set("album", s(p.album))
+        last.set("t", n(p.t))
+        last.set("id", if r.hits[last_hit].lib >= 0 { s(r.albums[r.hits[last_hit].lib.to_u64()].id) } else { null() })
+    }
+    let out = obj()
+    out.set("lib", lib)
+    out.set("strangers", strangers)
+    out.set("strangerCount", nu(outside.len()))
+    out.set("last", last)
+    out
+}
+
+fn track_keys(a: Album) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    for t in a.tracks { out.push(track_key(t.title)) }
+    out
+}
+
+/// One library album's plays per track. A track you added also counts its plays from other albums by the artist.
+pub fn album_plays(plays: Vec<Play>, id: str, items: [Val]) -> Val needs { Host } {
+    let albums = albums_of(items)
+    let .Some(me) = albums.find_index({ a => a.id == id }) else { return nothing() }
+    let album = albums[me]
+    let title = name_key(album.title)
+    let artist = name_key(album.artist)
+    let keys = track_keys(album)
+    let own = Map.new<str, str>() // track key -> who it's by, for the tracks whose plays count from any album
+    if album.edited { for i in 0..keys.len() { if album.tracks[i].own { own.insert(keys[i].clone(), album.by(album.tracks[i])) } } }
+    let mine = Set.new<str>()
+    for k in keys { let _ = mine.insert(k.clone()) }
+    // The songs this album shares with albums you created: a play of one there counts here too.
+    let shared = Set.new<str>() // a created album's title and a track key it shares with this album
+    // An album and the edition of it you created share a name ("Graduation", "Graduation (Deluxe)"):
+    // a play under that name of a song only the other one lists is the other one's.
+    let theirs = Set.new<str>()
+    for i in 0..albums.len() {
+        let c = albums[i]
+        if i == me || (!c.custom && !album.custom) { continue }
+        let on = name_key(c.title)
+        let same = on == title
+        let shares = c.custom && !album.custom
+        if !same && !shares { continue }
+        for k in track_keys(c) {
+            if mine.contains(k) { if shares { let _ = shared.insert("$on\u{1}$k") } } else if same { let _ = theirs.insert(k.clone()) }
+        }
+    }
+    let index = Map.new<str, u64>()
+    let counts: Vec<(str, str, f64, bool)> = [] // track key, title, plays, on the track list
+    let total: f64 = 0.0
+    let ms: f64 = 0.0
+    let first = null()
+    let last = null()
+    let r = Resolver.new([], []) // only for the names it remembers
+    for p in plays {
+        let k = r.song(p.track)
+        let who = r.name(p.artist)
+        let aa = if p.aa.len() > 0 { r.name(p.aa) } else { "" }
+        let owned = match own.get_view(k) { .Some(x) => by_artist(x, who, aa), .None => false }
+        if !owned {
+            if !by_artist(artist, who, aa) { continue }
+            let on = r.name(p.album)
+            if on != title && !shared.contains("$on\u{1}$k") { continue }
+            if theirs.contains(k) { continue }
+        }
+        total += 1.0
+        ms += p.ms
+        if first.kind is .Null { first = n(p.t) }
+        last = n(p.t)
+        let i = index.ensure(k.clone(), counts.len())
+        if i == counts.len() { counts.push((k, p.track.clone(), 0.0, false)) }
+        counts[i].2 += 1.0
+    }
+    let tracks = list([])
+    let heard: u64 = 0
+    for k in keys {
+        if index.lookup(k) is .Some(i) {
+            counts[i].3 = true
+            heard += 1
+            tracks.add(n(counts[i].2))
+        } else { tracks.add(n(0.0)) }
+    }
+    counts.retain({ e => !e.3 })
+    counts.sort_by({ x, y => by(y.2, x.2) })
+    let rated = items[me].at("trackRatings")
+    let other = list([])
+    for e in counts {
+        let v = obj()
+        v.set("title", s(e.1))
+        v.set("plays", n(e.2))
+        let score = rated.at(e.0)
+        v.set("r", if score.truthy() { score.at("r") } else { n(0.0) })
+        other.add(v)
+    }
+    let out = obj()
+    out.set("plays", n(total))
+    out.set("minutes", n(round(ms / 60000.0)))
+    out.set("first", first)
+    out.set("last", last)
+    out.set("tracks", tracks)
+    out.set("heard", nu(heard))
+    out.set("other", other)
+    out
+}
+
+struct Scored { album: u64, artist: str, r: Val, at: f64 }
+
+/// Each library album's track ratings, by its id, aligned with its tracks: null, or { r, single }
+/// where `single` ({ id, title }) is set when the rating is a rated single's of the same song, shown
+/// until you rate the track yourself. An album you created shares scores the same way with the albums
+/// its songs are on, in both directions: `single.album` is set when the score comes from another album's track rather than from a single.
+pub fn track_scores(items: [Val]) -> Val needs { Host } {
+    let albums = albums_of(items)
+    let keys: Vec<Vec<str>> = []
+    for a in albums { keys.push(track_keys(a)) }
+    let singles = Map.new<str, Vec<Scored>>()
+    let scored = Map.new<str, Vec<Scored>>()
+    // Song scores by song, when there are albums you created to share them with.
+    let share = albums.any({ a => a.custom })
+    for i in 0..albums.len() {
+        if items[i].on("rating") && albums[i].is_single() {
+            singles.push_entry(track_key(albums[i].title), Scored { album: i, artist: name_key(albums[i].artist), r: items[i].at("rating"), at: items[i].f0("ratedAt") })
+        }
+        if !share { continue }
+        let .Some(ratings) = items[i].sub("trackRatings") else { continue }
+        for j in 0..ratings.keys.len() {
+            let v = ratings.vals[j]
+            if !v.on("r") { continue }
+            let who = albums[i].artist.clone()
+            for t in 0..keys[i].len() { if keys[i][t] == ratings.keys[j] { who = if albums[i].tracks[t].artist.len() > 0 { albums[i].tracks[t].artist.clone() } else { albums[i].artist.clone() } } }
+            scored.push_entry(ratings.keys[j].clone(), Scored { album: i, artist: name_key(who), r: v.at("r"), at: v.f0("at") })
+        }
+    }
+    let out = obj()
+    for i in 0..albums.len() {
+        let row = list([])
+        for t in 0..keys[i].len() {
+            let k = keys[i][t]
+            let mine = match items[i].sub("trackRatings") { .Some(ratings) => ratings.at(k), .None => nothing() }
+            if mine.truthy() { row.add(score_of(mine.at("r"), null())); continue }
+            let artist = albums[i].by(albums[i].tracks[t])
+            // The same song scored on another album, when one of the two is an album you created.
+            let other = newest(scored, k, i, artist, { x => albums[i].custom || albums[x].custom })
+            if other is .Some(o) { row.add(score_of(o.r, named(albums[o.album], true))); continue }
+            // The newest-rated single, when the same song came out more than once.
+            let single = newest(singles, k, i, artist, { _ => true })
+            row.add(if single is .Some(o) { score_of(o.r, named(albums[o.album], false)) } else { null() })
+        }
+        out.keys.push(albums[i].id.clone())
+        out.vals.push(row)
+    }
+    out
+}
+
+fn newest(from: Map<str, Vec<Scored>>, key: str, not: u64, artist: str, want: |u64| -> bool) -> Option<Scored> {
+    let .Some(all) = from.get_view(key) else { return .None }
+    let best: i64 = -1
+    for i in 0..all.len() {
+        if all[i].album == not || !want(all[i].album) || !compatible(artist, all[i].artist) { continue }
+        if best < 0 || all[i].at > all[best.to_u64()].at { best = i.to_i64() }
+    }
+    if best < 0 { .None } else { .Some(all[best.to_u64()].clone()) }
+}
+
+fn named(a: Album, album: bool) -> Val {
+    let v = obj()
+    v.set("id", s(a.id))
+    v.set("title", s(a.title))
+    if album { v.set("album", b(true)) }
+    v
+}
+
+fn score_of(r: Val, single: Val) -> Val {
+    let v = obj()
+    v.set("r", r.clone())
+    v.set("single", single.clone())
+    v
+}

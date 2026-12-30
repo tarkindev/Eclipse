@@ -1,0 +1,117 @@
+/// Reading tables: comma, semicolon or tab separated (RFC 4180), with quoted fields.
+namespace eclipse
+
+pub fn parse_csv(t: str) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let field = ""
+    let quoted = false
+    let split = delimiter(t)
+    let i: u64 = 0
+    let from: u64 = 0 // the piece of the field not copied yet starts here
+    let len = t.len()
+    while i < len {
+        let c = t.byte(i)
+        if quoted {
+            if c == '"' {
+                if i + 1 < len && t.byte(i + 1) == '"' {
+                    field.push(t[from..i + 1])
+                    i += 1
+                } else {
+                    field.push(t[from..i])
+                    quoted = false
+                }
+                from = i + 1
+            }
+        } else if c == '"' {
+            field.push(t[from..i])
+            from = i + 1
+            quoted = true
+        } else if c == split {
+            field.push(t[from..i])
+            row.push(std.mem.take(mut field))
+            from = i + 1
+        } else if c == 10 || c == 13 {
+            field.push(t[from..i])
+            if c == 13 && i + 1 < len && t.byte(i + 1) == 10 { i += 1 }
+            from = i + 1
+            row.push(std.mem.take(mut field))
+            let done = std.mem.take(mut row)
+            if says_something(done) { rows.push(done) }
+        }
+        i += 1
+    }
+    field.push(t[from..len])
+    row.push(field)
+    if says_something(row) { rows.push(row) }
+    rows
+}
+
+fn says_something(row: Vec<str>) -> bool { row.any({ f => trim(f).len() > 0 }) }
+
+/// Whichever of the three the first line has most of.
+fn delimiter(t: str) -> u8 {
+    let commas: u64 = 0
+    let semis: u64 = 0
+    let tabs: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == 10 { break }
+        if c == ',' { commas += 1 } else if c == ';' { semis += 1 } else if c == 9 { tabs += 1 }
+    }
+    if tabs > commas && tabs > semis { 9 } else if semis > commas { ';' } else { ',' }
+}
+
+/// A row's field, or "" where the row is short or the table has no such column (-1).
+pub fn cell(row: Vec<str>, column: i64) -> str {
+    if column >= 0 && column.to_u64() < row.len() { row[column.to_u64()].clone() } else { "" }
+}
+
+/// A column's name in plain form: "\u{feff}Release_Date " is "release date".
+pub fn header_name(t: str) -> str needs { Host } {
+    let low = lower(trimmed(t))
+    let out = ""
+    let gap = false
+    let i: u64 = 0
+    while i < low.len() {
+        let d = std.text.decode_char(low, i)
+        if d.c == '_' || space(d.c) { gap = true } else {
+            if gap { out.push(" ") }
+            gap = false
+            out.push(low[i..i + d.len])
+        }
+        i += d.len
+    }
+    if gap { out.push(" ") }
+    out
+}
+
+pub fn headers(row: Vec<str>) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    for f in row { out.push(header_name(f)) }
+    out
+}
+
+/// The column with the first of `names` the table has, or -1.
+pub fn column(header: Vec<str>, names: [str]) -> i64 {
+    for name in names { for i in 0..header.len() { if header[i] == name { return i.to_i64() } } }
+    -1
+}
+
+/// The first column whose name has one of `want` in it and none of `avoid`, or -1.
+pub fn column_like(header: Vec<str>, want: [str], avoid: [str]) -> i64 {
+    for i in 0..header.len() {
+        let wanted = false
+        for w in want { if header[i].contains(w) { wanted = true } }
+        for a in avoid { if header[i].contains(a) { wanted = false } }
+        if wanted { return i.to_i64() }
+    }
+    -1
+}
+
+/// The columns a table has, for a message.
+pub fn columns_found(header: Vec<str>, max: u64) -> str {
+    let some: Vec<str> = []
+    for h in header { if h.len() > 0 && some.len() < max { some.push(h.clone()) } }
+    if some.is_empty() { "none" } else { std.text.join(some, ", ") }
+}

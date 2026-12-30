@@ -1,0 +1,40 @@
+/// The one way in: a rule's name and its arguments as JSON (or plain text), and its answer.
+namespace eclipse
+
+/// Runs the rule `name`. The answer goes in `out` when it fits; when it doesn't, it is kept for
+/// `eclipse_take` and `kept` says under which number. Returns the answer's length either way.
+/// An answer starts with one letter: `j` JSON, `t` text, `n` nothing, `e` an error in words.
+@export("eclipse_call")
+pub fn eclipse_call(name: [u8], input: [u8], mut out: [u8], mut kept: u64) -> u32 needs { Host } {
+    let answer = core_answer(std.text.from_utf8_lossy(name), input)
+    hand_over(move answer, mut out, mut kept)
+}
+
+/// The rest of an answer that was too long: fills `out` and forgets it.
+@export("eclipse_take")
+pub fn eclipse_take(kept: u64, mut out: [u8]) {
+    let held = std.hot.box_into_inner<str>(kept)
+    let from = std.bytes.of_str(held)
+    for i in 0..std.num.min(from.len(), out.len()) { out[i] = from[i] }
+}
+
+fn hand_over(move answer: str, mut out: [u8], mut kept: u64) -> u32 {
+    let len = answer.len()
+    if len <= out.len() {
+        for i in 0..len { out[i] = answer.byte(i) }
+        kept = 0
+    } else { kept = std.hot.box_new<str>(move answer) }
+    len.to_u32()
+}
+
+/// What a rule can refuse with: words to show.
+@derive(Show) pub struct Refused { pub why: str }
+
+pub fn text_answer(t: str) -> str { std.text.concat("t", t) }
+pub fn json_answer(v: Val) -> str {
+    if v.kind is .Undef { return "n" }
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_byte('j')
+    put(mut out, v)
+    std.bytes.Bytes.into_str_lossy(move out)
+}

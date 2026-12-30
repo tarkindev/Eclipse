@@ -1,0 +1,624 @@
+/// Values and text as JavaScript has them, so an answer worked out here is the one Eclipse gave
+/// before: what counts as empty, how text becomes a number, where a long title is cut.
+namespace eclipse
+
+/// What a value is. `Undef` is a member that isn't there.
+@derive(Copy, Eq, Show)
+pub enum Kind { Undef, Null, Bool, Num, Str, List, Obj }
+
+/// Any JSON value: a number or true/false in `x`, text in `text`, a list or an object's members in
+/// `vals`, and the members' names in `keys`.
+pub struct Val {
+    pub kind: Kind = .Undef
+    pub x: f64 = 0.0
+    pub text: str = ""
+    pub keys: Vec<str> = []
+    pub vals: Vec<Val> = []
+}
+
+// ---------------------------------------------------------------------------
+// Making values
+// ---------------------------------------------------------------------------
+
+pub fn nothing() -> Val { Val {} }
+pub fn null() -> Val { Val { kind: .Null } }
+pub fn s(t: str) -> Val { Val { kind: .Str, text: t.clone() } }
+pub fn n(x: f64) -> Val { Val { kind: .Num, x } }
+pub fn nu(x: u64) -> Val { Val { kind: .Num, x: x.to_f64() } }
+pub fn b(x: bool) -> Val { Val { kind: .Bool, x: if x { 1.0 } else { 0.0 } } }
+pub fn obj() -> Val { Val { kind: .Obj } }
+pub fn list(move items: Vec<Val>) -> Val { Val { kind: .List, vals: items } }
+
+/// Sets a member, in its place when it is there already.
+pub fn Val.set(mut v: Val, key: str, move x: Val) {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == key {
+            v.vals[i] = x
+            return
+        }
+    }
+    v.keys.push(key.clone())
+    v.vals.push(x)
+}
+
+/// `delete v[key]`.
+pub fn Val.drop_key(mut v: Val, key: str) {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == key {
+            let _ = v.keys.try_remove(i)
+            let _ = v.vals.try_remove(i)
+            return
+        }
+    }
+}
+
+pub fn Val.add(mut v: Val, move x: Val) { v.vals.push(x) }
+
+// ---------------------------------------------------------------------------
+// Reading and writing JSON
+// ---------------------------------------------------------------------------
+
+/// Which members of an object are worth reading: all of them, or the ones a file's rows need.
+@derive(Copy, Eq)
+pub enum Keep { All, Rows }
+
+pub fn Val.parse(bytes: [u8]) -> Val needs { Host } fails { std.json.Bad } { Val.parse_keeping(bytes, .All)? }
+
+/// Reads a file, and nothing after its value. With `Keep.Rows`, the rows of a list keep only what
+/// the importers look at: these files run to a hundred megabytes.
+pub fn Val.parse_keeping(bytes: [u8], keep: Keep) -> Val needs { Host } fails { std.json.Bad } {
+    let p = std.json.Pull.new(bytes)
+    let known = Known.new()
+    let v = read(mut p, keep, 0, mut known)?
+    if p.next_doc()?.is_some() { let _ = p.read_null()? ; let _ = p.read_null()? }
+    v
+}
+
+/// The next value, all of it.
+fn read_whole(mut p: std.json.Pull) -> Val needs { Host } fails { std.json.Bad } {
+    let known = Known.new()
+    read(mut p, .All, 0, mut known)?
+}
+
+/// What the rows read so far had, as the next one is likely the same: the names of members nobody
+/// needs, and how many members were kept at each depth. Making each row its right size at once
+/// leaves no holes in memory; a hundred thousand of them make everything after slow.
+struct Known { skip: Map<str, bool>, sizes: Vec<u64> }
+fn Known.new() -> Known { Known { skip: Map.new<str, bool>(), sizes: [] } }
+
+fn read(mut p: std.json.Pull, keep: Keep, depth: u64, mut known: Known) -> Val needs { Host } fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => { p.read_null()?; null() }
+        .Bool => b(p.read_bool()?)
+        .Number => n(p.read_f64()?)
+        .Str => Val { kind: .Str, text: p.read_str()? }
+        .Array => {
+            let v = list([])
+            p.enter_array()?
+            while p.next_elem_kind()?.is_some() { v.vals.push(read(mut p, keep, depth + 1, mut known)?) }
+            v
+        }
+        .Object => {
+            while known.sizes.len() <= depth { known.sizes.push(0) }
+            let room = known.sizes[depth]
+            let v = Val { kind: .Obj, keys: Vec.with_capacity<str>(room), vals: Vec.with_capacity<Val>(room) }
+            p.enter_object()?
+            loop {
+                let passed = false
+                let name = ""
+                let key = match p.next_field_key()? {
+                    .Some(raw) => {
+                        let sifted = keep is .Rows && depth == 1
+                        if sifted && known.skip.contains_bytes(raw) { passed = true; "" } else {
+                            if sifted { name = std.text.from_utf8_lossy(raw) }
+                            std.json.key_str(raw)?
+                        }
+                    }
+                    .None => break
+                }
+                if passed { p.skip_value()?; continue }
+                if keep is .Rows && depth == 1 && !row_key(key) {
+                    if known.skip.len() < 1000 { known.skip.insert(name, true) }
+                    p.skip_value()?
+                    continue
+                }
+                v.keys.push(key)
+                v.vals.push(read(mut p, keep, depth + 1, mut known)?)
+                continue
+            }
+            known.sizes[depth] = v.keys.len()
+            v.settle()
+            v
+        }
+    }
+}
+
+/// Two members of one name are one, in the first's place with the last's value.
+fn Val.settle(mut v: Val) {
+    let len = v.keys.len()
+    let twice = false
+    if len <= 24 {
+        for i in 1..len { for j in 0..i { if v.keys[i] == v.keys[j] { twice = true } } }
+    } else {
+        let seen = Set.new<str>()
+        for k in v.keys { if !seen.insert(k.clone()) { twice = true } }
+    }
+    if !twice { return }
+    let keys = std.mem.take(mut v.keys)
+    let vals = std.mem.take(mut v.vals)
+    for i in 0..len { v.set(keys[i], vals[i].clone()) }
+}
+
+pub fn put_num(mut out: std.bytes.Bytes, x: f64) {
+    if std.f64.is_nan(x) || std.f64.is_infinite(x) { out.push_str("null") }
+    else if x == std.f64.trunc(x) && x > -9.0e15 && x < 9.0e15 { out.push_i64(x.to_i64()) }
+    else {
+        let t = ""
+        std.text.push_f64_shortest(mut t, x)
+        out.push_str(t)
+    }
+}
+
+pub fn put_str(mut out: std.bytes.Bytes, t: str) { std.json.push_str_with(mut out, t, .{}) }
+
+pub fn put(mut out: std.bytes.Bytes, v: Val) {
+    match v.kind {
+        .Undef | .Null => out.push_str("null")
+        .Bool => out.push_str(if v.x != 0.0 { "true" } else { "false" })
+        .Num => put_num(mut out, v.x)
+        .Str => put_str(mut out, v.text)
+        .List => {
+            out.push_byte('[')
+            for i in 0..v.vals.len() {
+                if i > 0 { out.push_byte(',') }
+                put(mut out, v.vals[i])
+            }
+            out.push_byte(']')
+        }
+        .Obj => {
+            out.push_byte('{')
+            let some = false
+            for i in 0..v.keys.len() {
+                if v.vals[i].kind is .Undef { continue }
+                if some { out.push_byte(',') }
+                some = true
+                put_str(mut out, v.keys[i])
+                out.push_byte(':')
+                put(mut out, v.vals[i])
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Looking inside
+// ---------------------------------------------------------------------------
+
+fn Val.where_is(v: Val, key: str) -> Option<u64> {
+    let i = v.keys.len()
+    while i > 0 {
+        i -= 1
+        if v.keys[i] == key { return .Some(i) }
+    }
+    .None
+}
+
+/// A copy of a member, or nothing. For lists and objects, `items` and `sub` don't copy.
+pub fn Val.at(v: Val, key: str) -> Val {
+    let .Some(i) = v.where_is(key) else { return Val {} }
+    v.vals[i].clone()
+}
+
+/// A member to look into, when it's there.
+pub fn Val.sub(v: Val, key: str) -> Option<view Val> {
+    let .Some(i) = v.where_is(key) else { return .None }
+    .Some(v.vals[i])
+}
+
+/// The items of the list a member is: none when it isn't one.
+pub fn Val.items(v: Val, key: str) -> [Val] {
+    if v.where_is(key) is .Some(i) { if v.vals[i].kind is .List { return v.vals[i].vals.view_of() } }
+    v.vals.view_of()[0..0]
+}
+
+pub fn Val.has(v: Val, key: str) -> bool { v.where_is(key).is_some() }
+
+/// A copy of one item of a list, or nothing.
+pub fn Val.nth(v: Val, i: u64) -> Val { if v.kind is .List && i < v.vals.len() { v.vals[i].clone() } else { Val {} } }
+
+/// Takes one item out of a list, leaving nothing in its place.
+pub fn Val.out(mut v: Val, i: u64) -> Val { if v.kind is .List && i < v.vals.len() { std.mem.replace(mut v.vals[i], Val {}) } else { Val {} } }
+
+/// `String(v[key] || '')`, `String(v[key])`, `Number(v[key])`, `Number(v[key]) || 0`, `Boolean(v[key])`.
+pub fn Val.t(v: Val, key: str) -> str { if v.where_is(key) is .Some(i) { v.vals[i].or_empty() } else { "" } }
+/// Adds what `v.t(key)` gives to `out`, without a copy in between.
+pub fn Val.write(v: Val, mut out: str, key: str) {
+    if v.where_is(key) is .Some(i) {
+        if v.vals[i].kind is .Str { std.text.push(mut out, v.vals[i].text) } else { std.text.push(mut out, v.vals[i].or_empty()) }
+    }
+}
+pub fn Val.f(v: Val, key: str) -> f64 { if v.where_is(key) is .Some(i) { v.vals[i].num() } else { std.f64.NAN } }
+pub fn Val.f0(v: Val, key: str) -> f64 { or0(v.f(key)) }
+pub fn Val.on(v: Val, key: str) -> bool { if v.where_is(key) is .Some(i) { v.vals[i].truthy() } else { false } }
+
+/// How many items a list has; 0 for anything else.
+pub fn Val.count(v: Val) -> u64 { if v.kind is .List { v.vals.len() } else { 0 } }
+pub fn Val.is_list(v: Val) -> bool { v.kind is .List }
+pub fn Val.is_obj(v: Val) -> bool { v.kind is .Obj }
+/// `null` or not there.
+pub fn Val.nil(v: Val) -> bool { v.kind is .Undef | .Null }
+
+pub fn Val.truthy(v: Val) -> bool {
+    match v.kind {
+        .Undef | .Null => false
+        .Bool | .Num => v.x != 0.0 && !std.f64.is_nan(v.x)
+        .Str => v.text.len() > 0
+        .List | .Obj => true
+    }
+}
+
+/// `String(v)`.
+pub fn Val.str_of(v: Val) -> str {
+    match v.kind {
+        .Undef => "undefined"
+        .Null => "null"
+        .Bool => if v.x != 0.0 { "true" } else { "false" }
+        .Num => num_text(v.x)
+        .Str => v.text.clone()
+        .List => {
+            let out = ""
+            for i in 0..v.vals.len() {
+                if i > 0 { out.push(",") }
+                if !v.vals[i].nil() { out.push(v.vals[i].str_of()) }
+            }
+            out
+        }
+        .Obj => "[object Object]"
+    }
+}
+
+/// `String(v || '')`.
+pub fn Val.or_empty(v: Val) -> str { if v.truthy() { v.str_of() } else { "" } }
+/// `String(v ?? '')`.
+pub fn Val.or_blank(v: Val) -> str { if v.nil() { "" } else { v.str_of() } }
+
+/// `Number(v)`.
+pub fn Val.num(v: Val) -> f64 {
+    match v.kind {
+        .Undef | .Obj => std.f64.NAN
+        .Null => 0.0
+        .Bool | .Num => v.x
+        .Str => to_num(v.text)
+        .List => to_num(v.str_of())
+    }
+}
+
+/// `Number(v) || 0`.
+pub fn Val.num0(v: Val) -> f64 { or0(v.num()) }
+pub fn or0(x: f64) -> f64 { if std.f64.is_nan(x) { 0.0 } else { x } }
+/// `Number.isFinite(v)`.
+pub fn Val.finite(v: Val) -> bool { v.kind is .Num && std.f64.is_finite(v.x) }
+
+// ---------------------------------------------------------------------------
+// Numbers
+// ---------------------------------------------------------------------------
+
+/// `String(x)`.
+pub fn num_text(x: f64) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if std.f64.is_infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    let out = ""
+    if x == std.f64.trunc(x) && x > -9.0e15 && x < 9.0e15 {
+        std.text.push_i64(mut out, x.to_i64())
+        return out
+    }
+    // The shortest digits that name the number, and where its point goes.
+    let shortest = ""
+    std.text.push_f64_shortest(mut shortest, if x < 0.0 { -x } else { x })
+    let digits = ""
+    let point: i64 = 0
+    let seen = false
+    let i: u64 = 0
+    while i < shortest.len() {
+        let c = shortest.byte(i)
+        if digit(c) {
+            if c != '0' || digits.len() > 0 { digits.push_byte(c); if !seen { point += 1 } } else if seen { point -= 1 }
+        } else if c == '.' { seen = true } else {
+            let e = shortest[i + 1..shortest.len()]
+            point += parse_int(e).to_i64()
+            break
+        }
+        i += 1
+    }
+    while digits.len() > 1 && digits.byte(digits.len() - 1) == '0' { digits = std.text.concat(digits[0..digits.len() - 1], "") }
+    let k = digits.len().to_i64()
+    if x < 0.0 { out.push("-") }
+    if point > 21 || point < -5 {
+        out.push(digits[0..1])
+        if k > 1 { out.push("."); out.push(digits[1..digits.len()]) }
+        out.push(if point > 0 { "e+" } else { "e-" })
+        std.text.push_i64(mut out, if point > 0 { point - 1 } else { 1 - point })
+    } else if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() { out.push("0") }
+        out.push(digits)
+    } else if point >= k {
+        out.push(digits)
+        for _ in 0..(point - k).to_u64() { out.push("0") }
+    } else {
+        out.push(digits[0..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..digits.len()])
+    }
+    out
+}
+
+/// `Math.round`: halves go up.
+pub fn round(x: f64) -> f64 {
+    let f = std.f64.floor(x)
+    if x - f >= 0.5 { f + 1.0 } else { f }
+}
+
+pub fn min(a: f64, b: f64) -> f64 { if std.f64.is_nan(a) || std.f64.is_nan(b) { std.f64.NAN } else if b < a { b } else { a } }
+pub fn max(a: f64, b: f64) -> f64 { if std.f64.is_nan(a) || std.f64.is_nan(b) { std.f64.NAN } else if b > a { b } else { a } }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// How far a decimal number reaches from the start of `t`: 0 when none is there.
+fn decimal_end(t: str) -> u64 {
+    let len = t.len()
+    let i: u64 = 0
+    if i < len && (t.byte(i) == '+' || t.byte(i) == '-') { i += 1 }
+    let whole = i
+    while i < len && digit(t.byte(i)) { i += 1 }
+    let digits = i - whole
+    if i < len && t.byte(i) == '.' {
+        let j = i + 1
+        while j < len && digit(t.byte(j)) { j += 1 }
+        let after = j - i - 1
+        if digits + after > 0 { i = j; digits += after }
+    }
+    if digits == 0 { return 0 }
+    if i < len && (t.byte(i) == 'e' || t.byte(i) == 'E') {
+        let j = i + 1
+        if j < len && (t.byte(j) == '+' || t.byte(j) == '-') { j += 1 }
+        let from = j
+        while j < len && digit(t.byte(j)) { j += 1 }
+        if j > from { i = j }
+    }
+    i
+}
+
+/// A decimal number already known to be one, in a form std reads (`+5`, `5.` and `.5` aren't).
+fn decimal(t: str) -> f64 {
+    let i: u64 = 0
+    let clean = ""
+    if t.byte(0) == '-' { clean.push("-"); i = 1 } else if t.byte(0) == '+' { i = 1 }
+    if t.byte(i) == '.' { clean.push("0") }
+    while i < t.len() {
+        let c = t.byte(i)
+        clean.push_byte(c)
+        if c == '.' && (i + 1 == t.len() || !digit(t.byte(i + 1))) { clean.push("0") }
+        i += 1
+    }
+    std.num.parse_f64(clean) ?? std.f64.NAN
+}
+
+fn radix_num(t: str, radix: u64) -> f64 {
+    if t.len() == 2 { return std.f64.NAN }
+    let x: f64 = 0.0
+    for i in 2..t.len() {
+        let c = std.text.ascii_lower(t.byte(i))
+        let d: u64 = if digit(c) { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { 99 }
+        if d >= radix { return std.f64.NAN }
+        x = x * radix.to_f64() + d.to_f64()
+    }
+    x
+}
+
+pub fn to_num(text: str) -> f64 {
+    let t = trim(text)
+    if t.len() == 0 { return 0.0 }
+    if t.len() >= 2 && t.byte(0) == '0' {
+        let k = std.text.ascii_lower(t.byte(1))
+        if k == 'x' { return radix_num(t, 16) }
+        if k == 'o' { return radix_num(t, 8) }
+        if k == 'b' { return radix_num(t, 2) }
+    }
+    if t == "Infinity" || t == "+Infinity" { return std.f64.INFINITY }
+    if t == "-Infinity" { return std.f64.NEG_INFINITY }
+    if decimal_end(t) == t.len() { decimal(t) } else { std.f64.NAN }
+}
+
+/// `parseInt(text, 10)`.
+pub fn parse_int(text: str) -> f64 {
+    let t = trim(text)
+    let i: u64 = 0
+    if t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '+') { i = 1 }
+    let from = i
+    while i < t.len() && digit(t.byte(i)) { i += 1 }
+    if i == from { std.f64.NAN } else { decimal(t[0..i]) }
+}
+
+/// `parseFloat(text)`.
+pub fn parse_float(text: str) -> f64 {
+    let t = trim(text)
+    let end = decimal_end(t)
+    if end > 0 { return decimal(t[0..end]) }
+    if t.starts_with("Infinity") || t.starts_with("+Infinity") { return std.f64.INFINITY }
+    if t.starts_with("-Infinity") { return std.f64.NEG_INFINITY }
+    std.f64.NAN
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+/// `\s`, which is also what `trim` takes off.
+pub fn space(c: u32) -> bool {
+    if c < 128 { return c == 32 || (c >= 9 && c <= 13) }
+    c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// A line's end, which `.` in a pattern stops at.
+pub fn newline(c: u32) -> bool { c == 10 || c == 13 || c == 0x2028 || c == 0x2029 }
+
+/// Where the white space that starts at `at` ends.
+pub fn skip_space(t: str, at: u64) -> u64 {
+    let i = at
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if !space(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// Where the white space that ends at `to` starts.
+pub fn back_space(t: str, to: u64) -> u64 {
+    let i = to
+    while i > 0 {
+        let j = std.text.char_start_before(t, i)
+        if !space(std.text.decode_char(t, j).c) { break }
+        i = j
+    }
+    i
+}
+
+pub fn trim(t: str) -> view str {
+    let a = skip_space(t, 0)
+    if a == t.len() { return t[a..a] }
+    t[a..back_space(t, t.len())]
+}
+
+/// `trim`, as a copy to keep.
+pub fn trimmed(t: str) -> str { std.text.concat(trim(t), "") }
+
+/// `text.length`.
+pub fn units(t: str) -> u64 {
+    let k: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 0x80 || c >= 0xc0 { k += 1 }
+        if c >= 0xf0 { k += 1 }
+    }
+    k
+}
+
+/// `text.slice(0, max)`, but never half a character.
+pub fn cut(t: str, max: u64) -> view str {
+    if t.len() <= max { return t[0..t.len()] }
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        let w: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+        k += if w == 4 { 2 } else { 1 }
+        if k > max { break }
+        i += w
+    }
+    t[0..i]
+}
+
+/// `clean` as most of Eclipse has it: on one line, trimmed, cut.
+pub fn clean(t: str, max: u64) -> str {
+    let out = std.text.with_capacity(t.len())
+    let gap = false
+    let from: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == 10 || c == 13 || c == 9 {
+            if !gap { out.push(t[from..i]); out.push(" ") }
+            gap = true
+        } else {
+            if gap { from = i }
+            gap = false
+        }
+    }
+    if !gap { out.push(t[from..t.len()]) }
+    cut(trim(out), max).to_owned()
+}
+
+/// Runs of white space as one space, trimmed.
+pub fn squash(t: str) -> str {
+    let out = std.text.with_capacity(t.len())
+    let i = skip_space(t, 0)
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if space(d.c) {
+            i = skip_space(t, i)
+            if i < t.len() { out.push(" ") }
+        } else {
+            out.push(t[i..i + d.len])
+            i += d.len
+        }
+    }
+    out
+}
+
+fn asked(kind: u32, t: str) -> str needs { Host } {
+    let from = std.bytes.of_str(t)
+    let room = std.bytes.Bytes.zeroed(t.len() * 3 + 64)
+    let need = Host.fold(kind, from, mut room.slice_mut(0, room.len())).to_u64()
+    if need > room.len() {
+        room = std.bytes.Bytes.zeroed(need)
+        let _ = Host.fold(kind, from, mut room.slice_mut(0, need))
+    }
+    room.truncate(need)
+    std.bytes.Bytes.into_str_lossy(move room)
+}
+
+/// `text.toLowerCase()`.
+pub fn lower(t: str) -> str needs { Host } { if t.is_ascii() { std.text.ascii_lower_str(t) } else { asked(0, t) } }
+
+/// Lowercase, taken apart (`NFKD`) and without accents: "Beyoncé" is "beyonce".
+pub fn fold(t: str) -> str needs { Host } { if t.is_ascii() { std.text.ascii_lower_str(t) } else { asked(1, t) } }
+
+pub fn compare(a: str, b: str) -> Ordering needs { Host } { sign(Host.compare(std.bytes.of_str(a), std.bytes.of_str(b), 0)) }
+/// The same, with "Track 2" before "Track 10".
+pub fn compare_numbered(a: str, b: str) -> Ordering needs { Host } { sign(Host.compare(std.bytes.of_str(a), std.bytes.of_str(b), 1)) }
+fn sign(c: i32) -> Ordering { if c < 0 { .Less } else if c > 0 { .Greater } else { .Equal } }
+
+pub fn parse_date(t: str) -> f64 needs { Host } { Host.parse_date(std.bytes.of_str(t)) }
+
+/// Order by a number, the way `(a, b) => a - b` sorts.
+pub fn by(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Whether `t` has `needle` at `at`, whatever the case of its letters. `needle` is lowercase.
+pub fn has_at(t: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > t.len() { return false }
+    for i in 0..needle.len() { if std.text.ascii_lower(t.byte(at + i)) != needle.byte(i) { return false } }
+    true
+}
+
+/// Whether `t` is one of `words`.
+pub fn one_of(t: str, words: [str]) -> bool {
+    for w in words { if t == w { return true } }
+    false
+}
+
+/// Whether `t` has any of `words` anywhere (all lowercase), whatever the case.
+pub fn has_any(t: str, words: [str]) -> bool {
+    for i in 0..t.len() { for w in words { if has_at(t, i, w) { return true } } }
+    false
+}
+
+/// `[A-Za-z0-9_]`, what `\b` goes by.
+pub fn wordy(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// The first four digits between word breaks that make a year from `lo` to `hi`, or 0.
+pub fn year_in(t: str, lo: f64, hi: f64) -> f64 {
+    let i: u64 = 0
+    while i < t.len() {
+        if !wordy(t.byte(i)) { i += 1; continue }
+        let j = i
+        while j < t.len() && wordy(t.byte(j)) { j += 1 }
+        if j - i == 4 {
+            let y = to_num(t[i..j])
+            if digit(t.byte(i)) && digit(t.byte(i + 1)) && digit(t.byte(i + 2)) && digit(t.byte(i + 3)) && y >= lo && y <= hi { return y }
+        }
+        i = j
+    }
+    0.0
+}

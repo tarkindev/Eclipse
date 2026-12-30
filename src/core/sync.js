@@ -33,7 +33,12 @@
 //
 // Pictures you added as covers go to the account as files beside all this.
 
+//
+// What changed, which change wins and which albums are one are rules
+// (blood/sync.blood). This file gathers what's here and talks to the site.
+
 const host = require('./host');
+const blood = require('./blood');
 const { EventEmitter } = require('./emitter');
 const covers = require('./covers');
 const { dayOf, monthOf } = require('./plays');
@@ -49,41 +54,8 @@ const LIST_ITEMS = 400;
 const TOO_LARGE = 1_700_000;       // what the site's database takes for one part
 const MAX_COVER = 1_800_000;
 
-/** An album's parts and the fields each holds. Every field not named here (or kept on the device) is its `info`. */
-const ALBUM_PARTS = {
-  rating: ['rating', 'ratedAt', 'ratingLog'],
-  review: ['review', 'reviewedAt'],
-  genres: ['genres', 'genresEdited'],
-  tracks: ['tracks', 'trackState', 'tracksEdited'],
-  songs: ['trackRatings'],
-  cover: ['image', 'autoImage', 'autoBy', 'autoFor', 'customImage', 'playerCover'],
-};
-const PARTED = new Set(Object.values(ALBUM_PARTS).flat());
-const ON_DEVICE = new Set(['id', 'files']);
-const PART_NAMES = ['info', ...Object.keys(ALBUM_PARTS)];
-/** Parts only you change. One of these newer than an album's removal means you still want the album. */
-const YOURS = ['rating', 'review', 'songs'];
-
-/** A part that says nothing yet isn't sent until it does. */
-const BLANK = {
-  rating: (a) => !a.rating && !(a.ratingLog && a.ratingLog.length),
-  review: (a) => !a.review,
-  genres: (a) => !(a.genres && a.genres.length) && !a.genresEdited,
-  tracks: (a) => a.trackState === 'pending' && !(a.tracks && a.tracks.length),
-  songs: (a) => !Object.keys(a.trackRatings || {}).length,
-  cover: (a) => !a.autoImage && !a.customImage && !a.autoFor,
-};
-
-/** When a part last changed, as far as the album itself says. Used once, when a library first meets an account. */
-const BORN = {
-  rating: (a) => a.ratedAt,
-  review: (a) => a.reviewedAt,
-  songs: (a) => Math.max(0, ...Object.values(a.trackRatings || {}).map((r) => Number(r && r.at) || 0)),
-};
-
-const GONE = '1';
-const infoKeys = (a) => Object.keys(a).filter((k) => !PARTED.has(k) && !ON_DEVICE.has(k)).sort();
-const pack = (a, keys) => JSON.stringify(keys.reduce((o, k) => { if (a[k] !== undefined) o[k] = a[k]; return o; }, {}));
+const PART_NAMES = ['info', 'rating', 'review', 'genres', 'tracks', 'songs', 'cover'];
+const AT_ONCE = 500;               // albums cut into parts in one go
 const parse = (text) => { try { return JSON.parse(text); } catch { return undefined; } };
 
 /** "kind/id/part" apart. An id never has a slash in it. */
@@ -91,23 +63,6 @@ function split(key) {
   const i = key.indexOf('/');
   const j = key.lastIndexOf('/');
   return [key.slice(0, i), key.slice(i + 1, j), key.slice(j + 1)];
-}
-
-/** What a part says once the thing it was about is gone. */
-const emptyOf = (kind, part) => (kind === 'album' && part === 'gone' ? GONE : kind === 'profile' ? 'null' : '[]');
-
-/** A fingerprint of a text (53 bits), enough to tell whether a part changed. */
-function mark(str) {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
 function grouped(list, keyOf) {
@@ -133,8 +88,10 @@ class Sync extends EventEmitter {
     this.running = false;
     this.again = false;     // something changed during a round: go round once more
     this.fresh = false;     // this library is meeting the account for the first time
-    this.local = new Map(); // what the last look found: key -> { v, born }
+    this.local = new Map(); // what the last look found: key -> { v, m: its fingerprint, born }
+    this.parts = new Map(); // album id -> { from: the text its parts were made of, parts }
     this.cache = {};
+    this.nothing = new Map(); // what parts say once the thing they were about is gone
     this.results = new Map(); // year -> { builtAt, text }: a Wrapped result is long, and fixed
     this.status_ = { state: 'off', at: 0, waiting: 0, error: '' };
     this.soon = null;
@@ -181,28 +138,47 @@ class Sync extends EventEmitter {
   section(name, rev, build) {
     const c = this.cache[name];
     if (c && c.rev === rev) return c.entries;
-    const entries = build();
+    const entries = this.marked(build());
     this.cache[name] = { rev, entries };
     return entries;
   }
 
-  /** Everything here that syncs: key -> { v: its text, born: when it says it last changed }. */
+  /** Entries with the fingerprints of what they say. */
+  marked(entries) {
+    if (entries.length) blood.call('sync.marks', entries.map(([, e]) => e.v)).forEach((m, i) => { entries[i][1].m = m; });
+    return entries;
+  }
+
+  /** Every album's parts. Only an album that changed since the last look is cut up again. */
+  albumParts(out) {
+    const st = this.state.stamps;
+    const known = this.parts;
+    const now = new Map();
+    const again = [];
+    for (const a of Object.values(this.store.data.albums)) {
+      const had = PART_NAMES.filter((p) => st[`album/${a.id}/${p}`]);
+      const from = `${had}\n${JSON.stringify(a)}`;
+      let c = known.get(a.id);
+      if (!c || c.from !== from) { c = { from, parts: null }; again.push([c, a, had]); }
+      now.set(a.id, c);
+    }
+    for (let i = 0; i < again.length; i += AT_ONCE) {
+      const some = again.slice(i, i + AT_ONCE);
+      blood.call('sync.albums', some.map(([, a, had]) => [a, had])).forEach((parts, k) => { some[k][0].parts = parts; });
+    }
+    this.parts = now;
+    for (const [id, c] of now) for (const [part, v, m, born] of c.parts) out.set(`album/${id}/${part}`, { v, m, born });
+  }
+
+  /** Everything here that syncs: key -> { v: its text, m: its fingerprint, born: when it says it last changed }. */
   collect() {
     const out = new Map();
     const st = this.state.stamps;
     const dev = this.state.device;
     const { plays, wrapped } = this;
 
-    for (const a of Object.values(this.store.data.albums)) {
-      const base = `album/${a.id}/`;
-      const added = Number(a.addedAt) || 1;
-      out.set(`${base}info`, { v: pack(a, infoKeys(a)), born: added });
-      for (const [part, keys] of Object.entries(ALBUM_PARTS)) {
-        if (BLANK[part](a) && !st[base + part]) continue;
-        out.set(base + part, { v: pack(a, keys), born: (BORN[part] && BORN[part](a)) || added });
-      }
-    }
-    for (const p of Object.values(this.store.data.profiles)) out.set(`profile/${p.id}/all`, { v: JSON.stringify(p), born: Number(p.importedAt) || 1 });
+    this.albumParts(out);
+    for (const [k, e] of this.marked(Object.values(this.store.data.profiles).map((p) => [`profile/${p.id}/all`, { v: JSON.stringify(p), born: Number(p.importedAt) || 1 }]))) out.set(k, e);
 
     const lastOf = (list, at) => (list.length ? at(list[list.length - 1]) : 1);
     const add = (entries) => { for (const [k, e] of entries) out.set(k, e); };
@@ -222,60 +198,46 @@ class Sync extends EventEmitter {
       ...Object.entries(plays.others.ranges).map(([d, ranges]) => [`spotify/ranges/${d}`, { v: JSON.stringify(ranges), born: lastOf(ranges, (r) => r[1]) }]),
     ]));
 
+    const rest = [];
     for (const [year, rec] of Object.entries(wrapped.data.years)) {
       const base = `wrapped/${year}/`;
-      if (rec.seenAt || st[`${base}seen`]) out.set(`${base}seen`, { v: JSON.stringify(rec.seenAt || null), born: rec.seenAt || 1 });
-      if (rec.hidden || st[`${base}hidden`]) out.set(`${base}hidden`, { v: JSON.stringify(Boolean(rec.hidden)), born: 1 });
+      if (rec.seenAt || st[`${base}seen`]) rest.push([`${base}seen`, { v: JSON.stringify(rec.seenAt || null), born: rec.seenAt || 1 }]);
+      if (rec.hidden || st[`${base}hidden`]) rest.push([`${base}hidden`, { v: JSON.stringify(Boolean(rec.hidden)), born: 1 }]);
       // While its season runs a year's result is rebuilt on every device from the same library and history. After that it's fixed, and shared.
       if (rec.snapshot && !wrapped.inSeason(Number(year))) {
         let kept = this.results.get(year);
         if (!kept || kept.builtAt !== rec.builtAt) { kept = { builtAt: rec.builtAt, text: JSON.stringify({ builtAt: rec.builtAt, snapshot: rec.snapshot }) }; this.results.set(year, kept); }
-        out.set(`${base}result`, { v: kept.text, born: Number(rec.builtAt) || 1 });
+        rest.push([`${base}result`, { v: kept.text, born: Number(rec.builtAt) || 1 }]);
       }
     }
 
     const provider = this.prefs.get('covers').provider;
-    if (provider !== 'caa' || st['pref/covers/all']) out.set('pref/covers/all', { v: JSON.stringify({ provider }), born: 1 });
+    if (provider !== 'caa' || st['pref/covers/all']) rest.push(['pref/covers/all', { v: JSON.stringify({ provider }), born: 1 }]);
+    add(this.marked(rest));
     return out;
   }
 
-  /** What a part says now. */
-  valueOf(key) {
+  /** What a part says now, and its fingerprint. */
+  hereNow(key) {
     const e = this.local.get(key);
-    if (e) return e.v;
+    if (e) return e;
     const [kind, , part] = split(key);
-    return emptyOf(kind, part);
+    const say = `${kind}/${part}`;
+    if (!this.nothing.has(say)) this.nothing.set(say, this.marked([[key, { v: blood.call('sync.empty', kind, part) }]])[0][1]);
+    return this.nothing.get(say);
+  }
+
+  /** Changes a rule made to the stamps: [key, stamp], or [key, null] for one that goes. */
+  restamp(changes) {
+    const st = this.state.stamps;
+    for (const [key, stamp] of changes) if (stamp) st[key] = stamp; else delete st[key];
   }
 
   /** Look over everything: a part that changed since the last look gets the time, and waits to be sent. */
   diff() {
     const local = this.collect();
-    const st = this.state.stamps;
-    const now = this.now();
-    for (const [key, { v, born }] of local) {
-      const m = mark(v);
-      const s = st[key];
-      if (!s) st[key] = [this.fresh ? Math.max(1, Math.min(Number(born) || 1, now)) : now, m, 1];
-      else if (s[1] !== m) st[key] = [Math.max(now, s[0] + 1), m, 1];
-    }
-    // What was here at the last look and isn't now.
-    const albums = this.store.data.albums;
-    const removed = new Set();
-    for (const key of Object.keys(st)) {
-      if (local.has(key)) continue;
-      const [kind, id, part] = split(key);
-      if (kind === 'album') {
-        if (part === 'gone' || albums[id]) continue;
-        removed.add(id);
-        delete st[key];
-      } else if (kind === 'wrapped' || kind === 'pref') {
-        delete st[key];
-      } else {
-        const m = mark(emptyOf(kind, part));
-        if (st[key][1] !== m) st[key] = [Math.max(now, st[key][0] + 1), m, 1];
-      }
-    }
-    for (const id of removed) st[`album/${id}/gone`] = [now, mark(GONE), 1];
+    const here = [...local].map(([key, { m, born }]) => [key, m, born]);
+    this.restamp(blood.call('sync.look', here, this.state.stamps, Object.keys(this.store.data.albums), this.now(), this.fresh));
     this.fresh = false;
     this.local = local;
     this.waiting();
@@ -322,7 +284,7 @@ class Sync extends EventEmitter {
           // A large part comes by name. Not when it's the one this device sent.
           const key = `${it[0]}/${it[1]}/${it[2]}`;
           const s = st[key];
-          if (s && (s[0] > it[3] || (s[0] === it[3] && this.valueOf(key).length === it[5]))) continue;
+          if (s && (s[0] > it[3] || (s[0] === it[3] && this.hereNow(key).v.length === it[5]))) continue;
           const res = await this.ask(`/api/item?${new URLSearchParams({ kind: it[0], id: it[1], part: it[2] })}`, undefined, true);
           it[4] = await res.text();
           it[3] = Number(res.headers.get('x-eclipse-t')) || it[3];
@@ -335,12 +297,10 @@ class Sync extends EventEmitter {
     return { items, cursor: since };
   }
 
-  /** Every part of one album, as the account has it: part -> { t, v }. */
+  /** Every part of one album, as the account has it: [part, t, v]. */
   async wholeAlbum(id) {
     const page = await this.ask(`/api/sync?${new URLSearchParams({ kind: 'album', id })}`);
-    const parts = new Map();
-    for (const [, , part, t, v] of page.items) if (v != null) parts.set(part, { t, v });
-    return parts;
+    return page.items.filter((it) => it[4] != null).map(([, , part, t, v]) => [part, t, v]);
   }
 
   /**
@@ -349,19 +309,9 @@ class Sync extends EventEmitter {
    * rating brings back. Fetched whole before anything is applied.
    */
   async missing(items) {
-    const st = this.state.stamps;
-    const seen = new Map(); // album id -> the parts pulled for it
-    for (const [kind, id, part, t] of items) {
-      if (kind !== 'album' || this.store.data.albums[id]) continue;
-      if (!seen.has(id)) seen.set(id, new Map());
-      seen.get(id).set(part, t);
-    }
-    const wholes = new Map();
-    for (const [id, parts] of seen) {
-      const gone = Math.max(st[`album/${id}/gone`] ? st[`album/${id}/gone`][0] : 0, parts.get('gone') || 0);
-      const back = YOURS.some((p) => (parts.get(p) || 0) > gone);
-      if (gone ? back : !parts.has('info')) wholes.set(id, await this.wholeAlbum(id));
-    }
+    const wholes = {};
+    const asked = blood.call('sync.missing', items.map((it) => it.slice(0, 4)), this.state.stamps, Object.keys(this.store.data.albums));
+    for (const id of asked) wholes[id] = await this.wholeAlbum(id);
     return wholes;
   }
 
@@ -375,64 +325,21 @@ class Sync extends EventEmitter {
   apply(items, wholes) {
     const st = this.state.stamps;
     const { plays, wrapped } = this;
-    const done = []; // [key, t, still to send?]: stamped once everything is in place
-
-    // The later change of each part wins; a tie goes to the larger text, as it does on the site.
-    const wins = [];
-    for (const [kind, id, part, t, v] of items) {
-      if (typeof v !== 'string') continue;
+    const texts = {}; // what the parts say here that changed at the same time there
+    for (const [kind, id, part, t] of items) {
       const key = `${kind}/${id}/${part}`;
-      const s = st[key];
-      if (s) {
-        if (s[0] > t) continue;
-        if (s[0] === t && (s[1] === mark(v) || this.valueOf(key) >= v)) { if (s[1] === mark(v)) s[2] = 0; continue; }
-      }
-      wins.push({ kind, id, part, t, v, key });
+      if (st[key] && st[key][0] === t) texts[key] = this.hereNow(key).v;
     }
-
-    const byAlbum = grouped(wins.filter((w) => w.kind === 'album'), (w) => w.id);
-    const partsOf = (list) => new Map(list.map((w) => [w.part, { t: w.t, v: w.v }]));
-    const lastChange = (id, part, parts) => Math.max(st[`album/${id}/${part}`] ? st[`album/${id}/${part}`][0] : 0, parts.has(part) ? parts.get(part).t : 0);
-
-    // Albums removed on another device go first: one removed and added again is a new album.
-    for (const [id, list] of byAlbum) {
-      const parts = partsOf(list);
-      const gone = parts.get('gone');
-      if (!gone) continue;
-      st[`album/${id}/gone`] = [gone.t, mark(GONE), 0];
-      if (YOURS.some((p) => lastChange(id, p, parts) > gone.t)) continue; // rated or reviewed since: it stays
-      this.store.removeSynced(id);
-      for (const p of PART_NAMES) delete st[`album/${id}/${p}`];
-      byAlbum.delete(id);
-    }
-
-    for (const [id, list] of byAlbum) {
-      let parts = partsOf(list);
-      parts.delete('gone');
-      if (!parts.size) continue;
-      if (this.store.data.albums[id]) { this.put(id, parts, done); continue; }
-      // Not here. Removed here, and nothing of yours since: it stays removed.
-      const gone = st[`album/${id}/gone`];
-      if (gone && !YOURS.some((p) => parts.has(p) && parts.get(p).t > gone[0])) continue;
-      if (wholes.has(id)) {
-        parts = new Map(wholes.get(id));
-        const theirs = parts.get('gone');
-        parts.delete('gone');
-        if (theirs && !YOURS.some((p) => parts.has(p) && parts.get(p).t > theirs.t)) continue;
-      }
-      const info = parts.has('info') ? parse(parts.get('info').v) : null;
-      if (!info || !info.title || !info.artist) continue;
-      // The same album added on two devices has two ids. It becomes one album.
-      const twin = this.store.find({ mbid: info.mbid, key: info.key, artist: info.artist, title: info.title });
-      if (twin) this.unify(twin, id, parts, info, done);
-      else this.put(id, parts, done);
-    }
+    const got = blood.call('sync.take', { items, stamps: st, texts, albums: this.store.albums(), wholes, now: this.now(), clock: Date.now() });
+    this.restamp(got.stamps);
+    for (const [id, a] of Object.entries(got.albums)) this.store.takeSynced(id, a);
+    const { done } = got; // [key, t, still to send?]: stamped once everything is in place
 
     let playsChanged = false;
     let wrappedChanged = false;
-    for (const w of wins) {
-      if (w.kind === 'album') continue;
-      const value = parse(w.v);
+    for (const [kind, id, part, t, v] of got.others) {
+      const w = { kind, id, part, t };
+      const value = parse(v);
       if (value === undefined) continue;
       const mine = w.part === this.state.device;
       if (w.kind === 'profile') {
@@ -458,7 +365,7 @@ class Sync extends EventEmitter {
       } else if (w.kind === 'pref') {
         if (w.id === 'covers' && value && covers.PROVIDER_IDS.includes(value.provider)) this.prefs.set('covers', { provider: value.provider });
       } else continue; // a kind a newer Eclipse syncs
-      done.push([w.key, w.t, 0]);
+      done.push([`${kind}/${id}/${part}`, t, 0]);
     }
     if (playsChanged) plays.taken();
     if (wrappedChanged) { wrapped.save(); wrapped.emit('change'); }
@@ -466,62 +373,9 @@ class Sync extends EventEmitter {
     // Stamp what was taken with the time it was changed at, and with what it says here now.
     for (const [key, t, send] of done) st[key] = [t, '', send];
     this.local = this.collect();
-    for (const [key, t, send] of done) st[key] = [t, mark(this.valueOf(key)), send];
+    for (const [key, t, send] of done) st[key] = [t, this.hereNow(key).m, send];
     this.waiting();
-    return wins.length;
-  }
-
-  /** Put parts on an album (making it when it isn't here). */
-  put(id, parts, done, send = 0) {
-    const a = this.store.data.albums[id];
-    const fields = {};
-    const drop = [];
-    for (const [part, { t, v }] of parts) {
-      const value = parse(v);
-      if (!value || typeof value !== 'object' || (part !== 'info' && !ALBUM_PARTS[part])) continue;
-      if (part === 'info') {
-        for (const [k, x] of Object.entries(value)) if (!PARTED.has(k) && !ON_DEVICE.has(k)) fields[k] = x;
-        if (a) drop.push(...infoKeys(a));
-      } else {
-        for (const k of ALBUM_PARTS[part]) if (k in value) fields[k] = value[k];
-        drop.push(...ALBUM_PARTS[part]);
-      }
-      done.push([`album/${id}/${part}`, t, send]);
-    }
-    this.store.putSynced(id, fields, drop);
-  }
-
-  /**
-   * `mine` is here and the account has the same album under another id. The
-   * one added first keeps its id and takes the later of each part; the other
-   * id is retired. Every device works this out the same way.
-   */
-  unify(mine, theirId, theirs, info, done) {
-    const st = this.state.stamps;
-    const now = this.now();
-    const myTime = (part) => (st[`album/${mine.id}/${part}`] ? st[`album/${mine.id}/${part}`][0] : 0);
-    const mineAdded = Number(mine.addedAt) || 0;
-    const theirsAdded = Number(info.addedAt) || 0;
-    if (mineAdded < theirsAdded || (mineAdded === theirsAdded && mine.id < theirId)) {
-      // Mine stays. What is newer in theirs comes over, and goes back out under this id.
-      const newer = new Map([...theirs].filter(([part, w]) => w.t > myTime(part)));
-      if (newer.size) this.put(mine.id, newer, done, 1);
-      st[`album/${theirId}/gone`] = [now, mark(GONE), 1];
-      return;
-    }
-    // Theirs stays. It is made here, takes what is newer in mine, and mine goes.
-    const newer = new Map();
-    for (const part of PART_NAMES) {
-      const t = myTime(part);
-      if (t > (theirs.has(part) ? theirs.get(part).t : 0)) newer.set(part, { t, v: pack(mine, part === 'info' ? infoKeys(mine) : ALBUM_PARTS[part]) });
-    }
-    const files = mine.files;
-    this.store.removeSynced(mine.id);
-    for (const p of PART_NAMES) delete st[`album/${mine.id}/${p}`];
-    st[`album/${mine.id}/gone`] = [now, mark(GONE), 1];
-    this.put(theirId, theirs, done);
-    if (newer.size) this.put(theirId, newer, done, 1);
-    if (files && Object.keys(files).length) this.store.data.albums[theirId].files = files;
+    return got.taken;
   }
 
   // -------------------------------------------------------------------------
@@ -542,8 +396,8 @@ class Sync extends EventEmitter {
     for (const key of Object.keys(st)) {
       const s = st[key];
       if (!s[2]) continue;
-      const v = this.valueOf(key);
-      if (mark(v) !== s[1]) continue; // changed again since the last look: the next round takes it
+      const { v, m } = this.hereNow(key);
+      if (m !== s[1]) continue; // changed again since the last look: the next round takes it
       const [kind, id, part] = split(key);
       const b = { key, t: s[0], m: s[1], item: [kind, id, part, s[0], v] };
       if (v.length > TOO_LARGE) {
@@ -697,4 +551,4 @@ class Sync extends EventEmitter {
   }
 }
 
-module.exports = { Sync, mark };
+module.exports = { Sync };

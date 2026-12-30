@@ -34,8 +34,10 @@ async function signIn(name, invite = '') {
   return (await (await fetch(`${SITE}/api/auth/token`, { method: 'POST', body: JSON.stringify({ code: back.searchParams.get('code'), verifier }) })).json()).token;
 }
 
+require(CORE + 'blood').start(new WebAssembly.Module(fs.readFileSync(CORE + 'eclipse.wasm'))); // Eclipse's rules: every device here shares them
+
 function device(name, token, seed = false) {
-  for (const k of Object.keys(require.cache)) if (k.replace(/\\/g, '/').includes('/src/core/')) delete require.cache[k];
+  for (const k of Object.keys(require.cache)) if (k.replace(/\\/g, '/').includes('/src/core/') && !k.endsWith('blood.js')) delete require.cache[k];
   const host = require(CORE + 'host');
   const mem = new Map();
   const net = { down: false, calls: 0 };
@@ -80,6 +82,7 @@ async function round(d) {
   while (d.sync.running) await sleep(15);
 }
 const both = async (...ds) => { for (let i = 0; i < 2; i++) for (const d of ds) await round(d); };
+const heard = (d) => d.plays.ask('plays.all');
 const albums = (d) => Object.values(d.store.data.albums);
 const byTitle = (d, title) => albums(d).find((a) => a.title === title);
 const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artist, a.rating, a.review, a.genres, a.image, Object.keys(a.trackRatings || {}).length, (a.tracks || []).length]).sort());
@@ -103,7 +106,7 @@ const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artis
   B.sync.start(id); await round(B);
   check(`the second device gets all ${n} albums`, albums(B).length === n, albums(B).length);
   check('with the same ratings, reviews, genres, covers and tracks', shape(A) === shape(B));
-  check(`and the play log (${livePlays} plays)`, B.plays.all().length === A.plays.all().length && B.plays.live.length === 0, `${B.plays.all().length} vs ${A.plays.all().length}`);
+  check(`and the play log (${livePlays} plays)`, heard(B).length === heard(A).length && B.plays.live.length === 0, `${heard(B).length} vs ${heard(A).length}`);
   check('and Wrapped years seen', JSON.stringify(Object.entries(B.wrapped.data.years).map(([y, r]) => [y, r.seenAt])) === JSON.stringify(Object.entries(A.wrapped.data.years).filter(([, r]) => r.seenAt).map(([y, r]) => [y, r.seenAt])), JSON.stringify(Object.entries(B.wrapped.data.years).map(([y, r]) => [y, r.seenAt])));
   const callsBefore = A.net.calls; await both(A, B);
   const quiet = async (d) => { const before = (await (await d.sync.fetch('/api/account')).json()).rev; await both(A, B); return (await (await d.sync.fetch('/api/account')).json()).rev === before; };
@@ -162,19 +165,19 @@ const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artis
   const play = (t, track) => ({ t, ms: 200000, track, artist: 'Log Artist', album: 'Log Album', app: 'Spotify' });
   const now = Date.now();
   const log = (d, p) => { d.plays.live.push(p); d.plays.revs.live++; d.plays.touch(); };
-  const beforeAll = A.plays.all().length;
+  const beforeAll = heard(A).length;
   log(A, play(now - 3600e3, 'Heard on A')); log(B, play(now - 1800e3, 'Heard on B')); log(B, play(now - 3600e3 + 5000, 'Heard on A'));
   await both(A, B);
-  check('plays from each device reach the other', A.plays.all().some((p) => p.track === 'Heard on B') && B.plays.all().some((p) => p.track === 'Heard on A'));
-  check('a play both devices heard counts once', A.plays.all().length === beforeAll + 2 && B.plays.all().length === beforeAll + 2, `${A.plays.all().length - beforeAll} and ${B.plays.all().length - beforeAll} more`);
+  check('plays from each device reach the other', heard(A).some((p) => p.track === 'Heard on B') && heard(B).some((p) => p.track === 'Heard on A'));
+  check('a play both devices heard counts once', heard(A).length === beforeAll + 2 && heard(B).length === beforeAll + 2, `${heard(A).length - beforeAll} and ${heard(B).length - beforeAll} more`);
   B.plays.clearLive(); await both(B, A);
-  check('clearing the play log clears it everywhere', A.plays.all().length === 0 && B.plays.all().length === 0 && A.plays.live.length === 0, `${A.plays.all().length}/${B.plays.all().length}`);
+  check('clearing the play log clears it everywhere', heard(A).length === 0 && heard(B).length === 0 && A.plays.live.length === 0, `${heard(A).length}/${heard(B).length}`);
 
   // 7. Imported history
   const rows = []; for (let i = 0; i < 900; i++) rows.push({ t: Date.UTC(2023, 2, 1) + i * 3600e3, ms: 180000, track: `Song ${i}`, artist: 'Hist Artist', album: 'Hist Album', app: 'Spotify', imported: true, exact: true });
   A.plays.imported = rows; A.plays.ranges = { Spotify: [[Date.UTC(2023, 2, 1), Date.UTC(2023, 3, 20)]] }; A.plays.revs.imported++; A.plays.saveImported(); A.plays.touch();
   await both(A, B);
-  check('imported history reaches the other device', B.plays.imported.length === 900 && JSON.stringify(B.plays.ranges) === JSON.stringify(A.plays.ranges) && B.plays.all().length === 900, `${B.plays.imported.length}`);
+  check('imported history reaches the other device', B.plays.imported.length === 900 && JSON.stringify(B.plays.ranges) === JSON.stringify(A.plays.ranges) && heard(B).length === 900, `${B.plays.imported.length}`);
   B.plays.clearImported('Spotify'); await both(B, A);
   check('removing it removes it everywhere', A.plays.imported.length === 0 && !A.plays.ranges.Spotify);
 
@@ -209,6 +212,7 @@ const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artis
   check('and go quiet', await quiet(A) && [A, B, C].every((d) => d.sync.status().waiting === 0));
 
   // 11. Restarting a device picks up where it left off
+  A.store.flush(); // it saves a moment after a change; the restart comes after that
   const saved = new Map(A.mem);
   const A2 = device('A2', tokenA); for (const [k, v] of saved) A2.mem.set(k, v);
   // (a restart reads its files again)

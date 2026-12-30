@@ -7,44 +7,18 @@
 // talks to the network.
 
 const covers = require('./covers');
-const { nameKey, trackKey, compatible } = require('./listening');
+const blood = require('./blood');
+const { trackKey } = require('./listening');
 
 const MAX_BYTES = 6 * 1024 * 1024;
 const FOUND_TTL = { itunes: 7 * 24 * 3600e3, deezer: 20 * 60e3 }; // Deezer's links expire
 const MISS_TTL = 30 * 60e3;
 const KEEP_AUDIO = 8;
 
-const HOSTS = [/^audio-ssl\.itunes\.apple\.com$/i, /^[a-z0-9-]+\.dzcdn\.net$/i];
-const stripKind = (s) => String(s || '').replace(/\s+-\s+(single|ep)$/i, '');
-const term = (...parts) => parts.filter(Boolean).join(' ').replace(/[\r\n\t"]+/g, ' ').trim().slice(0, 200);
-
-/** The same album, give or take "(Deluxe)" and the like. */
-function sameAlbum(a, b) {
-  const x = nameKey(stripKind(a)); const y = nameKey(stripKind(b));
-  if (!x || !y) return false;
-  return x === y || (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x)));
-}
-
-const sameArtist = (a, b) => compatible(nameKey(a), nameKey(b));
-
-/** Rows from either service in one shape. */
-async function itunesSongs(q, priority) {
-  const body = await covers.getJSON('itunes', `https://itunes.apple.com/search?${new URLSearchParams({ term: q, media: 'music', entity: 'song', limit: '50' })}`, priority);
-  return ((body && body.results) || []).filter((r) => r.previewUrl && r.trackName).map((r) => ({
-    source: 'itunes', url: r.previewUrl, title: r.trackName, artist: r.artistName || '', album: stripKind(r.collectionName),
-    disc: r.discNumber || 1, n: r.trackNumber || 0,
-  }));
-}
-
-async function deezerSongs(q, priority) {
-  const body = await covers.getJSON('deezer', `https://api.deezer.com/search?${new URLSearchParams({ q, limit: '50' })}`, priority);
-  return ((body && body.data) || []).filter((d) => d.preview && d.title).map((d) => ({
-    source: 'deezer', url: d.preview, title: d.title, artist: (d.artist && d.artist.name) || '', album: (d.album && d.album.title) || '',
-    disc: d.disk_number || 1, n: d.track_position || 0,
-  }));
-}
-
-const SERVICES = [itunesSongs, deezerSongs];
+const SERVICES = {
+  itunes: (term) => `https://itunes.apple.com/search?${new URLSearchParams({ term, media: 'music', entity: 'song', limit: '50' })}`,
+  deezer: (q) => `https://api.deezer.com/search?${new URLSearchParams({ q, limit: '50' })}`,
+};
 
 /**
  * The previews that match one song, best first. `want` is { artist, album,
@@ -56,28 +30,18 @@ const SERVICES = [itunesSongs, deezerSongs];
 async function search(want, priority) {
   let failed = null;
   const loose = [];
-  for (const songs of SERVICES) {
-    let rows;
+  const words = blood.call('preview.words', want);
+  for (const [service, address] of Object.entries(SERVICES)) {
+    let body;
     try {
-      rows = await songs(term(want.artist, want.track || want.album), priority);
+      body = await covers.getJSON(service, address(words), priority);
     } catch (err) {
       failed = err; // this service is unreachable or asked to slow down: try the other
       continue;
     }
-    const byArtist = rows.filter((r) => sameArtist(want.artist, r.artist));
-    if (want.track) {
-      const key = trackKey(want.track);
-      const hits = byArtist.filter((r) => trackKey(r.title) === key);
-      // The album's own version first, then any other release of the same song.
-      hits.sort((a, b) => Number(sameAlbum(b.album, want.album)) - Number(sameAlbum(a.album, want.album)));
-      if (hits.length) return hits;
-      loose.push(...rows.filter((r) => trackKey(r.title) === key && nameKey(r.album) && nameKey(r.album) === nameKey(want.album)));
-    } else {
-      // A full song before an intro, interlude or skit.
-      const aside = (r) => Number(/\b(intro|interlude|outro|skit)\b/i.test(r.title));
-      const hits = byArtist.filter((r) => sameAlbum(r.album, want.album)).sort((a, b) => aside(a) - aside(b) || a.disc - b.disc || a.n - b.n);
-      if (hits.length) return hits;
-    }
+    const rows = blood.call('preview.found', service, body, want);
+    if (rows.hits.length) return rows.hits;
+    loose.push(...rows.loose);
   }
   if (loose.length) return loose;
   if (failed) throw failed;
@@ -91,7 +55,7 @@ const audio = new Map();  // preview link -> its bytes, most recent last
 function allowed(url) {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && HOSTS.some((h) => h.test(u.hostname));
+    return u.protocol === 'https:' && blood.call('preview.host', u.hostname);
   } catch { return false; }
 }
 
@@ -120,7 +84,7 @@ async function get(want, { warm = false, findOnly = false, avoid = null } = {}) 
   const album = String((want && want.album) || '').trim();
   const track = String((want && want.track) || '').trim();
   if (!artist || !(album || track)) return null;
-  const key = `${nameKey(artist)}|${nameKey(album)}|${track ? trackKey(track) : ''}`;
+  const key = blood.call('preview.key', { artist, album, track });
 
   let entry = found.get(key);
   if (entry && Date.now() - entry.at > (entry.rows.length ? FOUND_TTL[entry.rows[0].source] : MISS_TTL)) entry = null;
@@ -144,4 +108,4 @@ async function get(want, { warm = false, findOnly = false, avoid = null } = {}) 
   return { title: hit.title, artist: hit.artist, album: hit.album, source: hit.source, data };
 }
 
-module.exports = { get, search, sameAlbum };
+module.exports = { get, search };

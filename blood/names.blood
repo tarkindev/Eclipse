@@ -1,0 +1,223 @@
+/// Matching names. Players, imported histories and MusicBrainz spell things differently
+/// ("Runaway (feat. Pusha T)", "Future, Metro Boomin"), so names are compared in a plain form.
+/// A plain form is also a library key: changing one here orphans what people have saved.
+namespace eclipse
+
+const EDITIONS: [str; 7] = ["deluxe", "remaster", "edition", "expanded", "anniversary", "version", "bonus"]
+const SEARCHED_EDITIONS: [str; 6] = ["deluxe", "remaster", "edition", "expanded", "anniversary", "bonus"]
+const BRACKETED: [str; 14] = ["feat", "ft", "featuring", "with", "remaster", "remastered", "version", "edit", "mix", "bonus", "explicit", "clean", "mono", "stereo"]
+const TAIL: [str; 8] = ["remaster", "remastered", "version", "edit", "mix", "bonus", "mono", "stereo"]
+const GUEST: [str; 3] = ["feat", "ft", "featuring"]
+
+/// Without its brackets that name an edition: "Graduation (Deluxe Edition)" is "Graduation".
+pub fn drop_editions(t: str, words: [str], any_case: bool) -> str {
+    let out = std.text.with_capacity(t.len())
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '(' || c == '[' {
+            let end = edition_end(t, i + 1, words, any_case)
+            if end > 0 {
+                let keep = back_space(out, out.len())
+                out = std.text.concat(out[0..keep], "")
+                i = end
+                continue
+            }
+        }
+        let w = std.text.decode_char(t, i).len
+        out.push(t[i..i + w])
+        i += w
+    }
+    out
+}
+
+/// From inside a bracket: past the bracket that closes after the first of `words`, all on one line. 0 when it isn't an edition's.
+fn edition_end(t: str, from: u64, words: [str], any_case: bool) -> u64 {
+    let i = from
+    let found = false
+    while i < t.len() {
+        if !found {
+            for w in words {
+                if (if any_case { has_at(t, i, w) } else { t.matches_at(i, w) }) { found = true; i += w.len(); break }
+            }
+            if found { continue }
+        }
+        let d = std.text.decode_char(t, i)
+        if newline(d.c) { return 0 }
+        if found && (d.c == ')' || d.c == ']') { return i + 1 }
+        i += d.len
+    }
+    0
+}
+
+/// Letters and digits only, with "and" for "&".
+fn bare(t: str) -> str {
+    let out = std.text.with_capacity(t.len())
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == '&' { out.push("and") }
+        else if std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) { out.push_byte(c) }
+    }
+    out
+}
+
+/// A title or artist without accents, editions, punctuation or a leading "the".
+pub fn normalize(t: str) -> str needs { Host } {
+    let f = drop_editions(fold(t), EDITIONS, false)
+    if f.starts_with("the") {
+        let end = skip_space(f, 3)
+        if end > 3 { return bare(f[end..f.len()]) }
+    }
+    bare(f)
+}
+
+/// Store names often end in " - Single" or " - EP"; MusicBrainz titles don't.
+pub fn strip_kind(t: str) -> view str {
+    for kind in ["single", "ep"] {
+        if t.len() < kind.len() { continue }
+        let at = t.len() - kind.len()
+        if !has_at(t, at, kind) { continue }
+        let dash = back_space(t, at)
+        if dash == at || dash == 0 || t.byte(dash - 1) != '-' { continue }
+        let end = back_space(t, dash - 1)
+        if end < dash - 1 { return t[0..end] }
+    }
+    t[0..t.len()]
+}
+
+/// What a link's or store's name says it is: "single", "ep" or "".
+pub fn kind_of_name(t: str) -> str {
+    let kept = strip_kind(t).len()
+    if kept == t.len() { "" } else if has_at(t, t.len() - 2, "ep") { "ep" } else { "single" }
+}
+
+fn as_typed(t: str) -> str needs { Host } { std.text.concat("~", trim(lower(t))) }
+
+/// `normalize`, with a fallback for names it empties (non-Latin scripts).
+pub fn name_key(t: str) -> str needs { Host } {
+    let k = normalize(t)
+    if k.len() > 0 { k } else { as_typed(t) }
+}
+
+/// Where the last whole word of `words` between `from` and `to` ends, or 0.
+fn last_word(t: str, from: u64, to: u64, words: [str]) -> u64 {
+    let end: u64 = 0
+    let i = from
+    while i < to {
+        if !wordy(t.byte(i)) { i += 1; continue }
+        let j = i
+        while j < to && wordy(t.byte(j)) { j += 1 }
+        for w in words { if w.len() == j - i && t.matches_at(i, w) { end = j } }
+        i = j
+    }
+    end
+}
+
+fn one_line(t: str, from: u64) -> bool {
+    let i = from
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if newline(d.c) { return false }
+        i += d.len
+    }
+    true
+}
+
+/// Without "(feat. …)", "[2011 Remaster]" and the like.
+fn drop_brackets(t: str) -> str {
+    let out = std.text.with_capacity(t.len())
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '(' || c == '[' {
+            let j = i + 1
+            while j < t.len() && t.byte(j) != ')' && t.byte(j) != ']' { j += 1 }
+            if j < t.len() && last_word(t, i + 1, j, BRACKETED) > 0 {
+                let keep = back_space(out, out.len())
+                out = std.text.concat(out[0..keep], "")
+                i = j + 1
+                continue
+            }
+        }
+        let w = std.text.decode_char(t, i).len
+        out.push(t[i..i + w])
+        i += w
+    }
+    out
+}
+
+/// Where " - Remastered 2011" starts, or the whole length.
+fn tail_at(t: str) -> u64 {
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) != '-' { i += 1; continue }
+        let start = back_space(t, i)
+        let after = skip_space(t, i + 1)
+        if start < i && after > i + 1 {
+            let j = after
+            while j < t.len() && t.byte(j) != '-' { j += 1 }
+            let end = last_word(t, after, j, TAIL)
+            if end > 0 && one_line(t, end) { return start }
+        }
+        i += 1
+    }
+    t.len()
+}
+
+/// Where " feat. Someone" starts, or the whole length.
+fn guest_at(t: str) -> u64 {
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if !space(d.c) { i += d.len; continue }
+        let at = skip_space(t, i)
+        for w in GUEST {
+            if !t.matches_at(at, w) { continue }
+            let j = at + w.len()
+            if j < t.len() && t.byte(j) == '.' { j += 1 }
+            let after = skip_space(t, j)
+            if after > j && one_line(t, after) { return i }
+        }
+        i = at
+    }
+    t.len()
+}
+
+/// A track title without what editions add to it: featured guests, "Remastered 2011", "Explicit".
+pub fn track_key(t: str) -> str needs { Host } {
+    let a = drop_brackets(fold(t))
+    let b = a[0..tail_at(a)]
+    let k = bare(b[0..guest_at(b)])
+    if k.len() > 0 { k } else { as_typed(t) }
+}
+
+/// Two artist credits that name the same act, or one inside the other ("Future" in "Future & Metro Boomin").
+pub fn compatible(a: str, b: str) -> bool {
+    if a.len() == 0 || b.len() == 0 { return false }
+    if a == b { return true }
+    if units(a) <= units(b) { units(a) >= 3 && b.contains(a) } else { units(b) >= 3 && a.contains(b) }
+}
+
+/// The key of an album you created: like a name's, but keeping its edition.
+pub fn plain(t: str) -> str needs { Host } {
+    let k = bare(fold(t))
+    if k.len() > 0 { k } else { as_typed(t) }
+}
+
+/// A looser key for matching names across one service's files: letters and digits of any script.
+pub fn loose(t: str) -> str needs { Host } {
+    let f = fold(t)
+    let out = std.text.with_capacity(f.len())
+    let i: u64 = 0
+    while i < f.len() {
+        let d = std.text.decode_char(f, i)
+        if d.c == '&' { out.push("and") } else if letter(d.c) { out.push(f[i..i + d.len]) }
+        i += d.len
+    }
+    out
+}
+
+/// `[\p{L}\p{N}]`.
+pub fn letter(c: u32) -> bool needs { Host } {
+    if c < 128 { std.text.is_ascii_alnum(c.to_u8()) } else { Host.letter(c) != 0 }
+}

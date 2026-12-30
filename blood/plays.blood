@@ -1,0 +1,532 @@
+/// Listening history. Three sources: the play log (what was playing while Eclipse was open),
+/// imported history (Spotify's and Apple Music's own exports), and Spotify sync. Inside the dates
+/// an import covers, the service's own record replaces what the log heard from that service's app;
+/// plays logged from other apps are always kept. Spotify's extended history beats the sync, and
+/// the sync beats the log's Spotify plays.
+namespace eclipse
+
+const SPOTIFY: str = "Spotify"
+const APPLE: str = "Apple Music"
+const TICK_CAP: f64 = 10000.0 // time between two looks at the player that can count as listening
+
+// ---------------------------------------------------------------------------
+// Days and ranges
+// ---------------------------------------------------------------------------
+
+/// The day a time falls in (UTC): "2026-12-12".
+pub fn day_of(t: f64) -> str {
+    if !std.f64.is_finite(t) || t > 8.64e15 || t < -8.64e15 { return "" }
+    let days = std.f64.floor(t / DAY).to_i64() + 719468
+    let era = (if days >= 0 { days } else { days - 146096 }) / 146097
+    let doe = days - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    let out = ""
+    std.text.push_u64_pad_start(mut out, y.to_u64(), 4, std.text.Char(48))
+    out.push("-")
+    std.text.push_u64_pad_start(mut out, m.to_u64(), 2, std.text.Char(48))
+    out.push("-")
+    std.text.push_u64_pad_start(mut out, d.to_u64(), 2, std.text.Char(48))
+    out
+}
+
+/// The month: "2026-12".
+pub fn month_of(t: f64) -> str { std.text.concat(cut(day_of(t), 7), "") }
+
+/// Stretches of time, in order, with the ones that touch joined.
+pub fn merge_ranges(move ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    ranges.retain({ r => r.1 > r.0 })
+    ranges.sort_by({ x, y => by(x.0, y.0) })
+    let out: Vec<(f64, f64)> = []
+    for r in ranges {
+        let last = out.len()
+        if last > 0 && r.0 <= out[last - 1].1 { if r.1 > out[last - 1].1 { out[last - 1].1 = r.1 } } else { out.push(r) }
+    }
+    out
+}
+
+/// The pairs of numbers in a list.
+fn ranges_in(items: [Val]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for r in items { if r.count() == 2 && r.vals[0].finite() && r.vals[1].finite() { out.push((r.vals[0].x, r.vals[1].x)) } }
+    out
+}
+
+fn ranges_val(ranges: Vec<(f64, f64)>) -> Val {
+    let out = list([])
+    for r in ranges { out.add(list([n(r.0), n(r.1)])) }
+    out
+}
+
+fn within(ranges: Vec<(f64, f64)>, t: f64) -> bool { ranges.any({ r => t >= r.0 && t <= r.1 }) }
+
+// ---------------------------------------------------------------------------
+// Plays in and out
+// ---------------------------------------------------------------------------
+
+fn is_key(raw: [u8], key: str) -> bool {
+    if raw.len() != key.len() { return false }
+    for i in 0..raw.len() { if raw[i] != key.byte(i) { return false } }
+    true
+}
+
+fn read_text(mut p: std.json.Pull) -> str needs { Host } fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { p.read_str()? } else { read_whole(mut p)?.or_empty() }
+}
+
+fn read_num(mut p: std.json.Pull) -> f64 needs { Host } fails { std.json.Bad } {
+    if p.peek_kind()? is .Number { p.read_f64()? } else { read_whole(mut p)?.num() }
+}
+
+fn read_play(mut p: std.json.Pull) -> Play needs { Host } fails { std.json.Bad } {
+    let out = Play { t: 0.0, ms: 0.0, track: "", artist: "", album: "" }
+    p.enter_object()?
+    loop {
+        let what: u8 = match p.next_field_key()? {
+            .Some(k) => if is_key(k, "t") { 1 } else if is_key(k, "ms") { 2 } else if is_key(k, "track") { 3 } else if is_key(k, "artist") { 4 }
+                else if is_key(k, "album") { 5 } else if is_key(k, "aa") { 6 } else if is_key(k, "app") { 7 } else if is_key(k, "imported") { 8 }
+                else if is_key(k, "synced") { 9 } else if is_key(k, "exact") { 10 } else { 0 }
+            .None => break
+        }
+        match what {
+            1 => out.t = read_num(mut p)?
+            2 => out.ms = read_num(mut p)?
+            3 => out.track = read_text(mut p)?
+            4 => out.artist = read_text(mut p)?
+            5 => out.album = read_text(mut p)?
+            6 => out.aa = read_text(mut p)?
+            7 => out.app = read_text(mut p)?
+            8 => out.imported = read_whole(mut p)?.truthy()
+            9 => out.synced = read_whole(mut p)?.truthy()
+            10 => out.exact = read_whole(mut p)?.truthy()
+            _ => p.skip_value()?
+        }
+        continue
+    }
+    out
+}
+
+fn read_plays(mut p: std.json.Pull) -> Vec<Play> needs { Host } fails { std.json.Bad } {
+    let out: Vec<Play> = []
+    p.enter_array()?
+    while p.next_elem_kind()?.is_some() { out.push(read_play(mut p)?) }
+    out
+}
+
+pub fn play_val(p: Play) -> Val {
+    let v = obj()
+    v.set("t", n(p.t))
+    v.set("ms", n(p.ms))
+    v.set("track", s(p.track))
+    v.set("artist", s(p.artist))
+    v.set("album", s(p.album))
+    if p.aa.len() > 0 { v.set("aa", s(p.aa)) }
+    if p.app.len() > 0 { v.set("app", s(p.app)) }
+    if p.imported { v.set("imported", b(true)) }
+    if p.synced { v.set("synced", b(true)) }
+    if p.exact { v.set("exact", b(true)) }
+    v
+}
+
+/// A synced play from its stored row, [t, ms, track, artist, album]; the artist is the album's.
+fn sync_row(row: Val) -> Play {
+    Play { t: row.nth(0).num(), ms: row.nth(1).num(), track: row.nth(2).str_of(), artist: row.nth(3).str_of(), album: row.nth(4).str_of(), app: SPOTIFY.clone(), imported: true, synced: true, exact: true }
+}
+
+// ---------------------------------------------------------------------------
+// Every play, merged
+// ---------------------------------------------------------------------------
+
+/// The merged play list, kept between questions, and what the pieces it came from hold.
+pub struct Held { pub plays: Vec<Play>, pub status: Val }
+
+struct Ranged { app: str, ranges: Vec<(f64, f64)> }
+
+/// Merges { imported, synced, live, ranges, syncRanges, others: { log, spotify, ranges } }: the
+/// imports, then synced Spotify plays the extended history doesn't cover, then the log minus what either covers.
+pub fn hold(input: [u8]) -> Held needs { Host } fails { std.json.Bad } {
+    let imported: Vec<Play> = []
+    let synced: Vec<Play> = []
+    let live: Vec<Play> = []
+    let covers: Vec<Ranged> = []
+    let sync_ranges: Vec<(f64, f64)> = []
+    let their_log: Vec<(str, Vec<Play>)> = []
+    let their_sync: Vec<Val> = []
+    let p = std.json.Pull.new(input)
+    p.enter_object()?
+    loop {
+        let key = match p.next_field_key()? { .Some(raw) => std.json.key_str(raw)?, .None => break }
+        match key {
+            "imported" => imported = read_plays(mut p)?
+            "synced" => synced = read_plays(mut p)?
+            "live" => live = read_plays(mut p)?
+            "ranges" => {
+                let v = read_whole(mut p)?
+                for i in 0..v.keys.len() { covers.push(Ranged { app: v.keys[i].clone(), ranges: ranges_in(v.items(v.keys[i])) }) }
+            }
+            "syncRanges" => for r in ranges_in(read_whole(mut p)?.vals) { sync_ranges.push(r) }
+            "theirRanges" => {
+                let v = read_whole(mut p)?
+                for i in 0..v.vals.len() { for r in ranges_in(v.vals[i].vals) { sync_ranges.push(r) } }
+            }
+            "theirLog" => {
+                p.enter_object()?
+                loop {
+                    let k = match p.next_field_key()? { .Some(raw) => std.json.key_str(raw)?, .None => break }
+                    let slash = k.find("/") catch { NotFound => 0 }
+                    let device = if slash > 0 || k.starts_with("/") { std.text.concat(k[slash + 1..k.len()], "") } else { k }
+                    their_log.push((device, read_plays(mut p)?))
+                    continue
+                }
+            }
+            "theirSync" => {
+                let v = read_whole(mut p)?
+                for i in 0..v.vals.len() { for row in v.vals[i].vals { their_sync.push(row.clone()) } }
+            }
+            _ => p.skip_value()?
+        }
+        continue
+    }
+
+    let every_live = all_live(live, their_log)
+    let every_synced = all_synced(synced, their_sync)
+    let status = obj()
+    status.set("log", span(every_live))
+    let whole = span(imported)
+    let sources = obj()
+    let apps: Vec<str> = [SPOTIFY.clone(), APPLE.clone()]
+    for c in covers { if !apps.contains(c.app) { apps.push(c.app.clone()) } }
+    for app in apps {
+        let mine = span_of(imported, app)
+        let r = covers.find_index({ c => c.app == app })
+        mine.set("ranges", match r { .Some(i) => ranges_val(covers[i].ranges), .None => list([]) })
+        sources.set(app, mine)
+    }
+    whole.set("sources", sources)
+    status.set("imported", whole)
+    status.set("synced", span(every_synced))
+
+    let reach = merge_ranges(sync_ranges)
+    let plays = imported
+    for x in every_synced { if !covered(covers, x.t, SPOTIFY) { plays.push(x.clone()) } }
+    for x in every_live { if !covered(covers, x.t, x.app) && !(x.app == SPOTIFY && within(reach, x.t)) { plays.push(x.clone()) } }
+    plays.sort_by({ x, y => by(x.t, y.t) })
+    Held { plays, status }
+}
+
+/// Whether an import from `app` covers the time `t`.
+fn covered(covers: Vec<Ranged>, t: f64, app: str) -> bool { covers.any({ c => c.app == app && within(c.ranges, t) }) }
+
+fn span(plays: Vec<Play>) -> Val {
+    let v = obj()
+    v.set("count", nu(plays.len()))
+    v.set("from", if plays.is_empty() { null() } else { n(plays[0].t) })
+    v.set("to", if plays.is_empty() { null() } else { n(plays[plays.len() - 1].t) })
+    v
+}
+
+fn span_of(plays: Vec<Play>, app: str) -> Val {
+    let count: u64 = 0
+    let from = null()
+    let to = null()
+    for p in plays {
+        if p.app != app { continue }
+        if count == 0 { from = n(p.t) }
+        to = n(p.t)
+        count += 1
+    }
+    let v = obj()
+    v.set("count", nu(count))
+    v.set("from", from)
+    v.set("to", to)
+    v
+}
+
+/// The play log of every device, oldest first. A play two devices both heard (one playing, one listening in) counts once.
+fn all_live(mine: Vec<Play>, theirs: Vec<(str, Vec<Play>)>) -> Vec<Play> needs { Host } {
+    if theirs.is_empty() { return mine.clone() }
+    let tagged: Vec<(Play, str)> = []
+    for p in mine { tagged.push((p.clone(), "")) }
+    for d in theirs { for p in d.1 { tagged.push((p.clone(), d.0.clone())) } }
+    tagged.sort_by({ x, y => by(x.0.t, y.0.t) })
+    let last = Map.new<str, (f64, f64, str)>() // song -> when the last play of it kept started, how long it was, and the device that logged it
+    let out: Vec<Play> = []
+    for e in tagged {
+        let k = lower("${e.0.track}|${e.0.artist}")
+        // The same song starting within a minute on another device is the same listen; on the same device it's a second one.
+        if last.get_view(k) is .Some(prev) { if prev.2 != e.1 && e.0.t < prev.0 + min(prev.1, 60000.0) { continue } }
+        last.insert(k, (e.0.t, e.0.ms, e.1.clone()))
+        out.push(e.0.clone())
+    }
+    out
+}
+
+/// Spotify's plays as synced by every device, oldest first.
+fn all_synced(mine: Vec<Play>, theirs: Vec<Val>) -> Vec<Play> {
+    if theirs.is_empty() { return mine.clone() }
+    let seen = Set.new<str>()
+    let out: Vec<Play> = []
+    for p in mine { let _ = seen.insert("${num_text(p.t)}|${p.track}"); out.push(p.clone()) }
+    for row in theirs { if seen.insert("${row.nth(0).str_of()}|${row.nth(2).str_of()}") { out.push(sync_row(row)) } }
+    out.sort_by({ x, y => by(x.t, y.t) })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Importing history files
+// ---------------------------------------------------------------------------
+
+/// The files picked for one import, sorted into what they are: Spotify history, Apple Music history
+/// (Play Activity, or Daily Tracks), or an Apple Music library, used only to fill in what Apple's history leaves out.
+pub struct Import {
+    spotify: Vec<Play>
+    spotify_ranges: Vec<(f64, f64)>
+    some_spotify: bool
+    activity: Vec<Vec<Vec<str>>>
+    daily: Vec<Vec<Vec<str>>>
+    library: Vec<Song>
+}
+
+pub fn Import.new() -> Import { Import { spotify: [], spotify_ranges: [], some_spotify: false, activity: [], daily: [], library: [] } }
+
+/// Adds one file: its name and its text, with \u{1} between.
+pub fn Import.add(mut im: Import, given: str) needs { Host } fails { Refused } {
+    let one = given.find("\u{1}") catch { NotFound => return }
+    let name = given[0..one]
+    let start = if given.matches_at(one + 1, BOM) { one + 4 } else { one + 1 }
+    let text: view str = given[start..given.len()]
+    let first = skip_space(text, 0)
+    if first < text.len() && (text.byte(first) == '[' || text.byte(first) == '{') {
+        let json = Val.parse_keeping(std.bytes.of_str(text), .Rows) catch { std.json.Bad { .. } => fail Refused { why: "$name could not be read as JSON." } }
+        if is_library(json) { for x in library_songs(json) { im.library.push(x.clone()) } } else { im.add_spotify(json, name)? }
+        return
+    }
+    let rows = parse_csv(text)
+    let kind = if rows.is_empty() { "" } else { history_kind(rows[0]) }
+    if kind == "activity" { im.activity.push(rows) } else if kind == "daily" { im.daily.push(rows) } else {
+        fail Refused { why: "$name isn\u{2019}t a listening history file Eclipse knows. Choose Spotify\u{2019}s Streaming_History_Audio files, or Apple Music Play Activity.csv." }
+    }
+}
+
+/// Plays from one Spotify "Streaming_History_Audio_*.json" file, and the dates it covers.
+fn Import.add_spotify(mut im: Import, json: Val, name: str) needs { Host } fails { Refused } {
+    if !json.is_list() { fail Refused { why: "$name isn\u{2019}t a Spotify streaming history file." } }
+    if json.vals.any({ r => !r.at("msPlayed").nil() && r.on("endTime") }) && !json.vals.any({ r => r.on("ts") }) {
+        fail Refused { why: "This Spotify history has no album names or exact times. Request \u{201c}Extended streaming history\u{201d} from Spotify instead." }
+    }
+    let from = std.f64.INFINITY
+    let to = std.f64.NEG_INFINITY
+    let seen = false
+    for i in 0..json.vals.len() {
+        let r = json.vals[i]
+        if !r.on("ts") { continue }
+        let end = parse_date(r.t("ts"))
+        let ms = r.f("ms_played")
+        if !std.f64.is_finite(end) || !std.f64.is_finite(ms) || ms < 0.0 { continue }
+        seen = true
+        from = min(from, end - ms)
+        to = max(to, end)
+        let track = clean(r.t("master_metadata_track_name"), 300)
+        let artist = clean(r.t("master_metadata_album_artist_name"), 300)
+        let album = clean(r.t("master_metadata_album_album_name"), 300)
+        if track.len() == 0 || artist.len() == 0 || album.len() == 0 || ms < MIN_PLAY { continue } // podcasts, skips
+        im.spotify.push(Play { t: end - round(ms), ms: round(ms), track, artist, album })
+    }
+    if !seen { fail Refused { why: "$name isn\u{2019}t a Spotify extended streaming history file." } }
+    im.some_spotify = true
+    im.spotify_ranges.push((from, to))
+}
+
+/// What the files hold that isn't in `have` (the imports there already, as [t, ms, track]):
+/// { sources: [{ source, plays, ranges }], found, missing, note }. `note` says how many plays were left out, with # for the number.
+pub fn Import.done(move im: Import, have: Val, ranges: Val) -> Val needs { Host } fails { Refused } {
+    let sources: Vec<(str, Vec<Play>, Vec<(f64, f64)>)> = []
+    if im.some_spotify { sources.push((SPOTIFY.clone(), im.spotify.clone(), im.spotify_ranges.clone())) }
+    let missing: u64 = 0
+    let note = ""
+    let some_activity = !im.activity.is_empty()
+    if some_activity || !im.daily.is_empty() {
+        let some_library = !im.library.is_empty()
+        let lookup = Lookup.of(im.library.clone())
+        let plays: Vec<Play> = []
+        let spans: Vec<(f64, f64)> = []
+        // Play Activity has exact times; Daily Tracks would count the same plays again.
+        for i in 0..(if some_activity { im.activity.len() } else { im.daily.len() }) {
+            let heard = if some_activity { plays_from_activity(im.activity[i], lookup)? } else { plays_from_daily(im.daily[i], lookup) }
+            for x in heard.plays { plays.push(x.clone()) }
+            for r in heard.ranges { spans.push(r) }
+            missing += heard.missing
+        }
+        if missing > 0 {
+            let plural = missing != 1
+            note = if some_library { "# play${if plural { "s" } else { "" }} of songs not in your library ${if plural { "were" } else { "was" }} left out" }
+                else { "# play${if plural { "s" } else { "" }} ${if plural { "were" } else { "was" }} left out: choose Apple Music Library Tracks.json with them to fill in their ${if some_activity { "artists" } else { "albums" }}" }
+        }
+        sources.push((APPLE.clone(), plays, spans))
+    } else if !im.library.is_empty() && !im.some_spotify {
+        fail Refused { why: "That\u{2019}s your Apple Music library, not your listening history. Choose Apple Music Play Activity.csv too, or import the library for its albums under Import." }
+    }
+
+    let seen = Set.new<str>()
+    for x in have.vals { let _ = seen.insert("${x.nth(0).str_of()}|${x.nth(1).str_of()}|${x.nth(2).str_of()}") }
+    let found: u64 = 0
+    let out = list([])
+    for src in sources {
+        let fresh = list([])
+        for p in src.1 {
+            found += 1
+            if !seen.insert("${num_text(p.t)}|${num_text(p.ms)}|${p.track}") { continue }
+            let play = p.clone()
+            play.app = src.0.clone()
+            play.imported = true
+            play.exact = src.0 == SPOTIFY
+            fresh.add(play_val(play))
+        }
+        let now_covered = ranges_in(ranges.items(src.0))
+        for r in src.2 { now_covered.push(r) }
+        let v = obj()
+        v.set("source", s(src.0))
+        v.set("plays", fresh)
+        v.set("ranges", ranges_val(merge_ranges(now_covered)))
+        out.add(v)
+    }
+    let v = obj()
+    v.set("sources", out)
+    v.set("found", nu(found))
+    v.set("missing", nu(missing))
+    v.set("note", s(note))
+    v
+}
+
+// ---------------------------------------------------------------------------
+// The play log
+// ---------------------------------------------------------------------------
+
+/// One look at the player. `cur` is the play being timed; the time since the last look counts as
+/// listening when the track was playing. `claimed` is the library's own names for the track, when it
+/// has them. `stale` means the player couldn't be read lately. Gives { cur, play }: what is being
+/// timed now, and a play that just ended when it lasted long enough.
+pub fn observe(before: Val, on: bool, state: Val, claimed: Val, now: f64, stale: bool) -> Val {
+    let cur = before.clone()
+    let out = obj()
+    if cur.is_obj() {
+        if cur.on("playing") && !stale { cur.set("ms", n(cur.f("ms") + min(TICK_CAP, max(0.0, now - cur.f("at"))))) }
+        cur.set("at", n(now))
+    }
+    if stale {
+        if cur.is_obj() { cur.set("playing", b(false)) }
+        out.set("cur", cur)
+        return out
+    }
+    // Only tracks that name their album are logged, which keeps videos out. An unreleased single in
+    // the library is the exception: it has no album to name, and a player's title for it is often a
+    // video's, so it is logged under the library's names for it, as a single named after its song.
+    if !on || !(claimed.truthy() || (state.on("artist") && state.on("album"))) {
+        out.set("cur", null())
+        out.set("play", finish(cur))
+        return out
+    }
+    let said = claimed.truthy()
+    let track = clean(if said { claimed.t("track") } else { state.t("title") }, 300)
+    let artist = clean(if said { claimed.t("artist") } else { state.t("artist") }, 300)
+    let album_artist = if said { "" } else { clean(state.t("albumArtist"), 300) }
+    let album = clean(if said { claimed.t("album") } else { state.t("album") }, 300)
+    let received = or0(state.f("receivedAt"))
+    let position = state.f0("positionMs") + (if state.on("playing") { max(0.0, now - (if received == 0.0 { now } else { received })) } else { 0.0 })
+    let same = cur.is_obj() && cur.at("key").str_of() == state.at("trackKey").str_of()
+    // The same track starting over (repeat, or a second listen) is a new play.
+    let restarted = same && cur.f("ms") >= MIN_PLAY && position < 10000.0 && cur.f("position") > position + 20000.0
+    if !same || restarted {
+        out.set("play", finish(cur))
+        cur = obj()
+        cur.set("key", state.at("trackKey"))
+        cur.set("t", n(now))
+        cur.set("at", n(now))
+        cur.set("ms", n(0.0))
+        let app = clean(state.t("appName"), 60)
+        cur.set("app", s(if app.len() > 0 { app } else { "Other" }))
+        cur.set("dur", n(state.f0("durationMs")))
+    } else if state.on("durationMs") { cur.set("dur", n(state.f("durationMs"))) }
+    // (The song may have been added to the library while it played.)
+    cur.set("track", s(track))
+    cur.set("artist", s(artist))
+    cur.set("albumArtist", s(album_artist))
+    cur.set("album", s(album))
+    cur.set("playing", b(state.on("playing")))
+    cur.set("position", n(position))
+    out.set("cur", cur)
+    out
+}
+
+/// The play a timed one makes, if it lasted long enough.
+pub fn finish(cur: Val) -> Val {
+    if !cur.is_obj() { return nothing() }
+    let ms = round(if cur.f("dur") > 0.0 { min(cur.f("ms"), cur.f("dur") + 2000.0) } else { cur.f("ms") })
+    if !(ms >= MIN_PLAY) { return nothing() }
+    let play = obj()
+    play.set("t", cur.at("t"))
+    play.set("ms", n(ms))
+    for k in ["track", "artist", "album", "app"] { play.set(k, cur.at(k)) }
+    if cur.on("albumArtist") && cur.t("albumArtist") != cur.t("artist") { play.set("aa", cur.at("albumArtist")) }
+    play
+}
+
+// ---------------------------------------------------------------------------
+// From your account: each piece is checked before it's kept
+// ---------------------------------------------------------------------------
+
+/// One day of a device's play log.
+pub fn log_rows(day: str, rows: Val) -> Val {
+    let out = list([])
+    if !rows.is_list() { return out }
+    for p in rows.vals {
+        if !p.at("t").finite() || !(p.f("ms") >= MIN_PLAY) || !p.on("track") || !p.on("artist") || !p.on("album") || day_of(p.f("t")) != day { continue }
+        let v = obj()
+        v.set("t", p.at("t"))
+        v.set("ms", n(p.f("ms")))
+        for k in ["track", "artist", "album"] { v.set(k, s(clean(p.t(k), 300))) }
+        let app = clean(p.t("app"), 60)
+        v.set("app", s(if app.len() > 0 { app } else { "Other" }))
+        if p.on("aa") { v.set("aa", s(clean(p.t("aa"), 300))) }
+        out.add(v)
+    }
+    out
+}
+
+/// One month of one service's imported history, from its stored rows: [t, ms, track, artist, album, source?, albumArtist?].
+pub fn history_rows(source: str, month: str, rows: Val) -> Val {
+    let out = list([])
+    if !rows.is_list() { return out }
+    let app = if source.len() == 0 { SPOTIFY.clone() } else { source.clone() }
+    for r in rows.vals {
+        if !r.nth(0).finite() || !(r.nth(1).num() >= MIN_PLAY) || month_of(r.nth(0).num()) != month { continue }
+        let v = obj()
+        v.set("t", r.nth(0))
+        v.set("ms", r.nth(1))
+        v.set("track", s(clean(r.nth(2).or_empty(), 300)))
+        v.set("artist", s(clean(r.nth(3).or_empty(), 300)))
+        v.set("album", s(clean(r.nth(4).or_empty(), 300)))
+        v.set("app", s(app))
+        v.set("imported", b(true))
+        if app == SPOTIFY { v.set("exact", b(true)) } // Spotify names the album's artist exactly
+        let aa = clean(r.nth(6).or_empty(), 300)
+        if aa.len() > 0 { v.set("aa", s(aa)) }
+        out.add(v)
+    }
+    out
+}
+
+/// One day of the Spotify plays a device synced, as stored rows.
+pub fn spotify_rows(day: str, rows: Val) -> Val {
+    let out = list([])
+    if !rows.is_list() { return out }
+    for r in rows.vals {
+        if !r.nth(0).finite() || !(r.nth(1).num() >= MIN_PLAY) || day_of(r.nth(0).num()) != day { continue }
+        out.add(list([r.nth(0), n(r.nth(1).num()), s(clean(r.nth(2).or_empty(), 300)), s(clean(r.nth(3).or_empty(), 300)), s(clean(r.nth(4).or_empty(), 300))]))
+    }
+    out
+}
