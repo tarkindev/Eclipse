@@ -37,6 +37,12 @@ contextBridge.exposeInMainWorld('eclipse', {
     fromPlaying: (track) => invoke('albums:from-playing', track),
     listening: (id) => invoke('albums:listening', id),
   },
+  // Lists: canvases of albums and songs. `of`: the friend whose list it is, or '' for yours.
+  lists: {
+    save: (list) => invoke('lists:save', list),
+    remove: (id) => invoke('lists:remove', String(id || '')),
+    stats: (id, of) => invoke('lists:stats', String(id || ''), String(of || '')),
+  },
   // Albums you create yourself: unreleased albums, deluxe editions, compilations.
   created: {
     create: (album) => invoke('created:create', album),
@@ -153,7 +159,7 @@ contextBridge.exposeInMainWorld('eclipse', {
     dismiss: () => invoke('account:dismiss'),
     onChange: (cb) => subscribe('account:changed', cb),
   },
-  // Friends: their albums with ratings and genres, what they're playing, friend links.
+  // Friends: their albums with ratings and genres, the lists they share, what they're playing, friend links.
   friends: {
     get: () => invoke('friends:get'),
     setLink: (on) => invoke('friends:link', Boolean(on)),

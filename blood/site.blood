@@ -110,7 +110,7 @@ pub fn well_formed(kind: str, t: str) -> bool {
 // Sync
 // ---------------------------------------------------------------------------
 
-const SYNCED: [str; 7] = ["album", "profile", "wrapped", "log", "history", "spotify", "pref"]
+const SYNCED: [str; 8] = ["album", "profile", "list", "wrapped", "log", "history", "spotify", "pref"]
 /// A part's text; the database takes 2 MB a row.
 const MAX_PART: u64 = 1800000
 /// A device's clock may run this far ahead, no further.
@@ -386,6 +386,7 @@ struct Shared {
     genres: Vec<str> = []
     image: str = ""
     review: str = ""
+    songs: Val = Val {}
     gone: f64 = 0.0
     yours: f64 = 0.0
 }
@@ -411,6 +412,7 @@ fn Shared.read(mut a: Shared, part: str, o: Val) {
         }
         "cover" => a.image = shown_cover(o)
         "review" => a.review = told(o, "review", 5000)
+        "songs" => a.songs = o.at("trackRatings")
         _ => {}
     }
 }
@@ -499,6 +501,49 @@ fn album_choices(rows: [Val], typed: Val) -> Val needs { Host } {
     out
 }
 
+/// A list's name, as Eclipse shows it.
+fn list_named(title: str) -> str { if title.len() > 0 { title.clone() } else { "Untitled list" } }
+
+/// The list a command names: the one picked, or the one called what was typed, or the first that has it in its name.
+/// `rows` are the person's lists, the latest changed first: { id, title, things, albums, songs }.
+fn list_asked(typed: str, rows: [Val]) -> Val needs { Host } {
+    if rows.len() == 0 { return refuse(404.0, "You have no lists in your account yet. Make one under Lists in Eclipse.", "") }
+    let q = fold(typed)
+    let best: u64 = 0
+    let hit = null()
+    for r in rows {
+        let name = fold(list_named(told(r, "title", 120)))
+        let fits: u64 = if r.t("id") == typed { 3 } else if name == q { 2 } else if q.len() > 0 && name.contains(q) { 1 } else { 0 }
+        if fits > best { best = fits; hit = r.clone() }
+    }
+    if best == 0 {
+        return refuse(404.0, if typed.len() > 0 { "None of your lists is called \u{201c}${clip(typed, 80)}\u{201d}. Pick one from the suggestions as you type." } else { "Which list?" }, "")
+    }
+    let title = list_named(told(hit, "title", 120))
+    if !(hit.f("things") > 0.0) { return refuse(400.0, "Put something on ${title} in Eclipse to share it.", "") }
+    let v = obj()
+    v.set("id", hit.at("id"))
+    v.set("title", s(title))
+    v
+}
+
+/// The suggestions as a list's name is typed.
+fn list_choices(rows: [Val], typed: Val) -> Val needs { Host } {
+    let q = fold(tidy(typed.or_blank(), 80))
+    let out = list([])
+    for r in rows {
+        if out.count() == 25 { break }
+        let title = list_named(told(r, "title", 120))
+        if !(r.f("things") > 0.0) || (q.len() > 0 && !fold(title).contains(q)) { continue }
+        let on_it = albums_and_songs(r.f0("albums"), r.f0("songs"))
+        let v = obj()
+        v.set("name", s(if on_it.len() > 0 { "${clip(title, 70)} \u{b7} ${on_it}" } else { clip(title, 100) }))
+        v.set("value", r.at("id"))
+        out.add(v)
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Discord: the answer in words, for when no Eclipse is open to draw the card
 // ---------------------------------------------------------------------------
@@ -544,6 +589,16 @@ pub fn grouped(x: u64) -> str {
     out
 }
 fn albums_counted(x: u64) -> str { "${grouped(x)} ${if x == 1 { "album" } else { "albums" }}" }
+
+/// "14 albums, 3 songs".
+fn albums_and_songs(albums: f64, songs: f64) -> str {
+    let out = if albums > 0.0 { albums_counted(albums.to_u64()) } else { "" }
+    if songs > 0.0 {
+        if out.len() > 0 { out.push(", ") }
+        out.push("${grouped(songs.to_u64())} ${if songs == 1.0 { "song" } else { "songs" }}")
+    }
+    out
+}
 
 fn embed(title: str) -> Val { let e = obj(); e.set("title", s(clip(title, 250))); e }
 fn author(name: str) -> Val { let v = obj(); v.set("name", s(clip(name, 250))); v }
@@ -682,6 +737,82 @@ fn playing_words(name: str, song: Val, wanted: str, rows: [Val], picture: str) -
     // The song's own picture when any device can load it by its address, then the one the playing device sent, then the album's cover.
     let shown = if song.on("image") { song.t("image") } else if picture.len() > 0 { picture.clone() } else { cover }
     if shown.len() > 0 { e.set("thumbnail", thumbnail(shown)) }
+    e.set("footer", footer(""))
+    message(e)
+}
+
+/// A list, from the text it's stored as. With its stats: what you gave what's on it, and the highest rated first.
+/// A song counts by the score it has on its own album here; the app also knows one given on another album that has it.
+fn list_words(name: str, id: str, with_stats: bool, about: bool, text: Val, album_rows: [Val]) -> Val needs { Host } {
+    let from = read_part(text)
+    if !from.is_obj() { return refuse(404.0, "That list isn\u{2019}t in your account any more.", "") }
+    let l = clean_list(from, id)
+    let have = shared_albums(album_rows)
+    let at = Map.new<str, u64>()
+    for i in 0..have.len() { at.insert(have[i].matched(), i) }
+    for i in 0..have.len() { at.insert(have[i].id.clone(), i) }
+    let rows: Vec<Val> = []
+    let on_it: Vec<(str, f64, u64)> = [] // how it's written, your rating, where it comes
+    let seen = Set.new<str>()
+    let cover = ""
+    let largest: f64 = 0.0
+    for it in l.items("items") {
+        let a = it.at("a")
+        if !a.is_obj() { continue }
+        let song = it.at("song").t("title")
+        let mine: Option<u64> = match at.lookup(a.t("id")) { .Some(i) => .Some(i), .None => at.lookup(a.t("key")) }
+        let image = if a.on("image") { a.t("image") } else if mine is .Some(i) { have[i].image.clone() } else { "" }
+        if image.len() > 0 && it.f0("s") > largest { largest = it.f0("s"); cover = image }
+        let score: f64 = 0.0
+        if mine is .Some(i) { score = if song.len() > 0 { whole(have[i].songs.at(track_key(song)).f("r"), 10.0) } else { have[i].rating } }
+        let by_whom = if it.at("song").on("artist") { it.at("song").t("artist") } else { a.t("artist") }
+        let row = obj()
+        row.set("id", it.at("id"))
+        row.set("key", a.at("key"))
+        row.set("song", s(song))
+        row.set("artist", s(by_whom))
+        row.set("genres", a.at("genres"))
+        row.set("score", n(score))
+        rows.push(row)
+        if !seen.insert("${a.t("key")}\u{1}${if song.len() > 0 { track_key(song) } else { "" }}") { continue }
+        let title = if song.len() > 0 { song } else { a.t("title") }
+        on_it.push(("${plainly(clip(title, 80))}, by ${plainly(clip(by_whom, 60))}", score, on_it.len()))
+    }
+    let stats = list_stats(rows)
+    let e = embed(list_named(l.t("title")))
+    e.set("author", author("${name}\u{2019}s list"))
+    let count = albums_and_songs(stats.f0("albums"), stats.f0("songs"))
+    if count.len() > 0 { count = "**${count}**" }
+    if with_stats && stats.at("yours").f0("rated") > 0.0 {
+        let mean = ""
+        std.text.push_f64(mut mean, stats.at("yours").f0("average") / 2.0, 1)
+        count.push(" \u{b7} **${mean}\u{2605}** on average")
+    }
+    let words = lines([if about { plainly(clip(l.t("note"), 1500)) } else { "" }, count])
+    if words.len() > 0 { e.set("description", s(words)) }
+    let fields = list([])
+    if with_stats { on_it.sort_by({ x, y => if x.1 != y.1 { by(y.1, x.1) } else { by(x.2.to_f64(), y.2.to_f64()) } }) }
+    let told_of = ""
+    let k: u64 = 0
+    for x in on_it {
+        // A field holds 1,024: room is kept for how many more there are.
+        let one = if with_stats && x.1 > 0.0 { "${stars(x.1)} ${x.0}" } else { x.0.clone() }
+        if k == 10 || units(told_of) + units(one) > 980 { break }
+        if k > 0 { told_of.push("\n") }
+        told_of.push(one)
+        k += 1
+    }
+    if k > 0 {
+        if on_it.len() > k { told_of.push("\nand ${grouped(on_it.len() - k)} more") }
+        fields.add(field("On it", told_of, true))
+    }
+    if with_stats {
+        let genres: Vec<str> = []
+        for g in stats.items("genres") { if genres.len() == 5 { break }; genres.push("${plainly(g.nth(0).text)} (${num_text(g.nth(1).num())})") }
+        if genres.len() > 0 { fields.add(field("Genres", lines(genres), true)) }
+    }
+    e.set("fields", fields)
+    if cover.len() > 0 { e.set("thumbnail", thumbnail(cover)) }
     e.set("footer", footer(""))
     message(e)
 }
@@ -846,6 +977,9 @@ fn site_rule(name: str, a: Val) -> Option<Val> needs { Host } {
         "discord.like" => .Some(s(like_typed(one)))
         "discord.album" => .Some(album_asked(one.text, a.nth(1), a.nth(2)))
         "discord.choices" => .Some(album_choices(one.vals, a.nth(1)))
+        "discord.list" => .Some(list_asked(one.text, a.vals[1].vals))
+        "discord.listChoices" => .Some(list_choices(one.vals, a.nth(1)))
+        "discord.listWords" => .Some(list_words(one.text, a.nth(1).or_empty(), a.nth(2).truthy(), a.nth(3).truthy(), a.nth(4), a.vals[5].vals))
         "discord.look" => .Some(look_asked(one, a.nth(1)))
         "discord.songKey" => .Some(s(song_key(one)))
         "discord.albumWords" => .Some(album_words(one.text, a.nth(1).or_empty(), a.nth(2).truthy(), a.vals[3].vals))

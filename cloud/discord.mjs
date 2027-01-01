@@ -22,7 +22,7 @@ import { playingNow } from './friends.mjs';
 
 const API = 'https://discord.com/api/v10';
 const EPHEMERAL = 64;                   // a message only the person who asked can see
-const VERSION = 1;                      // of COMMAND: registering again is offered when it changes
+const VERSION = 2;                      // of COMMAND: registering again is offered when it changes (2: list)
 const HOLD_MS = 22_000;                 // how long a device's question is kept open (its own patience is 30 s)
 const LOOK_EVERY = 1500;
 const OPEN_MS = 40_000;                 // a device that asked this recently is open
@@ -52,6 +52,10 @@ const COMMAND = {
     { type: 1, name: 'match', description: 'Share how your taste matches a friend’s', options: [
       { type: 6, name: 'friend', description: 'Someone who is your friend on Eclipse', required: true }, FORMAT, THEME] },
     { type: 1, name: 'playing', description: 'Share what you’re playing right now', options: [FORMAT, THEME] },
+    { type: 1, name: 'list', description: 'Share one of your lists', options: [
+      { type: 3, name: 'list', description: 'One of your lists', required: true, autocomplete: true },
+      { type: 5, name: 'stats', description: 'Include its stats (yes unless you say)' },
+      { type: 5, name: 'about', description: 'Include what you wrote about it' }, FORMAT, THEME] },
   ],
 };
 
@@ -139,6 +143,17 @@ async function search(env, account, typed) {
   return rows.results;
 }
 
+/** A person's lists, the latest changed first. One that was deleted says "null". Shared with friends or not: they are the person's own to post. */
+async function listsOf(env, account) {
+  const on = (kind) => `(SELECT COUNT(*) FROM json_each(items.v, '$.items') AS e WHERE json_extract(e.value, '$.kind') = '${kind}')`;
+  const rows = await env.DB.prepare(
+    `SELECT id, json_extract(v, '$.title') AS title, json_array_length(v, '$.items') AS things, ${on('album')} AS albums, ${on('song')} AS songs FROM items
+     WHERE account = ? AND kind = 'list' AND part = 'all' AND CASE WHEN json_valid(v) THEN json_type(v) END = 'object'
+     ORDER BY json_extract(v, '$.updatedAt') DESC LIMIT 200`,
+  ).bind(account).all();
+  return rows.results;
+}
+
 // ---------------------------------------------------------------------------
 // The answer in words, for when no Eclipse is open to draw the card
 // ---------------------------------------------------------------------------
@@ -156,6 +171,13 @@ const WORDS = {
     // Of a friend, only what friends are shown anywhere: albums with ratings (cloud/friends.mjs).
     const [mine, theirs] = await Promise.all([partsOf(env, ask.account, ['info', 'rating', 'cover']), partsOf(env, o.friend, ['info', 'rating'])]);
     return { message: rule('discord.matchWords', ask.name, o.name, mine, theirs) };
+  },
+  async list(env, ask, o) {
+    const [row, parts] = await Promise.all([
+      env.DB.prepare("SELECT v FROM items WHERE account = ? AND kind = 'list' AND id = ? AND part = 'all'").bind(ask.account, o.list).first(),
+      partsOf(env, ask.account, ['info', 'rating', 'cover', 'songs']),
+    ]);
+    return { message: rule('discord.listWords', ask.name, o.list, o.stats !== false, Boolean(o.about), row ? row.v : null, parts) };
   },
   async playing(env, ask, o) {
     const parts = o.album ? await partsOf(env, ask.account, ['info', 'rating', 'cover'], o.album) : [];
@@ -245,6 +267,10 @@ const ABOUT = {
     if (!friends) throw new Refusal(403, `You and ${them.name} aren’t friends on Eclipse yet. Send them your friend link from Import & share.`);
     return { friend: them.account, name: them.name };
   },
+  async list(env, url, who, opt) {
+    const found = rule('discord.list', rule('site.clean', opt.list, 120), await listsOf(env, who.account));
+    return { list: found.id, stats: opt.stats !== false, about: opt.about === true };
+  },
   async playing(env, url, who) {
     const p = await playingNow(env, who.account);
     if (!p) throw new Refusal(404, 'Nothing is playing that Eclipse knows of. It sees what you play while it’s open.');
@@ -284,12 +310,13 @@ async function command(i, env, url, ctx, user) {
   return json({ type: 5, data: { flags: EPHEMERAL } });
 }
 
-/** As an album's name is typed: up to 25 of the person's rated albums to pick from. */
+/** As a name is typed: up to 25 of the person's rated albums, or of their lists, to pick from. */
 async function suggest(i, env, url, user) {
   const who = await accountOf(env, url, String(user.id || ''));
   const sub = ((i.data && i.data.options) || [])[0] || {};
   const typing = (sub.options || []).find((o) => o.focused);
   if (!who || !typing) return json({ type: 8, data: { choices: [] } });
+  if (sub.name === 'list') return json({ type: 8, data: { choices: rule('discord.listChoices', await listsOf(env, who.account), typing.value) } });
   return json({ type: 8, data: { choices: rule('discord.choices', await search(env, who.account, typing.value), typing.value) } });
 }
 
@@ -411,7 +438,8 @@ async function status(env, who, url) {
   const known = Object.fromEntries(site.results.map((r) => [r.k, r.v]));
   const app = is('discord', env.DISCORD_CLIENT_ID) ? String(env.DISCORD_CLIENT_ID) : '';
   return json({
-    ready: ready(env) && Number(known.discord_command) === VERSION,
+    // A command registered before the last change still works, without what's new in it, until the owner registers it again.
+    ready: ready(env) && Number(known.discord_command) > 0,
     linked: Boolean(linked.results[0]),
     used: Boolean(me.results[0] && me.results[0].discord_at),
     // Adds it to the person's own Discord account (1), with nothing but its commands.

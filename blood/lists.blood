@@ -1,0 +1,333 @@
+/// Lists: what one may hold, what its stats are, and what a friend sees of one that's shared. A list is a
+/// free canvas: { id, title, note, createdAt, updatedAt, shared, tint, backdrop, items }, with its items in the
+/// order they're stacked. Each item has a place (`x`, `y`, its middle), a size (`s`) and a tilt (`r`).
+///   album, song   `a`: the album as it was when it was put here, so it stays when it isn't in the library;
+///                 `song`: which of its songs; `look`: "sleeve" or "record"; `named`: with its name under it
+///   text          `text`, in `face` "display" or "plain"; `soft`: gray
+///   line          `pts`, from its middle; `dash`, `soft`
+///   ring          `dash`, `soft`
+namespace eclipse
+
+const MAX_ITEMS: u64 = 300
+const MAX_POINTS: u64 = 240
+const MAX_WORDS: u64 = 600
+const FAR: f64 = 20000.0 // how far from the middle something can be
+const BACKDROPS: [str; 4] = ["plain", "stars", "orbits", "grid"]
+
+/// Text that may have lines: nothing unprintable but the line breaks, trimmed and cut.
+fn paragraphs(t: str, max: u64) -> str {
+    let out = std.text.with_capacity(t.len())
+    let i: u64 = 0
+    while i < t.len() {
+        let w = std.text.decode_char(t, i).len
+        let c = t.byte(i)
+        if c == 10 || (c >= 32 && c != 127) { out.push(t[i..i + w]) } else if c == 9 { out.push(" ") }
+        i += w
+    }
+    std.text.concat(cut(trim(out), max), "")
+}
+
+/// A number kept between two others, to a tenth.
+fn bounded(v: Val, lo: f64, hi: f64, or_else: f64) -> f64 {
+    let x = v.num()
+    if !std.f64.is_finite(x) { return or_else }
+    max(lo, min(hi, round(x * 10.0) / 10.0))
+}
+
+/// A color as "#rrggbb", or none.
+fn color(t: str) -> str {
+    if t.len() != 7 || t.byte(0) != '#' || !hex(t[1..7], 6) { return "" }
+    std.text.ascii_lower_str(t)
+}
+
+/// The album an item shows, as the list remembers it. Nothing without a title and artist.
+fn remembered(a: Val) -> Val needs { Host } {
+    let title = told(a, "title", 300)
+    let artist = told(a, "artist", 300)
+    if title.len() == 0 || artist.len() == 0 { return null() }
+    let v = obj()
+    let key = told(a, "key", 700)
+    v.set("id", s(told(a, "id", 60)))
+    v.set("key", s(if key.len() > 0 { key } else { album_key(artist, title) }))
+    v.set("mbid", mbid_of(a.at("mbid")))
+    v.set("title", s(title))
+    v.set("artist", s(artist))
+    v.set("year", year_from(a.at("year")))
+    v.set("image", s(web_address(a.at("image"), 600)))
+    v.set("genres", clean_genres(a.at("genres")))
+    v
+}
+
+fn points(from: Val) -> Val {
+    let out = list([])
+    if !from.is_list() { return out }
+    for p in from.vals {
+        if out.count() == MAX_POINTS { break }
+        if !std.f64.is_finite(p.nth(0).num()) || !std.f64.is_finite(p.nth(1).num()) { continue }
+        out.add(list([n(bounded(p.nth(0), 0.0 - FAR, FAR, 0.0)), n(bounded(p.nth(1), 0.0 - FAR, FAR, 0.0))]))
+    }
+    out
+}
+
+/// One thing on the canvas, checked. Nothing when it isn't something a list holds.
+fn clean_item(it: Val, at: u64) -> Val needs { Host } {
+    let kind = it.t("kind")
+    let v = obj()
+    let id = it.t("id")
+    v.set("id", s(if made_of(id, 1, 24, "") { id } else { "i${at}" }))
+    v.set("kind", s(kind))
+    v.set("x", n(bounded(it.at("x"), 0.0 - FAR, FAR, 0.0)))
+    v.set("y", n(bounded(it.at("y"), 0.0 - FAR, FAR, 0.0)))
+    v.set("r", n(bounded(it.at("r"), -180.0, 180.0, 0.0)))
+    match kind {
+        "album" | "song" => {
+            let a = remembered(it.at("a"))
+            if a.nil() { return null() }
+            v.set("s", n(bounded(it.at("s"), 48.0, 1200.0, 180.0)))
+            v.set("a", a)
+            if kind == "song" {
+                let from = it.at("song")
+                let title = told(from, "title", 300)
+                if title.len() == 0 { return null() }
+                let song = obj()
+                song.set("title", s(title))
+                song.set("artist", s(told(from, "artist", 300)))
+                song.set("ms", n(whole(from.f0("ms"), 86400000.0)))
+                v.set("song", song)
+            }
+            v.set("look", s(if it.t("look") == "record" { "record" } else { "sleeve" }))
+            v.set("named", b(it.on("named")))
+        }
+        "text" => {
+            let words = paragraphs(it.t("text"), MAX_WORDS)
+            if words.len() == 0 { return null() }
+            v.set("s", n(bounded(it.at("s"), 8.0, 400.0, 28.0)))
+            v.set("text", s(words))
+            v.set("face", s(if it.t("face") == "plain" { "plain" } else { "display" }))
+            v.set("soft", b(it.on("soft")))
+        }
+        "line" => {
+            let pts = points(it.at("pts"))
+            if pts.count() < 2 { return null() }
+            v.set("s", n(bounded(it.at("s"), 0.5, 24.0, 1.5)))
+            v.set("pts", pts)
+            v.set("dash", b(it.on("dash")))
+            v.set("soft", b(it.on("soft")))
+        }
+        "ring" => {
+            v.set("s", n(bounded(it.at("s"), 24.0, 8000.0, 300.0)))
+            v.set("dash", b(it.on("dash")))
+            v.set("soft", b(it.on("soft")))
+        }
+        _ => return null()
+    }
+    v
+}
+
+/// A list as it's kept, from whatever was given: every field checked, and nothing that isn't named here.
+pub fn clean_list(from: Val, id: str) -> Val needs { Host } {
+    let v = obj()
+    v.set("id", s(id))
+    v.set("title", s(told(from, "title", 120)))
+    v.set("note", s(paragraphs(from.t("note"), 2000)))
+    v.set("createdAt", n(max(0.0, from.f0("createdAt"))))
+    v.set("updatedAt", n(max(0.0, from.f0("updatedAt"))))
+    v.set("shared", b(from.at("shared").kind is .Bool && from.on("shared")))
+    v.set("tint", s(color(from.t("tint"))))
+    let backdrop = from.t("backdrop")
+    v.set("backdrop", s(if one_of(backdrop, BACKDROPS) { backdrop } else { "stars" }))
+    let items = list([])
+    let seen = Set.new<str>()
+    let at: u64 = 0
+    for it in from.items("items") {
+        at += 1
+        if items.count() == MAX_ITEMS { break }
+        let one = clean_item(it, at)
+        if one.nil() || !seen.insert(one.t("id")) { continue }
+        items.add(one)
+    }
+    v.set("items", items)
+    v
+}
+
+/// A list as a friend of its owner is given it, from the text it's stored as. Nothing unless it's shared.
+fn shared_list(id: str, text: Val) -> Val needs { Host } {
+    let from = read_part(text)
+    if !from.is_obj() { return null() }
+    let v = clean_list(from, id)
+    if !v.on("shared") { return null() }
+    v.drop_key("shared")
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Stats
+// ---------------------------------------------------------------------------
+
+/// How many of something, most first and then by name.
+struct Census { index: Map<str, u64>, rows: Vec<(str, f64)> }
+fn Census.new() -> Census { Census { index: Map.new<str, u64>(), rows: [] } }
+fn Census.count(mut t: Census, key: str, name: str) {
+    let i = t.index.ensure(key.clone(), t.rows.len())
+    if i == t.rows.len() { t.rows.push((name.clone(), 0.0)) }
+    t.rows[i].1 += 1.0
+}
+fn Census.most(mut t: Census, max: u64) -> Val needs { Host } {
+    t.rows.sort_by({ x, y => if x.1 != y.1 { by(y.1, x.1) } else { compare(x.0, y.0) } })
+    let out = list([])
+    for row in t.rows { if out.count() == max { break }; out.add(list([s(row.0), n(row.1)])) }
+    out
+}
+
+/// What some scores come to: how many, their average, and how many of each from 1 to 10.
+struct Scores { spread: Vec<f64>, sum: f64, count: f64 }
+fn Scores.new() -> Scores { Scores { spread: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], sum: 0.0, count: 0.0 } }
+fn Scores.add(mut a: Scores, x: f64) {
+    if !(x >= 1.0 && x <= 10.0) { return }
+    a.spread[(round(x) - 1.0).to_u64()] += 1.0
+    a.sum += x
+    a.count += 1.0
+}
+fn Scores.told(a: Scores) -> Val {
+    let v = obj()
+    let spread = list([])
+    for x in a.spread { spread.add(n(x)) }
+    v.set("rated", n(a.count))
+    v.set("average", if a.count > 0.0 { n(a.sum / a.count) } else { null() })
+    v.set("spread", spread)
+    v
+}
+
+/// What a list comes to. `rows` are its albums and songs: { id (the item), song (its title, or ""), key, artist, year,
+/// genres, mine (whether the album is in your library), score (yours), theirs (its owner's, when it's a friend's list),
+/// ms (how long it runs, 0 when that isn't known), plays, heard (in ms) }. Something that's on it twice counts once.
+pub fn list_stats(rows: [Val]) -> Val needs { Host } {
+    let seen = Set.new<str>()
+    let albums: f64 = 0.0
+    let songs: f64 = 0.0
+    let mine: f64 = 0.0
+    let tagged: f64 = 0.0
+    let run: f64 = 0.0
+    let timed: f64 = 0.0
+    let plays: f64 = 0.0
+    let heard: f64 = 0.0
+    let played: f64 = 0.0
+    let most: f64 = 0.0
+    let most_id = null()
+    let yours = Scores.new()
+    let theirs = Scores.new()
+    let artists = Census.new()
+    let genres = Census.new()
+    let decades = Map.new<str, u64>()
+    let by_decade: Vec<(f64, f64)> = []
+    let first: f64 = 0.0
+    let last: f64 = 0.0
+    let ranked: Vec<(str, f64, u64)> = [] // the item, its score, where it is
+    let at: u64 = 0
+    for row in rows {
+        at += 1
+        let song = if row.t("song").len() > 0 { track_key(row.t("song")) } else { "" }
+        if !seen.insert("${row.t("key")}\u{1}${song}") { continue }
+        if song.len() > 0 { songs += 1.0 } else { albums += 1.0 }
+        if row.on("mine") { mine += 1.0 }
+        artists.count(name_key(row.t("artist")), row.t("artist"))
+        let named = false
+        for g in row.items("genres") { let name = g.t("name"); if name.len() > 0 { genres.count(name, name); named = true } }
+        if named { tagged += 1.0 }
+        let year = row.f0("year")
+        if year > 0.0 {
+            if first == 0.0 || year < first { first = year }
+            if year > last { last = year }
+            let ten = std.f64.floor(year / 10.0) * 10.0
+            let i = decades.ensure(num_text(ten), by_decade.len())
+            if i == by_decade.len() { by_decade.push((ten, 0.0)) }
+            by_decade[i].1 += 1.0
+        }
+        if row.f0("ms") > 0.0 { run += row.f0("ms"); timed += 1.0 }
+        let times = row.f0("plays")
+        if times > 0.0 { played += 1.0; plays += times; heard += row.f0("heard") }
+        if times > most { most = times; most_id = row.at("id") }
+        yours.add(row.f0("score"))
+        theirs.add(row.f0("theirs"))
+        // A friend's list is ranked by what they gave, yours by what you did.
+        let score = if row.has("theirs") { row.f0("theirs") } else { row.f0("score") }
+        if score > 0.0 { ranked.push((row.t("id"), score, at)) }
+    }
+    by_decade.sort_by({ x, y => by(x.0, y.0) })
+    ranked.sort_by({ x, y => if x.1 != y.1 { by(y.1, x.1) } else { by(x.2.to_f64(), y.2.to_f64()) } })
+    let v = obj()
+    v.set("albums", n(albums))
+    v.set("songs", n(songs))
+    v.set("artists", nu(artists.rows.len()))
+    v.set("artist", artists.most(1).nth(0))
+    v.set("mine", n(mine))
+    v.set("yours", yours.told())
+    v.set("theirs", theirs.told())
+    let best = list([])
+    for r in ranked { if best.count() == 5 { break }; best.add(s(r.0)) }
+    v.set("best", best)
+    v.set("from", or_null(first))
+    v.set("to", or_null(last))
+    let tens = list([])
+    for d in by_decade { tens.add(list([n(d.0), n(d.1)])) }
+    v.set("decades", tens)
+    v.set("genres", genres.most(6))
+    v.set("tagged", n(tagged))
+    v.set("ms", n(run))
+    v.set("timed", n(timed))
+    v.set("plays", n(plays))
+    v.set("minutes", n(round(heard / 60000.0)))
+    v.set("played", n(played))
+    v.set("most", if most > 0.0 { list([most_id, n(most)]) } else { null() })
+    v
+}
+
+/// How often each of a list's albums and songs was played: [plays, ms], for `rows` of { album (its id among `items`), song, artist }.
+/// A song counts wherever it was played from: its album, a single, a compilation.
+pub fn list_plays(plays: Vec<Play>, items: [Val], rows: [Val]) -> Val needs { Host } {
+    let r = Resolver.new(albums_of(items), plays)
+    let index = Map.new<str, u64>()
+    for i in 0..r.albums.len() { let _ = index.ensure(r.albums[i].id.clone(), i) }
+    let of_album: Vec<(f64, f64)> = []
+    for _ in r.albums { of_album.push((0.0, 0.0)) }
+    let of_row: Vec<(f64, f64)> = []
+    let songs = Map.new<str, u64>() // a song's key -> where in `who` the rows it is are, each with who it's by
+    let who: Vec<Vec<(u64, str)>> = []
+    for i in 0..rows.len() {
+        of_row.push((0.0, 0.0))
+        if rows[i].t("song").len() == 0 { continue } // an album
+        let k = track_key(rows[i].t("song"))
+        let w = songs.ensure(k, who.len())
+        if w == who.len() { who.push([]) }
+        who[w].push((i, name_key(rows[i].t("artist"))))
+    }
+    for p in plays {
+        let h = r.resolve(p)
+        let into = r.also(p, h)
+        if r.hits[h].lib >= 0 { into.push(r.hits[h].lib.to_u64()) }
+        for a in into { of_album[a].0 += 1.0; of_album[a].1 += p.ms }
+        let k = r.song(p.track)
+        if songs.lookup(k) is .Some(w) {
+            let credit = r.name(p.artist)
+            let aa = if p.aa.len() > 0 { r.name(p.aa) } else { "" }
+            for it in who[w] { if by_artist(it.1, credit, aa) { of_row[it.0].0 += 1.0; of_row[it.0].1 += p.ms } }
+        }
+    }
+    let out = list([])
+    for i in 0..rows.len() {
+        let t = of_row[i]
+        if rows[i].t("song").len() == 0 { if index.lookup(rows[i].t("album")) is .Some(a) { t = of_album[a] } }
+        out.add(list([n(t.0), n(t.1)]))
+    }
+    out
+}
+
+/// Questions about lists.
+fn lists_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    match name {
+        "lists.clean" => .Some(clean_list(a.nth(0), a.nth(1).or_empty()))
+        "lists.stats" => .Some(list_stats(a.vals[0].vals))
+        "lists.shared" => .Some(shared_list(a.nth(0).or_empty(), a.nth(1)))
+        _ => .None
+    }
+}

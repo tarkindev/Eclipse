@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene */
+/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene, Lists */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
 
 /** In a browser (the web app) rather than the Windows app. A few things work or read differently there. */
@@ -166,6 +166,7 @@ const App = {
   profiles: [],   // who you can compare with: your friends, then the profiles you imported
   saved: [],      // the imported ones
   friends: [],    // your friends, as profiles (friends.js)
+  lists: [],      // your lists (lists.js); a friend's are on their profile
   byId: new Map(),
   views: {},
   active: 'home',
@@ -177,6 +178,7 @@ const App = {
   setLibrary(snapshot) {
     this.albums = snapshot.albums || [];
     this.saved = snapshot.profiles || [];
+    this.lists = snapshot.lists || [];
     this.profiles = [...this.friends, ...this.saved];
     this.byId = new Map(this.albums.map((a) => [a.id, a]));
     Scene.sync(); // where every record belongs, before anything shows them
@@ -277,7 +279,7 @@ const Drawer = (() => {
   let out = null;
 
   const tracksSig = (a) => a.tracks.map((t) => `${t.title}\u0002${t.ms}\u0002${t.own ? 1 : 0}\u0002${t.artist || ''}`).join('\u0001');
-  const sig = (a) => (a ? JSON.stringify([Friends.ratingsSig(a), a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id), a.sources, a.link, Playback.provider]) : '');
+  const sig = (a) => (a ? JSON.stringify([Friends.ratingsSig(a), Lists.sig(a), a.id, a.title, a.artist, a.custom, a.rating, a.genres, a.image, a.customImage, a.year, a.type, a.mbid, a.enrich, a.trackState, a.tracksEdited, tracksSig(a), a.trackScores, a.trackRatings, Wrapped.tagsFor(a.id), a.sources, a.link, Playback.provider]) : '');
   // The link box under "Plays from", while it's open: { id, busy, error }.
   let linking = null;
 
@@ -843,10 +845,11 @@ const Drawer = (() => {
       el.replaceChildren(h('div', { class: 'drawer-body' },
         ...header(a),
         h('div', { class: 'drawer-section' },
-          h('h3', { class: 'label', text: `${profileName}’s rating` }),
-          a.rating ? h('div', { class: 'rating-line' }, starRow(a.rating), h('span', { class: 'rating-word', text: RATING_WORDS[a.rating] })) : h('p', { class: 'muted', text: 'Not rated' })),
+          h('h3', { class: 'label', text: profileName ? `${profileName}’s rating` : 'Rating' }),
+          a.rating ? h('div', { class: 'rating-line' }, starRow(a.rating), h('span', { class: 'rating-word', text: RATING_WORDS[a.rating] })) : h('p', { class: 'muted', text: profileName ? 'Not rated' : 'Add it to your library to rate it.' })),
         a.genres.length > 0 && h('div', { class: 'drawer-section' }, h('h3', { class: 'label', text: 'Genres' }), genreChips(a, false)),
         Friends.ratingsSection(a, profileName),
+        Lists.section(a),
         h('div', { class: 'drawer-actions' },
           h('button', {
             class: 'button button-primary',
@@ -902,6 +905,7 @@ const Drawer = (() => {
         genreChips(a, true)),
       wrappedSection(a),
       tracksSection(a),
+      Lists.section(a),
       sourceSection(a),
       // An unreleased single that has come out: what MusicBrainz lists for it now.
       (unreleased || notOut) && h('div', { class: out && out.id === a.id ? 'drawer-section drawer-release' : 'drawer-release' }, releaseParts(a)),

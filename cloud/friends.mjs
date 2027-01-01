@@ -1,9 +1,10 @@
 // Friends, and what's playing.
 //
-// Friends see each other's albums with their ratings and genres, and, while
-// it's shared, the song the other has on. They never see reviews, song
-// ratings, listening history or anything else: what a friend is sent is picked
-// out here, field by field, from the parts that person's devices sync.
+// Friends see each other's albums with their ratings and genres, the lists
+// the other has shared and, while it's shared, the song they have on. They
+// never see reviews, song ratings, listening history, a list that isn't
+// shared (not even that there is one) or anything else: what a friend is sent
+// is picked out here, field by field, from the parts that person's devices sync.
 //
 // What's playing is said by each device as it changes (`POST /api/live`) and
 // read by the person's other devices and by their friends (`GET /api/live`),
@@ -16,6 +17,9 @@ import { signedIn } from './auth.mjs';
 
 const MAX_FRIENDS = 100;
 const LIST_ROWS = 300;
+const MAX_LISTS = 200;
+// A list says itself whether it's shared. One that was deleted says "null".
+const SHARED = "kind = 'list' AND part = 'all' AND CASE WHEN json_valid(v) THEN json_extract(v, '$.shared') END = 1";
 // A song's picture is named to others only once the site has it: before that there is nothing to fetch.
 const ART_READY = "CASE WHEN art IS NOT NULL THEN art_key ELSE '' END AS art_key";
 const MAX_ART = 90_000;                 // a song's picture, small: it is shown a few times and replaced
@@ -163,19 +167,31 @@ async function share(request, env, who) {
 
 /**
  * GET /api/friends/<id>/albums?after=<rev>: what changed in a friend's albums
- * since then, as [album, part, when, what], with the number to ask after next.
+ * since then, as [album, part, when, what], with the number to ask after next,
+ * and the lists they share, as [list, rev].
  */
 async function albums(env, who, id, url) {
   const after = rule('site.after', url.searchParams.get('after'));
-  const [friend, rows] = await env.DB.batch([
+  const [friend, rows, lists] = await env.DB.batch([
     env.DB.prepare('SELECT a.rev FROM friends f JOIN accounts a ON a.id = f.friend WHERE f.account = ? AND f.friend = ?').bind(who.account, id),
     env.DB.prepare(
       `SELECT id, part, t, v, rev FROM items WHERE account = ? AND rev > ? AND kind = 'album' AND part IN ('info', 'rating', 'genres', 'cover', 'gone')
        ORDER BY rev LIMIT ${LIST_ROWS + 1}`,
     ).bind(id, after),
+    env.DB.prepare(`SELECT id, rev FROM items WHERE account = ? AND ${SHARED} ORDER BY id LIMIT ${MAX_LISTS}`).bind(id),
   ]);
   if (!friend.results[0]) throw new Refusal(404, 'Not a friend of yours.', 'not-friends');
-  return json(rule('site.albums', rows.results, friend.results[0].rev, after));
+  return json({ ...rule('site.albums', rows.results, friend.results[0].rev, after), lists: lists.results.map((l) => [l.id, l.rev]) });
+}
+
+/** GET /api/friends/<id>/lists/<list>: a list a friend shares. */
+async function list(env, who, id, name) {
+  const row = await env.DB.prepare(
+    `SELECT v, rev FROM items WHERE account = ?2 AND id = ?3 AND ${SHARED} AND EXISTS (SELECT 1 FROM friends WHERE account = ?1 AND friend = ?2)`,
+  ).bind(who.account, id, name).first();
+  const shown = row && rule('lists.shared', name, row.v);
+  if (!shown) throw new Refusal(404, 'Not a list they share.');
+  return json({ rev: row.rev, list: shown });
 }
 
 /** Everything under /api/live and /api/friends, or null when it's neither. */
@@ -192,6 +208,8 @@ export async function friends(request, env, url) {
   if (path === '/api/friends/link') return link(request, env, who);
   const linked = /^\/api\/friends\/link\/([^/]{1,60})$/.exec(path);
   if (linked && get) return whose(env, who, linked[1]);
+  const shared = /^\/api\/friends\/([A-Za-z0-9_-]{8,40})\/lists\/([a-z0-9]{1,24})$/.exec(path);
+  if (shared && get) return list(env, who, shared[1], shared[2]);
   const one = /^\/api\/friends\/([A-Za-z0-9_-]{8,40})(\/albums)?$/.exec(path);
   if (one) {
     if (one[2] && get) return albums(env, who, one[1], url);

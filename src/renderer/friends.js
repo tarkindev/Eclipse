@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Scene, Taste, h, toast, cover, starRow, formatRating, WEB */
+/* global eclipse, App, Drawer, Scene, Taste, Lists, h, toast, cover, starRow, formatRating, WEB */
 
 // Friends: people with an account on the same Eclipse site who opened your
 // friend link (or joined with your invite). Each is a profile you can compare
@@ -119,7 +119,7 @@ const Friends = (() => {
         h('div', { class: 'account-who' }, face(w), h('div', { class: 'account-lines' },
           h('div', { class: 'account-name' }, h('span', { text: w.name })),
           h('p', { class: 'muted', text: 'sent you their friend link.' }))),
-        h('p', { class: 'muted', text: `You and ${w.name} will see each other’s albums with their ratings and genres, and the song each of you has on. Reviews, song ratings and listening history stay private. Either of you can end it at any time.` }),
+        h('p', { class: 'muted', text: `You and ${w.name} will see each other’s albums with their ratings and genres, the lists each of you shares, and the song each of you has on. Reviews, song ratings and listening history stay private. Either of you can end it at any time.` }),
         h('div', { class: 'drawer-actions' },
           h('button', { class: 'button button-primary', onclick: done(true) }, 'Be friends'),
           h('button', { class: 'button', onclick: done(false) }, 'Not now')));
@@ -171,6 +171,7 @@ const Friends = (() => {
       sheetTop(`${p.name}’s albums`),
       h('p', { class: 'muted', text: [plural(rated(p).length, 'album rated', 'albums rated'), m === null ? '' : `${m}% genre match`].filter(Boolean).join(', ') }),
       p.albums.length > 0 && !Scene.at(p.id) && h('div', {}, h('button', { class: 'button', onclick: () => { sheet.close(); Scene.meet(p.id); } }, 'See them on the map')),
+      (p.lists || []).length > 0 && h('div', { class: 'friend-lists' }, h('h3', { class: 'label', text: 'Lists' }), h('div', { class: 'chips' }, p.lists.map((l) => h('button', { class: 'chip', onclick: () => { sheet.close(); Lists.show(l.id, p.friend); } }, l.title || 'Untitled list')))),
       all.length > 8 && search,
       found.length ? list : h('p', { class: 'muted', text: all.length ? 'Nothing matches.' : `${p.name} hasn’t added any albums yet.` }),
       found.length > shown.length && h('button', { class: 'button', onclick: () => { browsing.all = true; drawBrowse(); } }, `Show all ${found.length.toLocaleString()}`),
@@ -249,7 +250,7 @@ const Friends = (() => {
         : h('p', { class: 'muted', text: 'Nobody yet. Send your friend link to someone with an account here: when they open it, you’re friends.' }),
       h('h3', { class: 'label', text: 'Your friend link' }),
       linkPart(),
-      h('p', { class: 'share-hint', text: 'Anyone with an account here who opens your link becomes your friend, both ways. Friends see your albums with their ratings and genres, and the song you have on (there’s a switch for that in Your account). Your reviews, song ratings and listening history stay private.' }),
+      h('p', { class: 'share-hint', text: 'Anyone with an account here who opens your link becomes your friend, both ways. Friends see your albums with their ratings and genres, the lists you share, and the song you have on (there’s a switch for that in Your account). Your reviews, song ratings and listening history stay private.' }),
       pastePart());
   }
 

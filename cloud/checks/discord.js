@@ -155,7 +155,7 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
   const grant = await sent((e) => e.path === '/oauth2/token');
   const made = await sent((e) => e.method === 'POST' && e.path === `/applications/${told.app}/commands`);
   check('setup asks Discord as the application, for its commands only', Boolean(grant) && grant.auth === `Basic ${Buffer.from(`${told.app}:check`).toString('base64')}` && /scope=applications\.commands\.update/.test(grant.form));
-  check('setup registers /eclipse for a person’s own account, everywhere', Boolean(made) && made.auth === 'Bearer granted' && made.json.name === 'eclipse' && made.json.integration_types.includes(1) && made.json.contexts.join() === '0,1,2' && made.json.options.map((o) => o.name).join() === 'album,taste,map,match,playing', made && JSON.stringify(made.json.options.map((o) => o.name)));
+  check('setup registers /eclipse for a person’s own account, everywhere', Boolean(made) && made.auth === 'Bearer granted' && made.json.name === 'eclipse' && made.json.integration_types.includes(1) && made.json.contexts.join() === '0,1,2' && made.json.options.map((o) => o.name).join() === 'album,taste,map,match,playing,list', made && JSON.stringify(made.json.options.map((o) => o.name)));
   check('after setup: ready', st.ready === true && st.owner.registered === true);
   check('Discord’s check of the address is answered', (await interact({ type: 1 })).type === 1);
   await sleep(300);
@@ -226,6 +226,46 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
   const song = preview && preview.json.embeds && preview.json.embeds[0];
   check('what’s playing, with the album’s rating and cover', Boolean(song) && song.title === 'Alison' && /by Slowdive\non Souvlaki\n★★★★½ {2}the album, 4\.5 out of 5/.test(song.description) && song.thumbnail.url === 'https://covers.example/a2.jpg', song && JSON.stringify(song));
 
+  // One of your lists, shared with friends or not.
+  const laid = (id, title, updatedAt, items, more = {}) => ['list', id, 'all', Date.now(), JSON.stringify({ id, title, note: '', createdAt: 1, updatedAt, shared: false, tint: '', backdrop: 'stars', items, ...more })];
+  const put = (id, a, title, artist, more = {}) => ({ id, kind: 'album', x: 0, y: 0, r: 0, s: 180, look: 'sleeve', named: false, a: { id: a, key: `${artist}|${title}`.toLowerCase().replace(/[^a-z0-9|]+/g, ''), mbid: '', title, artist, year: 1999, image: '', genres: [{ name: 'dream pop', w: 1 }] }, ...more });
+  const askList = (value) => interact({ type: 4, ...by(OWNER), data: { name: 'eclipse', options: [{ type: 1, name: 'list', options: [{ type: 3, name: 'list', value, focused: true }] }] } });
+  check('no lists yet is said', /You have no lists/.test((await run(OWNER, 'list', [{ name: 'list', value: 'x' }])).data.content));
+  await owner('/api/sync', post({ items: [
+    laid('l1', 'Late *drives*', 2000, [
+      put('i1', 'a3', 'Heaven or Las Vegas', 'Cocteau Twins'), put('i2', 'a1', 'Loveless *Deluxe*', 'My Bloody Valentine', { s: 300 }), put('i3', 'zz', 'Not Mine', 'Outsider'),
+      put('i4', 'a2', 'Souvlaki', 'Slowdive', { kind: 'song', song: { title: 'Alison', artist: '', ms: 1 } }), { id: 'i5', kind: 'text', x: 0, y: 0, r: 0, s: 30, text: 'hello', face: 'display', soft: false }], { note: 'Windows down.' }),
+    laid('l2', 'For rain', 3000, [put('i1', 'a2', 'Souvlaki', 'Slowdive')]),
+    laid('l3', 'Nothing here', 4000, []),
+    ['list', 'l4', 'all', Date.now(), 'null'],
+    ['album', 'a2', 'songs', Date.now(), JSON.stringify({ trackRatings: { alison: { r: 6, at: 1 } } })],
+  ] }));
+  let lists = (await askList('')).data.choices;
+  check('suggestions are your lists, latest first, without empty and deleted ones', JSON.stringify(lists) === JSON.stringify([{ name: 'For rain · 1 album', value: 'l2' }, { name: 'Late *drives* · 3 albums, 1 song', value: 'l1' }]), JSON.stringify(lists));
+  lists = (await askList('DRIVES')).data.choices;
+  check('typing narrows them', lists.length === 1 && lists[0].value === 'l1', JSON.stringify(lists));
+  check('a friend’s suggestions are their own lists only', (await interact({ type: 4, ...by(FRIEND), data: { name: 'eclipse', options: [{ type: 1, name: 'list', options: [{ type: 3, name: 'list', value: '', focused: true }] }] } })).data.choices.length === 0);
+  check('someone else’s list can’t be named', /You have no lists/.test((await run(FRIEND, 'list', [{ name: 'list', value: 'l1' }])).data.content));
+  check('a list that isn’t there is refused', /None of your lists is called “zzzz”/.test((await run(OWNER, 'list', [{ name: 'list', value: 'zzzz' }])).data.content));
+  check('so is one that was deleted', /None of your lists/.test((await run(OWNER, 'list', [{ name: 'list', value: 'l4' }])).data.content));
+  check('an empty list is refused', /Put something on Nothing here/.test((await run(OWNER, 'list', [{ name: 'list', value: 'l3' }])).data.content));
+  r = await run(OWNER, 'list', [{ name: 'list', value: 'l1' }]);
+  preview = await sent(edited(r.token));
+  const inWords = preview && preview.json.embeds && preview.json.embeds[0];
+  check('a list in words: how much, your average, the highest rated first', Boolean(inWords) && inWords.title === 'Late *drives*' && inWords.description === '**3 albums, 1 song** · **4.0★** on average'
+    && inWords.fields[0].value === '★★★★★ Loveless \\*Deluxe\\*, by My Bloody Valentine\n★★★★ Heaven or Las Vegas, by Cocteau Twins\n★★★ Alison, by Slowdive\nNot Mine, by Outsider' && inWords.fields[1].value === 'dream pop (4)', inWords && JSON.stringify(inWords));
+  check('with a cover from it, and not what you wrote about it', Boolean(inWords) && inWords.thumbnail.url === 'https://covers.example/a1.jpg' && !/Windows down/.test(JSON.stringify(preview.json)) && buttonOf(preview).startsWith('post:'));
+  r = await run(OWNER, 'list', [{ name: 'list', value: 'late' }, { name: 'stats', value: false }, { name: 'about', value: true }]);
+  preview = await sent(edited(r.token));
+  const bare = preview && preview.json.embeds && preview.json.embeds[0];
+  check('without stats, and with what you wrote', Boolean(bare) && bare.description === 'Windows down.\n**3 albums, 1 song**' && bare.fields.length === 1 && !/★/.test(JSON.stringify(bare)), bare && JSON.stringify(bare));
+  const many = Array.from({ length: 40 }, (_, i) => put(`m${i}`, `n${i}`, `A rather long album title, number ${i}, to fill the room`, `An artist with a long name ${i}`));
+  await owner('/api/sync', post({ items: [laid('l5', '', 5000, many)] }));
+  r = await run(OWNER, 'list', [{ name: 'list', value: 'l5' }]);
+  preview = await sent(edited(r.token));
+  const long = preview && preview.json.embeds && preview.json.embeds[0];
+  check('a long list says how many more, within what Discord takes', Boolean(long) && long.title === 'Untitled list' && /\nand \d+ more$/.test(long.fields[0].value) && long.fields[0].value.length <= 1024, long && `${long.fields[0].value.length}: ${long.fields[0].value.slice(-60)}`);
+
   // An open Eclipse draws the card.
   const device = 'aaaaaaaa';
   check('a device with nothing waiting is answered after a while, not at once', await (async () => { const t = Date.now(); const w = await owner(`/api/discord/asks?device=${device}`); return w.asks.length === 0 && w.again === 0 && Date.now() - t > 15000; })());
@@ -261,6 +301,16 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
   preview = await sent(edited(r.token));
   check('a JPEG card is taken too', Boolean(preview) && Boolean(preview.file) && preview.file.type === 'image/jpeg' && preview.file.name.endsWith('.jpg'));
   check('a card too large to keep is refused', (await owner(`/api/discord/asks/${handed.asks[0].id}?device=${device}`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: Buffer.alloc(2_000_000) })).status === 413);
+
+  // A list is handed over by its id: the device has it.
+  wait = owner(`/api/discord/asks?device=${device}`);
+  await sleep(300);
+  r = await run(OWNER, 'list', [{ name: 'list', value: 'l1' }, { name: 'stats', value: false }, { name: 'format', value: 'story' }]);
+  handed = await wait;
+  check('a list is handed to the open device', handed.asks[0].kind === 'list' && handed.asks[0].opts.list === 'l1' && handed.asks[0].opts.stats === false && handed.asks[0].opts.about === false && handed.asks[0].opts.format === 'story', JSON.stringify(handed.asks[0]));
+  await owner(`/api/discord/asks/${handed.asks[0].id}?device=${device}`, post({ fail: true }));
+  preview = await sent(edited(r.token), 3000);
+  check('and comes in words from one that can’t draw it', Boolean(preview) && preview.json.embeds[0].title === 'Late *drives*');
 
   // A device that can't draw it, and one that never answers.
   wait = owner(`/api/discord/asks?device=${device}`);

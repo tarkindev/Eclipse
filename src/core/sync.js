@@ -21,6 +21,8 @@
 //             anything but a rating or review given after it. Where an
 //             album's music files are is each device's own and doesn't sync.
 //   profile   a profile you imported, whole.
+//   list      a list you made, whole: of two devices that changed the same
+//             list, the later one's is kept.
 //   wrapped   per year: seen, hidden, and its result once the season is over.
 //   log       the play log: a day of one device's plays.
 //   history   imported history: a month of one service's plays, and the
@@ -87,6 +89,7 @@ class Sync extends EventEmitter {
     this.on_ = false;       // syncing with an account
     this.running = false;
     this.again = false;     // something changed during a round: go round once more
+    this.lists = false;     // the site has said it keeps lists
     this.fresh = false;     // this library is meeting the account for the first time
     this.local = new Map(); // what the last look found: key -> { v, m: its fingerprint, born }
     this.parts = new Map(); // album id -> { from: the text its parts were made of, parts }
@@ -102,6 +105,8 @@ class Sync extends EventEmitter {
     try {
       const raw = parse(host.data.read(FILE) || '');
       if (raw && typeof raw === 'object' && raw.stamps && typeof raw.stamps === 'object') this.state = { ...this.blank(''), ...raw };
+      // An Eclipse without lists passed over the ones in the account. Everything is looked at once more, for those.
+      if (this.state.version < 2) { this.state.version = 2; this.state.cursor = 0; }
     } catch (err) {
       console.error(`[eclipse] sync.json could not be read: ${err.message}`);
     }
@@ -109,7 +114,7 @@ class Sync extends EventEmitter {
   }
 
   blank(owner) {
-    return { version: 1, owner, device: (this.state && this.state.device) || '', cursor: 0, skew: 0, stamps: {}, covers: [], coversListed: false };
+    return { version: 2, owner, device: (this.state && this.state.device) || '', cursor: 0, skew: 0, stamps: {}, covers: [], coversListed: false };
   }
 
   /** The account this device's library belongs to ('' when none). It stays after signing out with the library kept. */
@@ -179,6 +184,8 @@ class Sync extends EventEmitter {
 
     this.albumParts(out);
     for (const [k, e] of this.marked(Object.values(this.store.data.profiles).map((p) => [`profile/${p.id}/all`, { v: JSON.stringify(p), born: Number(p.importedAt) || 1 }]))) out.set(k, e);
+
+    for (const [k, e] of this.marked(Object.values(this.store.data.lists).map((l) => [`list/${l.id}/all`, { v: JSON.stringify(l), born: l.updatedAt || 1 }]))) out.set(k, e);
 
     const lastOf = (list, at) => (list.length ? at(list[list.length - 1]) : 1);
     const add = (entries) => { for (const [k, e] of entries) out.set(k, e); };
@@ -279,6 +286,7 @@ class Sync extends EventEmitter {
     let since = this.state.cursor;
     for (;;) {
       const page = await this.ask(`/api/sync?since=${since}`);
+      this.lists = Boolean(page.lists);
       for (const it of page.items) {
         if (it[4] == null) {
           // A large part comes by name. Not when it's the one this device sent.
@@ -344,6 +352,8 @@ class Sync extends EventEmitter {
       const mine = w.part === this.state.device;
       if (w.kind === 'profile') {
         this.store.putProfileSynced(w.id, value);
+      } else if (w.kind === 'list') {
+        this.store.putListSynced(w.id, value);
       } else if (w.kind === 'log') {
         plays.putLog(w.id, w.part, value, mine);
         playsChanged = true;
@@ -399,6 +409,7 @@ class Sync extends EventEmitter {
       const { v, m } = this.hereNow(key);
       if (m !== s[1]) continue; // changed again since the last look: the next round takes it
       const [kind, id, part] = split(key);
+      if (kind === 'list' && !this.lists) continue; // a site that doesn't know lists yet would refuse everything sent with one: they wait
       const b = { key, t: s[0], m: s[1], item: [kind, id, part, s[0], v] };
       if (v.length > TOO_LARGE) {
         console.error(`[eclipse] ${key} is too large to sync (${v.length} characters); it stays on this device`);

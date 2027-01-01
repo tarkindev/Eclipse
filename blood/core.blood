@@ -24,6 +24,7 @@ fn core_ask(name: str, input: [u8]) -> str needs { Host } fails { Refused, std.j
         "cover" | "play" | "preview" | "spotify" | "lastfm" | "elsewhere" | "share" => service_rule(name, a)
         "site" | "discord" | "friends" => site_rule(name, a)
         "past" | "route" => journey_rule(name, a)
+        "lists" => lists_rule(name, a)
         _ => play_rule(name, a)?
     }
     if found is .Some(v) { return json_answer(v) }
@@ -149,12 +150,13 @@ fn play_rule(name: str, a: Val) -> Option<Val> needs { Host } fails { Refused } 
     let at = number_of(a.nth(0).text)
     match name {
         "plays.drop" => { std.hot.box_drop<Held>(at); .Some(null()) }
-        "plays.status" | "plays.all" | "listening.home" | "listening.album" | "wrapped" => {
+        "plays.status" | "plays.all" | "listening.home" | "listening.album" | "listening.list" | "wrapped" => {
             let held = std.hot.box_take<Held>(at)
             let v = match name {
                 "plays.status" => held.status.clone()
                 "plays.all" => { let all = list([]); for p in held.plays { all.add(play_val(p)) }; all }
                 "listening.home" => home(held.plays, albums_of(a.vals[1].vals))
+                "listening.list" => list_plays(held.plays, a.vals[1].vals, a.vals[2].vals)
                 "wrapped" => wrap(held.plays, a.nth(1))
                 _ => album_plays(held.plays, a.nth(1).str_of(), a.vals[2].vals)
             }

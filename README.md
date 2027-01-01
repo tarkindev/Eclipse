@@ -9,9 +9,10 @@ Home, the Library, the taste map and the taste profile are four views of one spa
 - **Throw to rate.** Pick up a record and let go of it at a score: on the map its genre opens into ten rings, one for each half star. **Undo** takes it back.
 - **Rewind.** Take the map and the taste profile back to an earlier date and watch your taste form, or go through your albums by the year they came out.
 - **Routes.** Choose two albums and Eclipse finds a way between them through your own, each close to the last. Put it in Up next and play it.
+- **Lists.** An open space to lay albums and songs out on, in your library or not. Put them anywhere, at any size and tilt, as sleeves or records, and write and draw between them. Each list has its own stats, and friends see the ones you share. See [Lists](#lists).
 - **Taste profile.** Your albums stacked by score, decade, genre or artist, with your rating habits, favorite genres and top artists. Set your scores against a friend's or an imported profile's: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
 - **Bring music in.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify or Apple Music data exports, or Last.fm. Apple Music's export (from privacy.apple.com) brings in your library's albums, and its play activity feeds play counts and Wrapped, the same as Spotify's streaming history. Export your own taste as a file a friend can import to compare.
-- **Share cards.** Turn an album rating, your taste profile, a taste match with a friend or your taste map into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
+- **Share cards.** Turn an album rating, your taste profile, a taste match with a friend, your taste map or one of your lists into an image card, in Story (9:16), Square or Wide sizes, dark or light. Copy it to paste anywhere, or save it as a PNG.
 - **Wrapped.** On December 1, your year in albums: a full-window story built from your ratings, your reviews and what you listened to from January to November. Every slide can be shared as an image, and the year leaves tags on the albums it singled out.
 - **Playing music.** Drag a record onto the orbit player to play it. Music that's out opens in the service you choose (Spotify, Apple Music, Deezer or YouTube Music); songs you have files for, and unreleased singles from SoundCloud or YouTube, play inside Eclipse. Drop a record on the orbits instead to line it up in Up next.
 - **Now playing.** Home shows what's playing as a record with a song on every orbit, whether Eclipse is playing it or another app is (Spotify, a browser, Media Player). A bar along the bottom of the other screens shows the same, with playback controls and a **Rate this album** button.
@@ -19,7 +20,7 @@ Home, the Library, the taste map and the taste profile are four views of one spa
 - **Albums you create.** Make an album MusicBrainz doesn't have the way you do: an unreleased album, a deluxe edition, a compilation, a mixtape. You choose its title, cover and songs, and rate it like any other.
 - **Music files.** Add music files from your computer: Eclipse reads their tags, looks them up, and adds what's out as its real release and what isn't as an unreleased single or as your files name it. It remembers where the files are, so those songs play in Eclipse.
 - **Discord status.** Optionally show what you're listening to, with your rating of the album, or what you're doing in Eclipse on your Discord profile.
-- **Eclipse in Discord.** With an account, add Eclipse to your own Discord account and share from any server or chat with `/eclipse`: an album rating, your taste profile or map, a taste match with a friend, or what you're playing. You see each card first; nothing is posted until you press Post.
+- **Eclipse in Discord.** With an account, add Eclipse to your own Discord account and share from any server or chat with `/eclipse`: an album rating, your taste profile or map, a taste match with a friend, one of your lists, or what you're playing. You see each card first; nothing is posted until you press Post.
 - **Friends.** With an account, friends see each other's albums and ratings, kept up to date, and the song each has on. Zoom out past your map and each friend is a small system of their own, closer the better your genres match. Visit one, or bring them closer to see their albums among yours.
 
 Built with Electron and plain HTML, CSS and JavaScript.
@@ -88,7 +89,7 @@ An Eclipse account keeps your library the same on every device you sign in on: t
 
 You sign in with Discord or Google, from **Your account** at the top of Settings. Eclipse asks them only who you are (a name and a picture); it never sees a password, and it doesn't ask for or keep an email address. The Windows app signs in through your browser and Windows keeps its sign-in encrypted (`account.bin`); the website keeps its sign-in in a cookie the page's scripts can't read.
 
-**What syncs:** albums with their ratings, reviews, genres, track lists, song ratings and covers (pictures you added included); saved profiles; the play log; imported Spotify and Apple Music history and plays from Spotify sync; each Wrapped that's out, whether you've opened it, and the ones you've hidden; and which cover source you use. **What stays on each device:** music files and where they are (nothing of them is uploaded), the Spotify and Last.fm sign-ins and keys, the Discord status, volume, and the rest of the preferences.
+**What syncs:** albums with their ratings, reviews, genres, track lists, song ratings and covers (pictures you added included); lists; saved profiles; the play log; imported Spotify and Apple Music history and plays from Spotify sync; each Wrapped that's out, whether you've opened it, and the ones you've hidden; and which cover source you use. **What stays on each device:** music files and where they are (nothing of them is uploaded), the Spotify and Last.fm sign-ins and keys, the Discord status, volume, and the rest of the preferences.
 
 **How it works.** Every device keeps its whole library and works offline; changes go up a few seconds after you make them and other devices' changes come down when Eclipse starts, every few minutes while it's open, and when you come back to it. When two devices changed the same thing, the newer change wins, part by part: a rating changed on your phone and a review written on your computer are both kept, because they are different parts of the album. Removing an album wins over older changes to it; rate or review it after the removal and it stays. The same album added on two devices becomes one. A play two devices both heard counts once. Clearing the play log or imported history clears it everywhere.
 
@@ -131,13 +132,14 @@ People with an account on the same Eclipse site can be friends. A friend is a pr
 
 **Becoming friends.** Under **Settings → Account and friends → Friends**, **Make a friend link** and send it. Anyone with an account who opens it is asked **Be friends?**, and with a yes you are, both ways; opened signed out, the link waits until they've signed in. In the Windows app, paste a friend's link into the box on the same card. A link works for as many people as you send it to, until you make a **New link** or **Turn off** the one you have. Someone who signed up with your invite is your friend already. Either of you can **Remove** the other, which ends it for both. (Up to 100 friends.)
 
-**What friends see of you:** your albums with their ratings and genres and the cover Eclipse found for each, and the song you have on. **What they never see:** your reviews, song ratings, track lists, listening history and Wrapped, pictures you added as covers, and anything of your account. The site sends a friend only those parts (`cloud/friends.mjs`); the rest never leaves your account.
+**What friends see of you:** your albums with their ratings and genres and the cover Eclipse found for each, the lists you've shared, and the song you have on. **What they never see:** a list you haven't shared (not even that there is one), your reviews, song ratings, track lists, listening history and Wrapped, pictures you added as covers, and anything of your account. The site sends a friend only those parts (`cloud/friends.mjs`); the rest never leaves your account.
 
 **Where friends show:**
 
 - **Taste map:** zoom out past your own genres, or press **Friends**, and each friend is a small system of their own, beside the profiles you imported. The better your genres match, the closer they sit. One with a song on is lit, with a moon going round. Click one to go there: up to 48 of their highest rated albums circle them, best closest in, the ones you share ringed in white. **Bring closer** puts all their albums among yours, and **Send back out** returns them. Eight people fit, friends first; the rest are in the list on the left, and picking one gives them a place.
 - **Taste profile:** each is in the **Compare with** list, which sets your scores against theirs, and can go on a taste match card.
 - **The album panel** shows what your friends gave the album you're looking at.
+- **Lists** shows the lists each friend shares under your own, to open, count and copy.
 - **Home** has a **Friends** row once you have one: the song each friend is playing, or what they rated last, and their latest ratings. Click a cover to see the album, or a friend to look through all of their albums.
 - **A friend's albums** (from Home, or **Albums** on the Friends card) list what they've rated, best first, with **Add** beside the ones you don't have; an album added that way arrives unrated.
 
@@ -191,7 +193,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 - `history.json`: Spotify and Apple Music history you imported.
 - `spotify-sync.json` and `spotify-token.bin`: plays from Spotify sync, and its encrypted sign-in, when you've connected it.
 - `account.json`, `account.bin`, `sync.json` and `devices.json`, when you've signed in to an account: who is signed in, the encrypted sign-in, what has and hasn't synced yet, and the play logs of your other devices (see [Accounts and sync](#accounts-and-sync)).
-- `friends.json`, when you're signed in and have friends: their names and the albums, ratings and genres they share with you (see [Friends](#friends)).
+- `friends.json`, when you're signed in and have friends: their names and the albums, ratings, genres and lists they share with you (see [Friends](#friends)).
 - `wrapped.json`: each year's Wrapped once it's out, whether you've opened it, and what Eclipse looked up for albums on its slides that aren't in your library.
  Settings shows the exact path. To move to another computer, export your profile and import it there with **Add to my library**. Profile files hold ratings and genres but not reviews.
 
@@ -277,6 +279,18 @@ Files that share an album become one album; every other file is a song. Each is 
 Untick anything you don't want, pick another choice where there are several, and use the pencil to fix names Eclipse read wrong; it looks the item up again under the new names. If MusicBrainz doesn't answer, the item is left unticked with a **Try again** button, since Eclipse can't tell whether it's out.
 
 Eclipse takes the names and the cover, and remembers where each file is so the song can [play in Eclipse](#playing-music). The files stay where they are and are never copied. If you move or rename one, Eclipse says it can't play that song; choose the file again under **Plays from** in the album's panel, where **Forget files** also drops the link. It reads up to 1,000 files at a time.
+
+## Lists
+
+A list is a canvas. **New list** under **Lists** opens one to arrange: **Music** adds albums and single songs, from your library first and then anything MusicBrainz lists, and **Words**, **Draw**, **Line** and **Ring** add the rest. An album's panel can put it on a list too.
+
+- **Arranging.** Drag to move, a corner to resize, the handle above to tilt. Shift-click selects several, and Shift-drag on empty space draws a box round some. What's selected can turn from a sleeve into a record, show its name, go in front or behind, or be duplicated. The grid button lines records up in rows. Arrow keys nudge; Ctrl+Z, Ctrl+Y, Ctrl+D, Ctrl+A and Delete do what they usually do. Everything is kept as you go.
+- **Look.** Stars, orbits, dots or nothing behind it, and a tint taken from the covers on it. That tint is the only color in Eclipse that isn't a cover itself.
+- **Stats.** The average and spread of your ratings (songs count by the score you gave them), the highest rated, how many artists, years, running time, how often you've played it, and how close its genres are to your library's. Click a genre, a decade or a record to light it up on the canvas. A friend's list shows their ratings beside yours.
+- **Card.** Makes a picture of one of your lists to copy or save, whether it's shared or not (see [Share cards](#share-cards)).
+- **Sharing.** A list is **Private** until you switch it to **Shared**; then your friends can open it and save a copy. It needs an account (see [Friends](#friends)).
+
+A list keeps the name, year, cover and genres of everything on it, so an album stays on it when it leaves your library. A list holds up to 300 things.
 
 ## Track lists
 
@@ -409,9 +423,10 @@ Every **Share** button opens a share sheet with a live preview. Pick a format (S
 | Taste profile | Taste profile header, Settings | Your four favorite covers, rating personality, albums rated, average, home family and top genres. |
 | Taste match | “You and …” view of the Taste profile, Settings | Genre match as an eclipse (the closer your tastes, the more the two discs overlap), albums in common, rating agreement and albums you both love. |
 | Taste map | **View** on the taste map, Settings | Your whole map, plus the genres that pull you hardest. Includes the friend you've brought closer, if any; `/eclipse map` in Discord always leaves them out. |
+| List | **Card** on one of your lists | The list as you arranged it, with its name, how much is on it, your average, how many artists and its top genres. Untick **Include its stats** to give the picture the room, or tick **Include what it's about** to add what you wrote. |
 | Wrapped slide | **Share slide** in the Wrapped story | The slide you're on, exactly as it looks in the story. Story size only, in Wrapped's own colors. |
 
-Cards use the app's palette: black, white and grays, with color only in the artwork (Wrapped slides keep Wrapped's colors). Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
+Cards use the app's palette: black, white and grays, with color only in the artwork and a list's own tint (Wrapped slides keep Wrapped's colors). Covers are fetched at up to 1200 px (1000 px from Deezer). Nothing is uploaded; cards exist only where you paste or save them.
 
 ## Discord status
 
@@ -450,6 +465,7 @@ Type `/eclipse` and choose:
 | `/eclipse map` | Your taste map, with only your own albums on it. |
 | `/eclipse match` | How your taste matches a friend's. Pick someone who is your friend on Eclipse and signs in to it with Discord. |
 | `/eclipse playing` | The song you have on, with your rating of its album if it's in your library. |
+| `/eclipse list` | One of your lists, whether friends see it or not. Start typing and pick from them. `stats` off leaves its stats out, and `about` adds what you wrote about it. |
 
 Each takes `format` (Wide unless you say, Square or Story) and `theme` (dark unless you say).
 
@@ -467,7 +483,7 @@ The command uses the same Discord application as signing in (and the Discord sta
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), open the application. Copy its **Public Key** from General Information into `wrangler.jsonc` as `DISCORD_PUBLIC_KEY` (it isn't a secret), and under **Installation** tick **User Install**.
 2. Make the new tables and deploy: `npx wrangler d1 migrations apply eclipse --remote`, `npm run build:web`, `npx wrangler deploy`.
-3. Sign in to Eclipse as the owner and open **Settings → Sharing and Discord**. Click **Register the command**: the site tells Discord about `/eclipse`, as the application itself, with the Client ID and secret it already has. Only that one command is touched.
+3. Sign in to Eclipse as the owner and open **Settings → Sharing and Discord**. Click **Register the command**: the site tells Discord about `/eclipse`, as the application itself, with the Client ID and secret it already has. Only that one command is touched. When an update of Eclipse changes the command, this card says so and you click **Register again** once the site is deployed; until then the command works as it did before.
 4. Copy the address shown there (`https://<site>/api/discord/interactions`) into the application's **Interactions Endpoint URL** under General Information and save. Discord checks the address as you save it; the card then says it's connected.
 
 Every request Discord sends is signed, and the site takes only those signed with the application's key (`cloud/discord.mjs`).
@@ -508,6 +524,7 @@ scripts/
   blood.js             builds Eclipse's rules (npm run blood)
 blood/                 Eclipse's rules, written in Blood: matching, imports, plays, Wrapped, tags, links, sync, the site's checks
   journeys.blood       the map at an earlier date (Rewind), and a way between two albums (Routes)
+  lists.blood          what a list may hold, what of it a friend is sent, and its stats
   checks/              compares the rules with the JavaScript they replaced
 src/                   the app code; ships as code updates
   core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
@@ -515,7 +532,8 @@ src/                   the app code; ships as code updates
     blood.js           starts the rules and carries questions to them and answers back
     host.js            what the code asks of where it runs (saved data, the user's files, dialogs, sign-ins); each app fills it in
     app.js             everything the window asks for, by channel; background genre tagging, covers, track lists; what's playing
-    store.js           the library: albums, ratings, profiles
+    store.js           the library: albums, ratings, lists, profiles
+    lists.js           gathers what a list's stats are counted from
     musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
     plays.js           listening history: the play log and imported Spotify and Apple Music history
     listening.js       matches plays to albums and tracks
@@ -571,6 +589,7 @@ src/                   the app code; ships as code updates
     journeys.js        Rewind and Routes: their words, buttons and the time line
     home.js            Home: what's playing as a record with a song on every orbit (the player you drop records on), Up next, recently rated, what's left to rate
     library.js, taste.js, import.js   the Library, the taste profile and Settings
+    lists.js           Lists: the overview, the canvas and arranging it, its stats, and the lists in an album's panel
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     account.js         Your account in Settings, and the questions asked when signing in and out
     friends.js         friends: their card in Settings, a friend link's question, their ratings in the album panel, the row on Home, a friend's albums, how well you match
@@ -624,7 +643,7 @@ Wrapped is the one exception, on purpose: its banner, story and tags use a night
 Two environment variables help check the UI without clicking through it:
 
 - `ECLIPSE_DATA_DIR` points the app at a separate data folder, so tests never touch your real library. Downloaded code updates go there too.
-- `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
+- `ECLIPSE_CAPTURE` saves a screenshot of each view to a folder, then quits. It also opens a list (if there is one) and the cover picker, opens two share sheets, saves every share card in each format and theme (`card-<kind>-<format>-<theme>.png`), and searches for and rates one album.
 - `ECLIPSE_CAPTURE_WRAPPED`, set together with `ECLIPSE_CAPTURE`, photographs Wrapped instead: the banner, every slide of the newest year, a few share cards, then the tagged Library, an album panel, the Taste profile and Settings. Set it to `brief` to skip all but the first slide. It prints the song each slide plays, at a volume too low to hear, and leaves your player alone.
 - `ECLIPSE_CAPTURE_PLAYER`, set together with `ECLIPSE_CAPTURE`, drags records onto the dock and onto Home's orbit player, plays a file album through into Up next and the embedded players, and photographs each step and the album panel, printing what is playing as it goes. It plays with the sound off and prints the link it would open instead of opening your service. It expects a test data folder holding an unreleased album with files, unreleased singles with a YouTube link, a SoundCloud link and neither, and one released album. Set it to `sessions` to keep the sound on and print how Windows lists Eclipse's own audio.
 - `ECLIPSE_CAPTURE_CREATED`, set together with `ECLIPSE_CAPTURE`, creates a compilation, photographs it in the Library, its panel and the creation sheet, edits it and looks for its release, printing what each step returned. Use it with a test data folder.
