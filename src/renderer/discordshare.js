@@ -28,6 +28,8 @@ const DiscordShare = (() => {
     // A friend is a profile here once this device has their albums; before that, the site answers in words.
     match: (o, name) => (App.profiles.some((p) => p.id === `friend:${o.friend}`) ? ['compare', { profileId: `friend:${o.friend}`, name }] : null),
     playing: (o) => ['playing', { song: o.song, id: o.album }],
+    // A list this device doesn't have yet is answered in words too.
+    list: (o) => ['list', { id: o.list, plain: o.stats === false, note: Boolean(o.about) }],
   };
 
   const blobOf = (canvas, type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
@@ -125,7 +127,7 @@ const DiscordShare = (() => {
     const box = h('input', { type: 'checkbox', 'data-pref': 'discord-draw', checked: info.draw });
     box.addEventListener('change', async () => { take(await eclipse.discordShare.setDraw(box.checked)); });
     return h('section', { class: 'card discord-share-card', 'aria-label': 'Eclipse in Discord' }, head,
-      h('p', { class: 'muted', text: 'Add Eclipse to your own Discord account and share from any server or chat. Type /eclipse and choose album, taste, map, match or playing. You see each one first, alone; Post puts it in the chat.' }),
+      h('p', { class: 'muted', text: 'Add Eclipse to your own Discord account and share from any server or chat. Type /eclipse and choose album, taste, map, match, playing or list. You see each one first, alone; Post puts it in the chat.' }),
       h('div', { class: 'drawer-actions' },
         h('button', {
           class: s.used ? 'button' : 'button button-primary',

@@ -108,6 +108,17 @@ const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artis
   check('with the same ratings, reviews, genres, covers and tracks', shape(A) === shape(B));
   check(`and the play log (${livePlays} plays)`, heard(B).length === heard(A).length && B.plays.live.length === 0, `${heard(B).length} vs ${heard(A).length}`);
   check('and Wrapped years seen', JSON.stringify(Object.entries(B.wrapped.data.years).map(([y, r]) => [y, r.seenAt])) === JSON.stringify(Object.entries(A.wrapped.data.years).filter(([, r]) => r.seenAt).map(([y, r]) => [y, r.seenAt])), JSON.stringify(Object.entries(B.wrapped.data.years).map(([y, r]) => [y, r.seenAt])));
+  // What a list comes to, against what the library and its albums' own pages say.
+  const { statsOf } = require(CORE + 'lists');
+  const all = albums(A); const albumPlays = (a) => A.plays.ask('listening.album', a.id, all); const top = [...all].map((a) => [a, albumPlays(a)]).sort((p, q) => q[1].plays - p[1].plays).slice(0, 3);
+  const song = top[0][0].tracks.findIndex((t, i) => top[0][1].tracks[i] > 0); const thing = (a, id, title = '') => ({ id, kind: title ? 'song' : 'album', s: 180, a, ...(title ? { song: { title, artist: a.artist } } : {}) });
+  const counted = A.store.putList({ title: 'Counted', items: [...top.map(([a], n) => thing(a, `t${n}`)), ...(song >= 0 ? [thing(top[0][0], 'song', top[0][0].tracks[song].title)] : []), thing({ title: 'Not in the library', artist: 'Nobody', year: 1901 }, 'out')] });
+  const stats = statsOf(counted, { shown: A.store.snapshot().albums, entry: (a) => A.store.entryOf(a), plays: (...q) => A.plays.ask(...q) });
+  const rated = top.map(([a]) => a.rating).filter(Boolean);
+  check('a list counts its albums and songs, and which are yours', stats.albums === 4 && stats.songs === (song >= 0 ? 1 : 0) && stats.mine === counted.items.length - 1 && stats.from === 1901, JSON.stringify([stats.albums, stats.songs, stats.mine, stats.from]));
+  check('its plays are its albums’ own', stats.plays === top.reduce((n, [, l]) => n + l.plays, 0) + (song >= 0 ? top[0][1].tracks[song] : 0) && (!stats.plays || stats.most[0] === 't0'), `${stats.plays}, ${JSON.stringify(stats.most)}`);
+  check('and so are its ratings', stats.yours.rated >= rated.length && stats.theirs.rated === 0 && stats.best.length === stats.yours.rated, JSON.stringify(stats.yours));
+  A.store.removeList(counted.id); await both(A, B);
   const callsBefore = A.net.calls; await both(A, B);
   const quiet = async (d) => { const before = (await (await d.sync.fetch('/api/account')).json()).rev; await both(A, B); return (await (await d.sync.fetch('/api/account')).json()).rev === before; };
   check('once both agree, nothing more is sent', await quiet(A) && A.sync.status().waiting === 0 && B.sync.status().waiting === 0, `${A.net.calls - callsBefore} asks`);
@@ -197,6 +208,36 @@ const shape = (d) => JSON.stringify(albums(d).map((a) => [a.id, a.title, a.artis
   check('where covers come from', B.prefs.get('covers').provider === 'itunes');
   B.store.removeProfile(prof.id); await both(B, A);
   check('a profile removed', !A.store.data.profiles[prof.id]);
+
+  // Lists
+  const onList = (a) => ({ id: 'i1', kind: 'album', x: 0, y: 0, s: 180, a: { id: a.id, title: a.title, artist: a.artist } });
+  const list = A.store.putList({ title: 'Favourites', items: [onList(albums(A)[0]), { id: 'i2', kind: 'text', x: 5, y: 5, s: 30, text: 'hello' }] });
+  await both(A, B);
+  check('a list arrives whole', JSON.stringify(B.store.data.lists[list.id]) === JSON.stringify(list) && list.items[0].a.key === albums(A)[0].key);
+  B.store.putList({ ...list, title: 'Renamed on B', shared: true }); await both(B, A);
+  check('and its changes come back', A.store.data.lists[list.id].title === 'Renamed on B' && A.store.data.lists[list.id].shared === true && await quiet(A));
+  A.net.down = true;
+  A.store.putList({ ...list, title: 'Earlier, offline' }); A.sync.diff(); await sleep(30);
+  B.store.putList({ ...list, title: 'Later' }); await round(B);
+  A.net.down = false; await both(A, B);
+  check('of two changes the later one is kept', A.store.data.lists[list.id].title === 'Later' && B.store.data.lists[list.id].title === 'Later', `${A.store.data.lists[list.id].title} / ${B.store.data.lists[list.id].title}`);
+  const gone = A.store.removeList(list.id); await both(A, B);
+  check('a list deleted goes everywhere', !B.store.data.lists[list.id]);
+  A.store.putList(gone); await both(A, B);
+  check('and comes back when that is undone', B.store.data.lists[list.id] && B.store.data.lists[list.id].title === 'Later' && await quiet(A));
+  // A device that ran an Eclipse without lists passed over them; a site that doesn't know them is sent none.
+  B.sync.state.version = 1; delete B.sync.state.stamps[`list/${list.id}/all`]; delete B.store.data.lists[list.id]; B.sync.save();
+  const { Sync: Again } = require(CORE + 'sync');
+  const asked = B.sync.fetch; B.sync.stop();
+  B.sync = new Again({ store: B.store, plays: B.plays, wrapped: B.wrapped, prefs: B.prefs, fetch: asked });
+  B.sync.start(id); await round(B);
+  check('a device updated from before lists finds the ones in the account', Boolean(B.store.data.lists[list.id]) && B.sync.state.version === 2);
+  const real = A.sync.fetch;
+  A.sync.fetch = async (p, init) => { const res = await real(p, init); if (!p.startsWith('/api/sync?since')) return res; const { lists, ...rest } = await res.json(); return new Response(JSON.stringify(rest)); };
+  const kept = A.store.putList({ title: 'Waiting', items: [] }); A.store.rate(x.id, 10); await round(A);
+  check('with a site from before lists, they wait and the rest still syncs', A.sync.status().state === 'idle' && A.sync.status().waiting === 1, JSON.stringify(A.sync.status()));
+  A.sync.fetch = real; await both(A, B);
+  check('until the site knows them', Boolean(B.store.data.lists[kept.id]) && A.sync.status().waiting === 0);
 
   // 10. A device with its own library joins: the two are combined
   const C = device('C', await signIn(who), false);

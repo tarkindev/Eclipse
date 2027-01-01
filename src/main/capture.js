@@ -290,10 +290,13 @@ function maybeCapture(win, media, captureCard) {
     if (process.env.ECLIPSE_CAPTURE_WRAPPED) { await wrappedShots(); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_CREATED) { await createdShots().catch((err) => console.log('[eclipse] created capture failed:', err.message)); app.quit(); return; }
     if (process.env.ECLIPSE_CAPTURE_PLAYER) { await playerShots().catch((err) => console.log('[eclipse] player capture failed:', err.stack || err.message)); app.quit(); return; }
-    for (const view of ['home', 'library', 'map', 'taste', 'import']) {
+    for (const view of ['home', 'library', 'lists', 'map', 'taste', 'import']) {
       await win.webContents.executeJavaScript(`document.querySelector('.bar [data-view="${view}"]').click()`);
       await wait(view === 'map' ? 4000 : 1500); // the map's records fall into orbit first
       await shot(view);
+      if (view === 'lists' && await js(`{ const b = document.querySelector('.list-card'); if (b) b.click(); Boolean(b); }`)) { // one of them open, and being arranged
+        await wait(1500); await shot('list'); await js(`document.querySelector('.list-actions [data-fk="arrange"]')?.click(); document.querySelector('.list-tools [data-fk="look"]')?.click()`); await wait(2500); await shot('list-arrange');
+      }
       if (view === 'map') {
         const compared = await win.webContents.executeJavaScript(
           `{ const b = document.querySelector('.map-controls [data-fk="friends"]'); if (b) b.click(); Boolean(b); }`);
@@ -329,7 +332,7 @@ function maybeCapture(win, media, captureCard) {
       document.querySelector('.share-sheet').close();
       const out = {};
       const a = App.albums.filter((x) => x.rating && x.image).sort((x, y) => y.rating - x.rating)[0];
-      const subjects = [['album', { id: a && a.id, review: true }], ['profile', {}], ['map', {}], ['compare', { profileId: App.profiles[0] && App.profiles[0].id }]];
+      const subjects = [['album', { id: a && a.id, review: true }], ['profile', {}], ['map', {}], ['compare', { profileId: App.profiles[0] && App.profiles[0].id }], ['list', { id: App.lists[0] && App.lists[0].id }]];
       for (const [kind, opts] of subjects) {
         if (Share.unavailable(kind, opts)) continue;
         for (const f of Object.keys(Share.FORMATS)) {

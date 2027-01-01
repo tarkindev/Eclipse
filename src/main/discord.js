@@ -45,6 +45,7 @@ const stars = (rating) => '★'.repeat(Math.floor(rating / 2)) + (rating % 2 ? '
 const VIEW_DETAILS = {
   home: 'On the home screen',
   library: 'Browsing the library',
+  lists: 'Looking over lists',
   map: 'Exploring the taste map',
   taste: 'Reading the taste profile',
   import: 'In settings',

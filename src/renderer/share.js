@@ -1,12 +1,12 @@
 'use strict';
 
-/* global eclipse, App, Taste, h, cover, toast, formatRating, RATING_WORDS, STAR_PATH, WEB, TOUCH */
+/* global eclipse, App, Lists, Taste, h, cover, toast, formatRating, RATING_WORDS, STAR_PATH, WEB, TOUCH */
 /* exported Share */
 
 // Share cards: Spotify-style image cards for an album rating, your taste
-// profile, a taste match with a friend, and your taste map. Cards are drawn on
-// a canvas in Eclipse's palette (black, white and grays; only artwork carries
-// color) in Story, Square and Wide sizes, dark or light, then copied to the
+// profile, a taste match with a friend, your taste map, and your lists. Cards
+// are drawn on a canvas in Eclipse's palette (black, white and grays; only
+// artwork, and a list's own tint, carries color) in Story, Square and Wide sizes, dark or light, then copied to the
 // clipboard or saved as a PNG. Artwork is fetched by the main process (see
 // src/main/share.js) so the canvas can always be exported. A Wrapped slide is
 // the exception: it is shared as it looks in the story, colors and all.
@@ -303,7 +303,7 @@ const Share = (() => {
     };
   }
 
-  /** Genre bars: length = albums rated, number = your average. */
+  /** Genre bars: length = how many albums, number = your average, or how many when there's none. */
   function barsBlock(rows, o) {
     const k = o.k; const size = 30 * k; const rowH = size * 1.85;
     const max = Math.max(1, ...rows.map((r) => r.count));
@@ -330,7 +330,7 @@ const Share = (() => {
           ctx.beginPath(); ctx.roundRect(barX, cy - bh / 2, Math.max(bh, (r.count / max) * barMax), bh, bh / 2); ctx.fill();
           ctx.fillStyle = theme.fg2;
           ctx.textAlign = 'right';
-          ctx.fillText(`${(r.avg / 2).toFixed(1)}★`, x + w, cy);
+          ctx.fillText(r.avg ? `${(r.avg / 2).toFixed(1)}★` : r.count.toLocaleString(), x + w, cy);
           ctx.restore();
         });
       },
@@ -350,11 +350,11 @@ const Share = (() => {
     };
   }
 
-  function heroBlock(hero, size) {
+  function heroBlock(hero, size, tall = size) {
     return {
       mt: 0, drop: 0,
-      measure: () => size,
-      draw(ctx, x, y, w, align, theme) { hero(ctx, align === 'center' ? x + (w - size) / 2 : x, y, size, theme); },
+      measure: () => tall,
+      draw(ctx, x, y, w, align, theme) { hero(ctx, align === 'center' ? x + (w - size) / 2 : x, y, size, theme, tall); },
     };
   }
 
@@ -425,41 +425,48 @@ const Share = (() => {
   };
 
   /**
-   * Covers for the map's records, best rated first, as address -> image. There
+   * Covers for the map or a list, most wanted first, as address -> image. There
    * can be hundreds, so only the first ones are fetched, and the card doesn't
    * wait long for slow ones: those records show their album's first letter.
    */
-  let mapWaited = false; // slow covers keep loading behind the first card, so the next ones needn't wait as long
-  async function mapCovers(urls, most = 90) {
-    const ms = mapWaited ? 800 : 5000; mapWaited = true;
+  const waited = new Set(); // slow covers keep loading behind the first card of something, so its next ones needn't wait as long
+  async function manyCovers(what, urls, most = 90, patience = 5000) {
+    const ms = waited.has(what) ? 800 : patience; waited.add(what);
     const got = new Map(); const next = urls.slice(0, most);
     const lane = async () => { while (next.length) { const url = next.shift(); const img = await loadImage(url); if (img) got.set(url, img); } };
     await Promise.race([Promise.all(Array.from({ length: 8 }, lane)), new Promise((r) => setTimeout(r, ms))]);
     return got;
   }
 
-  /** Your taste map, rendered fresh. It is a night sky on the light card too: its covers would make no sense inverted. */
-  const mapHero = (covers, alone) => (ctx, x, y, size, theme) => {
-    const snap = App.views.map.snapshot(Math.round(size), covers, alone);
-    const r = size * 0.035;
+  /** A window on the night sky, on the light card too: covers on it would make no sense inverted. `paint(ctx)` draws in it, from its corner. */
+  function skyWindow(ctx, x, y, w, tall, theme, paint) {
+    const r = w * 0.035;
     ctx.save();
-    ctx.shadowColor = theme.shadow; ctx.shadowBlur = size * 0.1; ctx.shadowOffsetY = size * 0.03;
-    ctx.beginPath(); ctx.roundRect(x, y, size, size, r);
+    ctx.shadowColor = theme.shadow; ctx.shadowBlur = w * 0.1; ctx.shadowOffsetY = w * 0.03;
+    ctx.beginPath(); ctx.roundRect(x, y, w, tall, r);
     ctx.fillStyle = '#0d0d0d';
     ctx.fill();
     ctx.restore();
-    if (snap) {
-      ctx.save();
-      ctx.beginPath(); ctx.roundRect(x, y, size, size, r); ctx.clip();
-      ctx.drawImage(snap, x, y, size, size);
-      ctx.restore();
-    }
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(x, y, w, tall, r); ctx.clip();
+    ctx.translate(x, y);
+    paint(ctx);
+    ctx.restore();
     ctx.save();
     ctx.strokeStyle = theme.line;
-    ctx.lineWidth = Math.max(1, size * 0.003);
-    ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, size - 1, size - 1, r); ctx.stroke();
+    ctx.lineWidth = Math.max(1, w * 0.003);
+    ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, w - 1, tall - 1, r); ctx.stroke();
     ctx.restore();
+  }
+
+  /** Your taste map, rendered fresh. */
+  const mapHero = (covers, alone) => (ctx, x, y, size, theme) => {
+    const snap = App.views.map.snapshot(Math.round(size), covers, alone);
+    skyWindow(ctx, x, y, size, size, theme, (c) => { if (snap) c.drawImage(snap, 0, 0, size, size); });
   };
+
+  /** One of your lists, as it's arranged. */
+  const listHero = (list, covers) => (ctx, x, y, size, theme, tall) => skyWindow(ctx, x, y, size, tall, theme, (c) => list.paint(c, size, tall, covers));
 
   // ---------------------------------------------------------------------------
   // Subjects: what a card is about
@@ -629,7 +636,7 @@ const Share = (() => {
         const s = App.views.map.summary(alone);
         if (!s.charted) return null;
         const [first, ...rest] = s.top;
-        const covers = await mapCovers(s.covers);
+        const covers = await manyCovers('map', s.covers);
         return {
           fileName: 'My taste map',
           eyebrow: 'My taste map',
@@ -646,6 +653,50 @@ const Share = (() => {
                 { value: s.genres.toLocaleString(), label: 'genres' },
               ], { k, mt: 44 * k, drop: 2 }),
               s.compareName && textBlock(`Ringed in white: albums ${s.compareName} has too`, { size: 26 * k, color: 'fg3', mt: 28 * k, drop: 4 }),
+            ];
+          },
+        };
+      },
+    },
+
+    list: {
+      title: 'Share a list',
+      unavailable(opts) {
+        const list = Lists.forCard(opts.id);
+        if (!list) return 'That list isn’t there any more.';
+        return list.empty ? 'Put something on this list to share it.' : '';
+      },
+      head(opts) {
+        const list = Lists.forCard(opts.id);
+        return { title: list.title || 'Untitled list', sub: list.count };
+      },
+      /** `plain`: without its stats, so the picture has the room. `note`: with what you wrote about it. */
+      async prepare({ id, plain, note }) {
+        const list = Lists.forCard(id);
+        if (!list || list.empty) return null;
+        const [covers, res] = await Promise.all([manyCovers(`list:${id}`, list.covers, 300, 8000), plain ? null : eclipse.lists.stats(id, '').catch(() => null)]);
+        const s = res && res.ok && res.stats.albums + res.stats.songs > 0 ? res.stats : null;
+        const counted = s && (!s.songs ? 'album' : !s.albums ? 'song' : 'record');
+        // As tall as the list is for its width, within what each format has room for.
+        const room = s ? { story: [888, 560, 900], square: [936, 460, 540], wide: [600, 518, 518] } : { story: [1000, 600, 1240], square: [936, 460, 660], wide: [700, 518, 518] };
+        return {
+          fileName: list.title || 'My list',
+          eyebrow: 'My list',
+          backdrop: null,
+          hero: listHero(list, covers),
+          heroSize: (format) => { const [w, least, most] = room[format]; return [w, Math.round(Math.max(least, Math.min(most, w / list.shape)))]; },
+          blocks: (t) => {
+            const k = t.k;
+            return [
+              textBlock(list.title || 'My list', { size: 68 * k, weight: 400, family: DISPLAY, lines: t.align === 'left' ? 3 : 2, lh: 1.12, mt: t.gapHero * 0.75 }),
+              note && list.note.trim() && textBlock(list.note.trim(), { size: 32 * k, lh: 1.4, lines: t.reviewLines, color: 'fg2', mt: 18 * k, drop: 1 }),
+              s && statsBlock([
+                { value: (s.albums + s.songs).toLocaleString(), label: counted === 'record' ? 'albums and songs' : s.albums + s.songs === 1 ? counted : `${counted}s` },
+                s.yours.rated > 0 && { value: `${(s.yours.average / 2).toFixed(1)}★`, label: 'my average' },
+                { value: s.artists.toLocaleString(), label: s.artists === 1 ? 'artist' : 'artists' },
+              ].filter(Boolean), { k, mt: 40 * k, drop: 2 }),
+              s && s.genres.length > 0 && textBlock('Genres', { size: 27 * k, weight: 500, color: 'fg3', mt: 44 * k, drop: 3, group: 'genres' }),
+              s && s.genres.length > 0 && barsBlock(s.genres.slice(0, 3).map(([name, count]) => ({ name, count })), { k, mt: 12 * k, drop: 3, group: 'genres' }),
             ];
           },
         };
@@ -728,20 +779,21 @@ const Share = (() => {
 
     if (formatKey === 'wide') {
       const hs = H - 2 * pad;
-      if (!spec.backdrop) drawCorona(ctx, pad + hs / 2, pad + hs / 2, hs * 0.75, theme, 0.07);
-      spec.hero(ctx, pad, pad, hs, theme);
-      const x = pad + hs + 56;
+      const wide = spec.heroSize ? spec.heroSize(formatKey)[0] : hs;
+      if (!spec.backdrop) drawCorona(ctx, pad + wide / 2, pad + hs / 2, wide * 0.75, theme, 0.07);
+      spec.hero(ctx, pad, pad, wide, theme, hs);
+      const x = pad + wide + 56;
       const w = W - x - pad;
       drawBrand(ctx, x, pad, k, theme);
       drawEyebrow(ctx, spec.eyebrow, W - pad, pad + 20 * k, k, theme, 'right');
       const top = pad + 40 * k + 28;
       stack(ctx, blocks, { x, y: top, w, h: H - pad - top }, 'left', theme);
     } else {
-      const heroSize = Math.round(t.hero * ((spec.heroScale && spec.heroScale[formatKey]) || 1));
-      const hero = heroBlock((c, x, y, size, th) => {
-        if (!spec.backdrop) drawCorona(c, x + size / 2, y + size / 2, size * 0.85, th, 0.08);
-        spec.hero(c, x, y, size, th);
-      }, heroSize);
+      const square = Math.round(t.hero * ((spec.heroScale && spec.heroScale[formatKey]) || 1));
+      const hero = heroBlock((c, x, y, size, th, tall) => {
+        if (!spec.backdrop) drawCorona(c, x + size / 2, y + tall / 2, Math.max(size, tall) * 0.85, th, 0.08);
+        spec.hero(c, x, y, size, th, tall);
+      }, ...(spec.heroSize ? spec.heroSize(formatKey) : [square]));
       if (formatKey === 'story') {
         drawEyebrow(ctx, spec.eyebrow, W / 2, pad + 20, k, theme, 'center');
         drawBrand(ctx, W / 2, H - pad - 40 * k, k, theme, 'center');
@@ -860,6 +912,18 @@ const Share = (() => {
         h('span', {}, h('span', { text: 'Include your review' }),
           h('span', { class: 'share-hint', text: hasReview ? 'Reviews are private unless you add them here.' : 'This album has no review.' })));
     }
+    if (kind === 'list') {
+      const hasNote = Boolean(Lists.forCard(opts.id).note.trim());
+      const tick = (on, off, text, hint, pick) => {
+        const box = h('input', { type: 'checkbox', checked: on, disabled: off });
+        box.addEventListener('change', () => { pick(box.checked); redraw(); });
+        return h('label', { class: 'share-check' }, box, h('span', {}, h('span', { text }), h('span', { class: 'share-hint', text: hint })));
+      };
+      return [
+        tick(!opts.plain, false, 'Include its stats', 'Without them, the list has more room.', (on) => { opts.plain = !on; }),
+        tick(false, !hasNote, 'Include what it’s about', hasNote ? 'What you wrote under Stats.' : 'Nothing is written about this list yet.', (on) => { opts.note = on; }),
+      ];
+    }
     if (kind === 'profile' || kind === 'compare') {
       const input = h('input', { class: 'text-input', value: prefs.name || '', placeholder: kind === 'profile' ? 'My taste' : 'You', maxlength: '40', 'aria-label': 'Your name on the card' });
       const later = (() => { let t = null; return () => { clearTimeout(t); t = setTimeout(redraw, 250); }; })();
@@ -897,7 +961,7 @@ const Share = (() => {
     setTimeout(() => { if (button.isConnected) button.textContent = original; }, 1600);
   }
 
-  /** Open the share sheet. kind: 'album' ({ id }), 'profile', 'compare' ({ profileId }), 'map' or 'wrapped' ({ year, scene, label }). */
+  /** Open the share sheet. kind: 'album' ({ id }), 'profile', 'compare' ({ profileId }), 'map', 'list' ({ id }) or 'wrapped' ({ year, scene, label }). */
   function open(kind, opts = {}) {
     const subject = SUBJECTS[kind];
     if (!subject) return false;
@@ -981,7 +1045,7 @@ const Share = (() => {
     if (!sheet.open) sheet.showModal();
     stageObserver.disconnect();
     stageObserver.observe(stage);
-    (sendBtn || copyBtn).focus();
+    (sendBtn || copyBtn).focus({ preventScroll: true }); // on a phone the sheet scrolls, and the card at its top comes first
     redraw();
     return true;
   }
@@ -998,7 +1062,7 @@ const Share = (() => {
   }
 
   return {
-    open, button, icon, render, unavailable: (kind, opts = {}) => SUBJECTS[kind].unavailable(opts), FORMATS, THEMES,
+    open, button, icon, render, wrapLines, DISPLAY, TEXT, unavailable: (kind, opts = {}) => SUBJECTS[kind].unavailable(opts), FORMATS, THEMES,
     /** The name you put on your cards, or ''. */
     name: () => String(prefs.name || '').trim(),
   };

@@ -132,7 +132,7 @@ fn key_parts(key: str) -> (str, str, str) {
 }
 
 /// What a part says once the thing it was about is gone.
-pub fn empty_part(kind: str, part: str) -> str { if kind == "album" && part == "gone" { GONE.clone() } else if kind == "profile" { "null" } else { "[]" } }
+pub fn empty_part(kind: str, part: str) -> str { if kind == "album" && part == "gone" { GONE.clone() } else if kind == "profile" || kind == "list" { "null" } else { "[]" } }
 
 fn stamp(t: f64, m: str, waiting: bool) -> Val { list([n(t), s(m), n(if waiting { 1.0 } else { 0.0 })]) }
 

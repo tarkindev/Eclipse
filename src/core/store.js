@@ -62,7 +62,7 @@ class Store extends EventEmitter {
   constructor() {
     super();
     this.name = 'library.json';
-    this.data = { version: 1, albums: {}, profiles: {} };
+    this.data = { version: 1, albums: {}, profiles: {}, lists: {} };
     this.saveTimer = null;
     this.changeTimer = null;
     this.unrated = null; // the last rating given, for undoRating: { id, was, now }
@@ -76,6 +76,7 @@ class Store extends EventEmitter {
       if (raw && typeof raw === 'object') {
         this.data.albums = raw.albums && typeof raw.albums === 'object' ? raw.albums : {};
         this.data.profiles = raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {};
+        this.data.lists = raw.lists && typeof raw.lists === 'object' ? raw.lists : {};
         const albums = this.albums();
         blood.call('lib.upgradeAll', albums).forEach((next, i) => become(albums[i], next));
       }
@@ -93,6 +94,7 @@ class Store extends EventEmitter {
     return {
       albums: albums.map((a) => ({ ...a, files: undefined, trackScores: more[a.id].scores || [], sources: more[a.id].sources })),
       profiles: Object.values(this.data.profiles),
+      lists: Object.values(this.data.lists),
     };
   }
 
@@ -315,6 +317,7 @@ class Store extends EventEmitter {
     if (!dup) return a.id;
     change('lib.fold', dup, a);
     delete this.data.albums[a.id];
+    for (const l of Object.values(this.data.lists)) for (const it of l.items) if (it.a && it.a.id === a.id) it.a.id = dup.id;
     return dup.id;
   }
 
@@ -514,10 +517,54 @@ class Store extends EventEmitter {
     this.changed();
   }
 
+  // -------------------------------------------------------------------------
+  // Lists: canvases of albums and songs (blood/lists.blood says what one holds)
+  // -------------------------------------------------------------------------
+  /** The library's entry for an album a list remembers, or null. */
+  entryOf(a) { return this.data.albums[a.id] || this.find(a); }
+
+  /**
+   * Keep a list, whole: a new one (no id), a changed one, or one brought back
+   * after it was deleted. An album in the library is remembered as it is now,
+   * so the list can still show it if it leaves, and to friends. Returns the
+   * list as it is kept.
+   */
+  putList(raw) {
+    const now = Date.now();
+    const id = /^[a-z0-9]{1,24}$/.test((raw && raw.id) || '') ? raw.id : newId();
+    const items = (Array.isArray(raw && raw.items) ? raw.items : []).map((it) => {
+      const a = it && it.a && typeof it.a === 'object' ? this.entryOf(it.a) : null;
+      if (!a) return it;
+      // A picture kept on this device can't be shown anywhere else; the one found for the album can.
+      return { ...it, a: { id: a.id, key: a.key, mbid: a.mbid, title: a.title, artist: a.artist, year: a.year, image: httpsLink(a.image) || httpsLink(a.autoImage), genres: a.genres } };
+    });
+    const list = blood.call('lists.clean', { ...raw, items, createdAt: (raw && raw.createdAt) || now, updatedAt: now }, id);
+    this.data.lists[id] = list;
+    this.changed();
+    return list;
+  }
+
+  /** Delete a list. Returns it, to be brought back with `putList`. */
+  removeList(id) {
+    const list = this.data.lists[id];
+    if (!list) return null;
+    delete this.data.lists[id];
+    this.changed();
+    return list;
+  }
+
+  /** A list as another device has it (null: deleted there). */
+  putListSynced(id, list) {
+    if (list && typeof list === 'object' && Array.isArray(list.items)) this.data.lists[id] = blood.call('lists.clean', list, id);
+    else delete this.data.lists[id];
+    this.changed();
+  }
+
   /** Empty the library on this device (signing out without keeping it). */
   forget() {
     this.data.albums = {};
     this.data.profiles = {};
+    this.data.lists = {};
     this.changed();
     this.flush();
   }

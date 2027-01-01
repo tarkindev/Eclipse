@@ -1,7 +1,7 @@
 /* ==========================================================================
    Eclipse: an orbital system. Albums are records, records are bodies, songs
    are their orbits. Black, white and grays only; the one source of color is
-   cover art (and Wrapped, which has its own night palette further down).
+   cover art, and the tint a list can take from it (and Wrapped, which has its own night palette further down).
    ========================================================================== */
 
 /* Eclipse Display is drawn for this app by scripts/build-font.js (npm run font).
@@ -1042,6 +1042,171 @@ button.stack-title:hover { text-decoration: underline; text-underline-offset: 3p
 .rank { color: var(--color-text-tertiary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .artist-name { font-size: var(--text-sm); font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .versus { font-size: var(--text-sm); white-space: nowrap; }
+
+/* ==========================================================================
+   Lists: canvases of albums and songs (lists.js). The one place besides cover
+   art with color in it: a list can take a tint from its own covers.
+   ========================================================================== */
+.view-lists { padding-bottom: var(--space-7); }
+.view-lists:has(.list-room:not([hidden])) { padding: 0; overflow: hidden; }
+.list-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-6) var(--space-5); }
+.list-card { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; border-radius: var(--radius-sm); }
+.list-card strong { overflow: hidden; margin-top: var(--space-2); font-family: var(--font-display); font-size: 22px; font-weight: 400; line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; }
+.list-card > span { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.list-mini { position: relative; overflow: hidden; width: 100%; aspect-ratio: 4 / 3; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--color-separator); pointer-events: none; }
+.list-mini::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--color-separator); transition: box-shadow var(--dur-fast) var(--ease-spring); }
+.list-card:hover .list-mini::after { box-shadow: inset 0 0 0 1px var(--color-focus); }
+.list-from { margin-top: var(--space-7); }
+.list-from > span:first-child { display: flex; align-items: center; gap: var(--space-3); }
+
+/* Behind a list: its tint, as light from the middle, under its stars or dots. */
+.list-stage, .list-mini, .sky-picks i { background-color: var(--color-bg); }
+.list-stage::before, .list-mini::before { content: ""; position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse 90% 85% at 50% 45%, color-mix(in oklab, var(--tint) 46%, var(--color-bg)), color-mix(in oklab, var(--tint) 15%, var(--color-bg)) 75%); transition: opacity var(--dur-slow) var(--ease-standard); mix-blend-mode: lighten; pointer-events: none; }
+:is(.list-stage, .list-mini)[data-tint]::before { opacity: 1; }
+[data-sky="stars"] {
+  background-image:
+    radial-gradient(circle at 42px 61px, rgba(255, 255, 255, 0.55) 0 0.8px, transparent 1.3px), radial-gradient(circle at 211px 24px, rgba(255, 255, 255, 0.28) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 318px 143px, rgba(255, 255, 255, 0.42) 0 0.8px, transparent 1.3px), radial-gradient(circle at 128px 196px, rgba(255, 255, 255, 0.24) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 73px 307px, rgba(255, 255, 255, 0.36) 0 0.7px, transparent 1.2px), radial-gradient(circle at 262px 281px, rgba(255, 255, 255, 0.6) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 367px 338px, rgba(255, 255, 255, 0.22) 0 0.7px, transparent 1.2px), radial-gradient(circle at 181px 366px, rgba(255, 255, 255, 0.3) 0 0.7px, transparent 1.2px);
+  background-size: 397px 397px;
+}
+[data-sky="grid"] { background-image: radial-gradient(circle at 1.5px 1.5px, rgba(255, 255, 255, 0.24) 0 0.8px, transparent 1.3px); background-size: 48px 48px; }
+
+/* What's on one. Everything hangs from its middle, so turning and sizing happen about it. */
+.list-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.list-orbits { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.it { position: absolute; left: 0; top: 0; width: 0; height: 0; outline: none; }
+.list-world[data-easing] .it { transition: transform var(--dur-slow) var(--ease-spring); }
+.list-world[data-lit] .it { opacity: 0.13; }
+.list-world .it { transition: opacity var(--dur-base) var(--ease-standard); }
+.list-world[data-lit] .it.is-lit { opacity: 1; }
+.it-art { position: absolute; left: calc(var(--s) / -2); top: calc(var(--s) / -2); width: var(--s); height: var(--s); }
+.it-art .cover { width: 100%; box-shadow: 0 calc(var(--s) * 0.03) calc(var(--s) * 0.12) rgba(0, 0, 0, 0.5); }
+.it-art .cover-letter { font-size: calc(var(--s) * 0.24); }
+.it-art .disc { /* grooves as wide as the record is big: at any size they stay lines */
+  left: 17%; top: 2%; width: 96%;
+  background: repeating-radial-gradient(circle, transparent 0, rgba(255, 255, 255, 0.11) calc(var(--s) * 0.012), transparent calc(var(--s) * 0.024)), var(--color-umbra);
+}
+.it-art.is-record .disc { inset: 0; width: 100%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3), 0 calc(var(--s) * 0.03) calc(var(--s) * 0.12) rgba(0, 0, 0, 0.5); }
+.it-art.is-record .cover { position: absolute; left: 14%; top: 14%; width: 72%; border-radius: 50%; box-shadow: none; }
+.it-art.is-record::after { content: ""; position: absolute; left: 48.5%; top: 48.5%; width: 3%; height: 3%; border-radius: 50%; background: var(--color-bg); }
+.it-name { position: absolute; left: calc(var(--s) * -0.55); top: calc(var(--s) / 2 + 6px); display: flex; flex-direction: column; width: calc(var(--s) * 1.1); font-size: calc(var(--s) * 0.085); line-height: 1.25; text-align: center; text-wrap: balance; }
+.it-name strong { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; }
+.it-name span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: rgba(255, 255, 255, 0.62); }
+.it-text { position: absolute; width: max-content; max-width: 20em; transform: translate(-50%, -50%); font-family: var(--font-display); font-size: var(--s); line-height: 1.2; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; color: var(--color-text); }
+.it-text.is-plain { font-family: var(--font); }
+.it-text.is-soft { color: rgba(255, 255, 255, 0.5); }
+.it-text[contenteditable] { user-select: text; -webkit-user-select: text; cursor: text; min-width: 0.4em; box-shadow: 0 0 0 0.1em transparent, 0 0.16em 0 -0.1em var(--color-focus); }
+.it-ink { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.it-hit { pointer-events: stroke; stroke: transparent; }
+.it:focus-visible:not(.is-chosen) :is(.it-art, .it-text) { outline: 2px solid var(--color-focus); outline-offset: 5px; }
+.it:focus-visible .it-ink > :last-child { stroke: var(--color-light); stroke-width: 3; }
+
+/* An open list */
+.list-room { position: relative; height: 100%; overflow: hidden; }
+.list-stage { position: absolute; inset: 0; overflow: hidden; outline: none; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.list-stage[data-over] { cursor: pointer; }
+.list-stage[data-moving] { cursor: grabbing; }
+.list-stage[data-tool]:not([data-tool=""]), .list-stage[data-tool]:not([data-tool=""]) .it { cursor: crosshair; }
+.list-room[data-arranging] .it { cursor: move; }
+.list-room[data-arranging] .it-ink .it-hit { cursor: move; }
+.list-none { position: absolute; left: 0; right: 0; top: 46%; text-align: center; color: var(--color-text-secondary); pointer-events: none; }
+.list-room[data-panel] .list-none { right: 332px; }
+
+.list-top { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-3) var(--gutter) 0 14px; pointer-events: none; }
+.list-top > * { pointer-events: auto; }
+.list-top::before { content: ""; position: absolute; z-index: -1; inset: 0 0 -26px; background: linear-gradient(rgba(13, 13, 13, 0.82), rgba(13, 13, 13, 0)); pointer-events: none; }
+.list-back { flex: none; margin-top: 4px; }
+.list-words { flex: 1 1 0; min-width: 0; pointer-events: none; }
+.list-title { display: block; width: min(560px, 100%); padding: 0 4px; margin-left: -4px; border: 0; border-radius: var(--radius-md); background: none; outline: none; font-family: var(--font-display); font-size: 34px; line-height: 1.25; text-overflow: ellipsis; pointer-events: auto; transition: background var(--dur-fast) var(--ease-spring); }
+.list-title:not([readonly]):hover { background: var(--color-fill); }
+.list-title:not([readonly]):focus { background: var(--color-fill-hover); }
+.list-title[readonly] { cursor: default; }
+.list-title::placeholder { color: var(--color-text-tertiary); }
+.list-sub { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.list-actions { display: flex; flex: none; gap: var(--space-2); margin-top: 5px; }
+.list-actions .button { background-color: rgba(13, 13, 13, 0.6); }
+.list-actions .button-primary { background-color: var(--color-light); }
+.list-actions .button[aria-pressed="true"], .list-tools .button[aria-pressed="true"] { background-color: var(--color-fill-active); }
+.list-share i { width: 8px; height: 8px; border: 1px solid var(--color-text-secondary); border-radius: 50%; }
+.list-share[aria-checked="true"] i { border-color: var(--color-light); background: var(--color-light); }
+
+.list-zoom { position: absolute; left: var(--gutter); bottom: var(--space-4); display: flex; flex-direction: column; gap: 2px; padding: 3px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: rgba(13, 13, 13, 0.72); }
+.list-zoom .icon-button { width: 30px; height: 30px; }
+.list-low { position: absolute; left: 76px; right: 76px; bottom: var(--space-4); display: flex; flex-direction: column; align-items: center; gap: var(--space-2); pointer-events: none; }
+.list-room[data-panel] .list-low { right: 332px; }
+.list-tools { display: flex; align-items: center; gap: 2px; max-width: 100%; padding: 4px; border: 1px solid var(--color-line); border-radius: 22px; background: var(--color-sheet); box-shadow: var(--shadow-raised); pointer-events: auto; }
+.list-tool { display: inline-flex; flex: none; align-items: center; gap: 7px; height: 34px; padding: 0 11px; border-radius: var(--radius-pill); font-size: var(--text-sm); color: var(--color-text); transition: background var(--dur-fast) var(--ease-spring); }
+.list-tool:hover:not(:disabled) { background: var(--color-fill-hover); }
+.list-tool[aria-pressed="true"] { background: var(--color-light); color: var(--color-umbra); }
+.list-tool:disabled { opacity: 0.3; }
+.list-gap { flex: none; width: 1px; height: 20px; margin: 0 5px; background: var(--color-line); }
+.list-picked { flex-wrap: wrap; justify-content: center; gap: 6px; padding: 7px 10px; }
+.list-picked .seg-item { height: 22px; padding: 0 10px; font-size: 13px; }
+
+/* What's selected: a frame with a handle at each corner for its size, and one above to turn it. */
+.list-frame { position: absolute; left: 0; top: 0; border: 1px solid var(--color-light); pointer-events: none; }
+.grip { position: absolute; width: 11px; height: 11px; border: 1px solid var(--color-umbra); border-radius: 50%; background: var(--color-light); pointer-events: auto; touch-action: none; }
+.grip::before { content: ""; position: absolute; inset: -9px; border-radius: 50%; }
+.grip-nw { left: -6px; top: -6px; cursor: nwse-resize; } .grip-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.grip-ne { right: -6px; top: -6px; cursor: nesw-resize; } .grip-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.grip-turn { left: calc(50% - 6px); top: -30px; cursor: grab; }
+.grip-turn::after { content: ""; position: absolute; left: 4px; top: 10px; width: 1px; height: 18px; background: var(--color-light); }
+.list-lasso { position: absolute; left: 0; top: 0; border: 1px dashed var(--color-focus); background: var(--color-fill); pointer-events: none; }
+
+/* Beside it: its stats, music to add, how it looks */
+.list-panel { position: absolute; top: 84px; right: var(--space-4); bottom: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); width: 300px; padding: var(--space-3) var(--space-4) var(--space-5); overflow: hidden auto; border: 1px solid var(--color-line); border-radius: var(--radius-xl); background: rgba(20, 20, 20, 0.94); user-select: text; }
+.list-panel > * { flex: none; }
+.list-panel-head { display: flex; align-items: center; justify-content: space-between; margin: 0 -8px -6px 0; }
+.list-panel-head h2 { font-family: var(--font-display); font-size: 22px; font-weight: 400; }
+.list-panel section { display: flex; flex-direction: column; gap: var(--space-2); }
+.list-panel textarea.list-note { min-height: 62px; }
+p.list-note { white-space: pre-wrap; line-height: 1.5; font-size: var(--text-sm); color: var(--color-text-secondary); }
+.list-mean { display: flex; align-items: baseline; gap: var(--space-2); }
+.list-mean strong { font-family: var(--font-display); font-size: 34px; font-weight: 400; line-height: 1.1; }
+.list-mean span { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.list-spread { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.list-spread > span { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 62px; }
+.list-spread i { width: 3px; min-height: 1px; border-radius: 2px; background: rgba(255, 255, 255, 0.82); }
+.list-spread small { height: 16px; margin-top: 4px; font-size: var(--text-xs); color: var(--color-text-tertiary); }
+.list-best { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.list-best button { border-radius: var(--radius-sm); }
+.list-best .cover-letter { font-size: 18px; }
+.list-facts { display: flex; }
+.list-panel .fact strong { font-size: 20px; }
+.list-panel .bar-row { width: calc(100% + 16px); margin: 0 -8px; padding: 0 8px; grid-template-columns: minmax(80px, 42%) 1fr 26px; border-radius: var(--radius-pill); text-align: left; }
+.list-panel .bar-row:hover { background: var(--color-fill); }
+.list-panel .bar-row[aria-pressed="true"] { background: var(--color-fill-active); }
+.list-panel .bar-row[aria-pressed="true"] :is(.bar-fill, .bar-fill::after) { background: var(--color-light); }
+.list-panel .text-input { width: 100%; }
+.list-panel > .seg { align-self: flex-start; }
+.list-found { display: flex; flex-direction: column; gap: var(--space-4); }
+.list-row { display: flex; align-items: center; gap: 2px; }
+.list-row .mini-album { flex: 1; min-width: 0; width: auto; margin-right: 0; }
+.list-row .result-title { font-size: var(--text-sm); }
+.list-row .result-sub { font-size: var(--text-xs); }
+.list-found .result-add { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 50%; }
+.list-found [aria-pressed="true"] .result-add { border-color: var(--color-light); background: var(--color-light); color: var(--color-umbra); }
+.list-songs { padding: 0 0 var(--space-2) 44px; }
+.list-songs li button { display: flex; justify-content: space-between; gap: var(--space-2); width: 100%; padding: 4px 8px; border-radius: var(--radius-md); font-size: var(--text-sm); text-align: left; color: var(--color-text-secondary); }
+.list-songs li button:hover { background: var(--color-fill); color: var(--color-text); }
+.list-songs [aria-pressed="true"] { color: var(--color-text); }
+.list-songs i { font-style: normal; }
+.sky-picks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sky-picks button { display: flex; flex-direction: column; align-items: center; gap: 5px; border-radius: var(--radius-lg); font-size: var(--text-xs); color: var(--color-text-secondary); }
+.sky-picks i { width: 100%; aspect-ratio: 1; border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--color-line); }
+.sky-picks i[data-sky="stars"] { background-size: auto; background-image: radial-gradient(circle at 24% 30%, rgba(255, 255, 255, 0.8) 0 0.9px, transparent 1.4px), radial-gradient(circle at 68% 20%, rgba(255, 255, 255, 0.45) 0 0.8px, transparent 1.3px), radial-gradient(circle at 80% 62%, rgba(255, 255, 255, 0.75) 0 0.9px, transparent 1.4px), radial-gradient(circle at 42% 78%, rgba(255, 255, 255, 0.5) 0 0.8px, transparent 1.3px), radial-gradient(circle at 50% 48%, rgba(255, 255, 255, 0.35) 0 0.7px, transparent 1.2px); }
+.sky-picks i[data-sky="grid"] { background-size: 11px 11px; }
+.sky-picks i[data-sky="orbits"] { background-image: radial-gradient(circle, transparent 0 11px, rgba(255, 255, 255, 0.3) 11.5px 12px, transparent 12.5px 21px, rgba(255, 255, 255, 0.3) 21.5px 22px, transparent 22.5px); }
+.sky-picks [aria-checked="true"] { color: var(--color-text); }
+.sky-picks [aria-checked="true"] i { box-shadow: inset 0 0 0 2px var(--color-light); }
+.swatches { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.swatch { width: 32px; height: 32px; border: 1px solid var(--color-line); border-radius: 50%; background: var(--swatch, linear-gradient(135deg, transparent 47%, var(--color-text-tertiary) 48% 52%, transparent 53%)); }
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-sheet), 0 0 0 4px var(--color-light); }
+.list-danger { flex-direction: row !important; padding-top: var(--space-4); border-top: 1px solid var(--color-separator); }
+.friend-lists { display: flex; flex-direction: column; gap: var(--space-2); }
+button.chip:hover { border-color: var(--color-focus); background: var(--color-fill); }
 
 /* ==========================================================================
    Settings: a plain page over the space, its parts listed down the side

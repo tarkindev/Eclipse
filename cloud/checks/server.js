@@ -160,11 +160,30 @@ const jsonOf = async (res) => ({ status: res.status, ...(await res.json().catch(
   const newer = await albumsOf(o, fid, shown.rev);
   check('a changed rating comes alone', newer.items.length === 1 && newer.items[0][1] === 'rating' && newer.items[0][3].rating === 7 && newer.rev > shown.rev, JSON.stringify(newer));
 
+  // Lists: private until they're shared, and then only what a list is
+  const aList = (shared, more = {}) => JSON.stringify({ id: 'l1', title: 'Night drives', note: 'for the road', shared, tint: '#AABBCC', secret: 'x', items: [
+    { id: 'i1', kind: 'album', x: 10, y: 20, s: 200, r: 5, look: 'record', named: true, rating: 9, a: { id: 'fa1', title: 'Shown', artist: 'Someone', year: 2020, image: 'eclipse-cover://local/aaaaaaaaaaaaaaaaaaaaaaaa.jpg', review: 'for my eyes only', genres: [{ name: 'trap', w: 1 }] } },
+    { id: 'i2', kind: 'text', x: 0, y: 0, s: 30, text: 'two\nlines' },
+    { id: 'i3', kind: 'script', x: 0, y: 0 }], ...more });
+  const listsOf = async (who) => (await jsonOf(await who(`/api/friends/${fid}/albums?after=${newer.rev}`))).lists;
+  await send(f, '/api/sync', { items: [['list', 'l1', 'all', Date.now(), aList(false)], ['list', 'l2', 'all', Date.now(), 'not even json'], ['list', 'l3', 'all', Date.now(), 'null']] });
+  const hidden = await o(`/api/friends/${fid}/albums?after=0`);
+  check('a friend isn’t told of a list that isn’t shared', (await listsOf(o)).length === 0 && !/Night drives|l1/.test(await hidden.text()) && (await o(`/api/friends/${fid}/lists/l1`)).status === 404);
+  await send(f, '/api/sync', { items: [['list', 'l1', 'all', Date.now() + 5, aList(true)]] });
+  const index = await listsOf(o);
+  const got1 = await jsonOf(await o(`/api/friends/${fid}/lists/l1`));
+  check('shared, they are', index.length === 1 && index[0][0] === 'l1' && got1.rev === index[0][1] && got1.list.title === 'Night drives' && got1.list.tint === '#aabbcc' && got1.list.items.length === 2 && got1.list.items[1].text === 'two\nlines', JSON.stringify(got1));
+  check('with nothing but what a list is', !/eyes only|secret|rating|eclipse-cover|shared/.test(JSON.stringify(got1)) && got1.list.items[0].a.genres[0].name === 'trap');
+  await send(f, '/api/sync', { items: [['list', 'l1', 'all', Date.now() + 10, aList(false)]] });
+  check('and not once it’s private again', (await listsOf(o)).length === 0 && (await o(`/api/friends/${fid}/lists/l1`)).status === 404);
+  await send(f, '/api/sync', { items: [['list', 'l1', 'all', Date.now() + 15, aList(true)]] });
+
   const inv2 = (await jsonOf(await o('/api/invites', { method: 'POST' }))).invites.find((i) => i.code).code;
   const third = await appSignIn(`Third-${run}`, inv2);
   const th = as(third.token);
   const tid = (await jsonOf(await th('/api/account'))).account.id;
   check('someone who isn’t their friend sees nothing of them', (await th(`/api/friends/${fid}/albums?after=0`)).status === 404);
+  check('nor any list of theirs', (await th(`/api/friends/${fid}/lists/l1`)).status === 404);
   const link1 = (await jsonOf(await send(th, '/api/friends/link', {}))).link;
   check('anyone can make a friend link', typeof link1 === 'string' && link1.length >= 10);
   const whoseLink = await jsonOf(await f(`/api/friends/link/${link1}`));

@@ -29,6 +29,7 @@ const { Account } = require('./account');
 const { Friends } = require('./friends');
 const { DiscordShare } = require('./discordshare');
 const { Elsewhere } = require('./elsewhere');
+const { statsOf } = require('./lists');
 const previews = require('./previews');
 const playback = require('./playback');
 
@@ -653,9 +654,11 @@ function preview(parsed) {
 function registerHandlers() {
   const MUSIC_FILTERS = [{ name: 'Music files', extensions: musicFiles.EXTENSIONS }, { name: 'All files', extensions: ['*'] }];
 
-  handle('library:get', () => store.snapshot());
+  let shown = null; // the library as the window last got it
+  handle('library:get', () => (shown = store.snapshot()));
   store.on('change', () => {
-    send('library:changed', store.snapshot());
+    shown = store.snapshot();
+    send('library:changed', shown);
     // A song added (or removed) while it plays changes what the player's state means.
     // Something Eclipse was playing itself may be gone from the library.
     if (internal && !store.data.albums[internal.albumId || internal.singleId]) { internal = null; send('playback:command', { action: 'stop' }); pushNow(); }
@@ -886,6 +889,16 @@ function registerHandlers() {
     if (existing) return { ok: true, id: existing.id };
     const found = await mb.findAlbum(artist, title, true);
     return { ok: true, id: store.add(found ? { ...found, enriched: true } : { artist, title }, 'now-playing') };
+  });
+
+  // Lists: keep one whole (and bring back one just deleted), delete one, and count one up. `of` is the friend whose it is, or ''.
+  handle('lists:save', (list) => ({ ok: true, list: store.putList(list && typeof list === 'object' ? list : {}) }));
+  handle('lists:remove', (id) => { const list = store.removeList(String(id)); return { ok: Boolean(list), list }; });
+  handle('lists:stats', (id, of) => {
+    const list = of ? friends.list(String(of), String(id)) : store.data.lists[String(id)];
+    if (!list) return { ok: false };
+    const stats = statsOf(list, { shown: (shown || (shown = store.snapshot())).albums, entry: (a) => store.entryOf(a), plays: (...q) => plays.ask(...q), theirs: of ? friends.data.list[String(of)].albums : null });
+    return { ok: true, stats };
   });
 
   // What Home is built from besides the library: how often each album has been

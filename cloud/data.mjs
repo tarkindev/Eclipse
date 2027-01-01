@@ -44,7 +44,7 @@ async function pull(env, who, url) {
   const fit = rows.results.slice(0, rule('site.fit', rows.results.map((r) => (r.v == null ? null : r.n))));
   const items = fit.map((r) => (r.v == null ? [r.kind, r.id, r.part, r.t, null, r.n] : [r.kind, r.id, r.part, r.t, r.v]));
   const rev = fit.length ? fit[fit.length - 1].rev : since;
-  return json({ now: Date.now(), rev, more: items.length < rows.results.length, items });
+  return json({ now: Date.now(), rev, more: items.length < rows.results.length, items, lists: true }); // `lists`: this site keeps them; a device sends none to one that doesn't say so
 }
 
 /** POST /api/sync { items: [[kind, id, part, t, v], …] } */

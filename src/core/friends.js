@@ -7,8 +7,8 @@
 // other devices are playing, and whether a friend has changed anything. A
 // friend's albums are then fetched as they change and kept here, on this
 // device (friends.json), so they show at once and offline. Of a friend you
-// get their albums with ratings and genres, and the song they have on while
-// they share it. Nothing else of theirs is ever sent (cloud/friends.mjs).
+// get their albums with ratings and genres, the lists they chose to share,
+// and the song they have on while they share it. Nothing else of theirs is ever sent (cloud/friends.mjs).
 //
 // This device also says what it is playing, as it changes, for your other
 // devices and for your friends.
@@ -126,7 +126,7 @@ class Friends extends EventEmitter {
       let changed = this.take(live);
       for (const f of live.friends) {
         const mine = this.data.list[f.id];
-        if (mine.cursor === f.rev) continue;
+        if (mine.cursor === f.rev && mine.lists) continue;
         if (await this.fetchAlbums(f.id)) changed = true;
       }
       if (changed) { this.save(); this.emit('change'); }
@@ -180,12 +180,40 @@ class Friends extends EventEmitter {
         f.albums[album] = { ...(f.albums[album] || {}), ...what };
         any = true;
       }
+      if (!got.more) {
+        // Before the place in their changes is kept: if a list can't be fetched, all of this is asked for again.
+        if (await this.fetchLists(id, f, got.lists || [])) any = true;
+        if (this.data.list[id] !== f) return any;
+      }
       if (got.rev !== f.cursor) any = true;
       f.cursor = got.rev;
       more = Boolean(got.more);
     }
     if (any) this.stamp++;
     return any;
+  }
+
+  /** The lists a friend shares now, [id, rev] each: fetch those that changed, and drop any they no longer share. */
+  async fetchLists(id, f, now) {
+    const had = f.lists || {};
+    const lists = {};
+    let any = Object.keys(had).some((l) => !now.some(([x]) => x === l));
+    for (const [list, rev] of now) {
+      if (had[list] && had[list].rev === rev) { lists[list] = had[list]; continue; }
+      any = true;
+      try {
+        const got = await this.sync.ask(`/api/friends/${id}/lists/${encodeURIComponent(list)}`);
+        lists[list] = { rev: got.rev, list: got.list };
+      } catch (err) { if (err.status !== 404) throw err; } // they stopped sharing it just now
+    }
+    if (this.data.list[id] === f) f.lists = lists;
+    return any;
+  }
+
+  /** One of the lists a friend shares, or null. */
+  list(friend, id) {
+    const f = this.me && this.data.list[friend];
+    return (f && f.lists && f.lists[id] && f.lists[id].list) || null;
   }
 
   // -------------------------------------------------------------------------
@@ -222,12 +250,14 @@ class Friends extends EventEmitter {
   // What the window shows
   // -------------------------------------------------------------------------
 
-  /** Each friend as a profile, the way a saved profile is: their albums with ratings and genres. */
+  /** Each friend as a profile, the way a saved profile is: their albums with ratings and genres, and the lists they share. */
   profiles() {
     if (!this.me) return [];
     const on = {};
     for (const [id, p] of this.playing) on[id] = { title: p.title, artist: p.artist, album: p.album, image: this.artOf(id, p) };
-    return blood.call('friends.profiles', this.data.list, on);
+    const people = Object.fromEntries(Object.entries(this.data.list).map(([id, f]) => [id, { ...f, lists: undefined }]));
+    return blood.call('friends.profiles', people, on)
+      .map((p) => ({ ...p, lists: Object.values(this.data.list[p.friend].lists || {}).map((l) => l.list) }));
   }
 
   info() {
