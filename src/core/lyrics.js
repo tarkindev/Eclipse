@@ -20,7 +20,7 @@ const host = require('./host');
 const blood = require('./blood');
 const { readTags } = require('./tags');
 
-const AGENT = 'Eclipse/1.4 (music rating app)';
+const AGENT = 'Eclipse/1.5 (music rating app)';
 const NAME = 'lyrics.json';
 const SOURCES = { own: 'Your words', file: 'Your music file', beside: 'The .lrc file beside your music', lrclib: 'LRCLIB', ovh: 'lyrics.ovh' };
 const GAP_MS = 250;            // LRCLIB asks for a pause between requests
