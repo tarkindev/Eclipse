@@ -257,14 +257,8 @@ const App = {
     return this.albums.find((a) => a.key === k) || null;
   },
 
-  /** The library album a playing song (a media state) is from, if there is one. */
-  albumOf(s) {
-    // Only the main process can tell these: an unreleased single, or a song of an album you created.
-    const claimed = s.singleId || s.albumId;
-    const single = claimed ? this.byId.get(claimed) : null;
-    if (single || !s.album) return single || null;
-    return this.findByKey(s.artist, s.album) || (s.albumArtist ? this.findByKey(s.albumArtist, s.album) : null);
-  },
+  /** The library entry a playing song (a media state) is from, if there is one: the main process says which. */
+  albumOf(s) { return this.byId.get(s.singleId || s.albumId) || null; },
 };
 
 function renderEnrich({ pending, covers, tracks }) {

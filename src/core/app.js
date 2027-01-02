@@ -92,26 +92,22 @@ function playingCreated(s) {
   return guess && guess.song ? store.claimCreated({ track: guess.song, artist: guess.artist || s.artist, album: '' }) : null;
 }
 
-// A playing single (one you added, or the release the player names) whose song
-// is on an album in the library: that album, which it shows as instead.
-function playingSingleOnAlbum(s, claimed) {
-  if (!s || s.status !== 'active' || !s.title) return null;
-  const named = (artist) => (artist && s.album ? store.find({ artist, title: s.album }) : null);
-  const single = claimed || named(s.artist) || named(s.albumArtist);
-  return single && isSingle(single) ? store.albumOfSingle(single, [s.title, single.title]) : null;
-}
-
-// What a playing track is in the library when only the main process can tell:
-// an album its single's song is on, an unreleased single, or an album you created.
+// What a playing track is in the library: an album its single's song is on, an
+// unreleased single, an album you created, or the album the player names.
 function playingClaim(s) {
+  if (!s || s.status !== 'active' || !s.title) return null;
   const single = playingSingle(s);
-  const album = playingSingleOnAlbum(s, single);
+  const named = store.albumPlaying(s);
+  // A single (one you added, or the release the player names) whose song is on an album in the library shows as that album.
+  const alone = single || named;
+  const album = alone && isSingle(alone) ? store.albumOfSingle(alone, [s.title, alone.title]) : null;
   // An unreleased single known by a name the player gives it (a video's title) plays under the single's own names.
   const names = single ? { title: single.title, artist: single.artist } : null;
   if (album) return { key: `a:${album.id}`, albumId: album.id, entry: album, names };
   if (single) return { key: `s:${single.id}`, singleId: single.id, entry: single, names };
   const created = playingCreated(s);
-  return created ? { key: `a:${created.album.id}`, albumId: created.album.id, entry: created.album } : null;
+  const entry = created ? created.album : named;
+  return entry ? { key: `a:${entry.id}`, albumId: entry.id, entry } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +883,7 @@ function registerHandlers() {
     if (!artist || !title) return { ok: false, error: 'The current track has no album name.' };
     const created = store.claimCreated({ track: String((track && track.track) || title), artist, album: title });
     if (created) return { ok: true, id: created.album.id };
-    const existing = store.find({ artist, title });
+    const existing = store.albumPlaying({ artist, album: title });
     if (existing) return { ok: true, id: existing.id };
     const found = await mb.findAlbum(artist, title, true);
     return { ok: true, id: store.add(found ? { ...found, enriched: true } : { artist, title }, 'now-playing') };

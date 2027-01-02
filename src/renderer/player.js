@@ -16,13 +16,8 @@
   let busy = false;
   let art = ''; // what the player itself sent for this song
 
-  /** The library entry that's playing: an unreleased single by its song, an album you created by what the main process made of it, anything else by its album. */
-  function playing() {
-    if (current.status !== 'active') return null;
-    const claimed = current.singleId || current.albumId;
-    const mine = claimed ? App.byId.get(claimed) : null;
-    return mine || (current.album ? App.findByKey(current.artist, current.album) : null);
-  }
+  /** The library entry that's playing. */
+  const playing = () => (current.status === 'active' ? App.albumOf(current) : null);
 
   /** The little record's label: the player's own picture, or your cover for the album when it sent none. */
   function renderArt() {

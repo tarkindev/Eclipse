@@ -825,7 +825,20 @@ fn look_asked(format: Val, theme: Val) -> Val {
     v
 }
 
-fn song_key(p: Val) -> str needs { Host } { if p.on("album") { album_key(if p.on("albumArtist") { p.t("albumArtist") } else { p.t("artist") }, p.t("album")) } else { "" } }
+/// How the details of an album a playing song names end its key, for the database to narrow by; "" when it names none.
+fn title_mark(p: Val) -> str needs { Host } { if p.on("album") { "|${normalize(p.t("album"))}\"" } else { "" } }
+
+/// Of the albums the database found ({ id, v: its details }), the one a playing song is from, by id, or null.
+fn album_heard(p: Val, rows: [Val]) -> Val needs { Host } {
+    let albums: Vec<Val> = []
+    for r in rows {
+        let info = read_part(r.at("v"))
+        if !info.is_obj() { continue }
+        info.set("id", r.at("id"))
+        albums.push(info)
+    }
+    album_playing(albums, p)
+}
 
 // ---------------------------------------------------------------------------
 // Friends, on the person's own device
@@ -981,7 +994,8 @@ fn site_rule(name: str, a: Val) -> Option<Val> needs { Host } {
         "discord.listChoices" => .Some(list_choices(one.vals, a.nth(1)))
         "discord.listWords" => .Some(list_words(one.text, a.nth(1).or_empty(), a.nth(2).truthy(), a.nth(3).truthy(), a.nth(4), a.vals[5].vals))
         "discord.look" => .Some(look_asked(one, a.nth(1)))
-        "discord.songKey" => .Some(s(song_key(one)))
+        "discord.titleMark" => .Some(s(title_mark(one)))
+        "discord.albumPlaying" => .Some(album_heard(one, a.vals[1].vals))
         "discord.albumWords" => .Some(album_words(one.text, a.nth(1).or_empty(), a.nth(2).truthy(), a.vals[3].vals))
         "discord.tasteWords" => .Some(taste_words(one.text, a.vals[1].vals))
         "discord.matchWords" => .Some(match_words(one.text, a.nth(1).text, a.vals[2].vals, a.vals[3].vals))

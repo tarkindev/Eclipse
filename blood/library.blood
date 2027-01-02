@@ -339,6 +339,45 @@ pub fn claim_unreleased(albums: [Val], p: Val) -> Val needs { Host } {
     null()
 }
 
+/// The acts a credit names, in plain form: "Jay-Z & Kanye West" is two.
+fn acts(t: str) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    let lead = t[0..feat_at(t)]
+    let from: u64 = 0
+    for cut in joins(lead) {
+        out.push(name_key(lead[from..cut]))
+        let sep = skip_space(lead, cut)
+        from = sep + std.text.decode_char(lead, sep).len
+    }
+    out.push(name_key(lead[from..lead.len()]))
+    out
+}
+
+/// Two credits for the same record: compatible, or with an act in common ("JAY-Z, Kanye West" and "Jay-Z & Kanye West").
+fn same_act(a: str, c: str) -> bool needs { Host } {
+    if compatible(name_key(a), name_key(c)) { return true }
+    let theirs = acts(c)
+    acts(a).any({ x => theirs.contains(x) })
+}
+
+/// The library album a playing track names, by id, or null. Players credit an album of several acts their own way
+/// (Spotify names only the first), so its exact artist comes first, then one that shares an act. Albums you created
+/// are `claim_created`'s.
+pub fn album_playing(albums: [Val], p: Val) -> Val needs { Host } {
+    if !p.on("album") { return null() }
+    let title = name_key(p.t("album"))
+    let credits: Vec<str> = []
+    for k in ["artist", "albumArtist"] { if p.on(k) { credits.push(p.t(k)) } }
+    let near = null()
+    for a in albums {
+        if a.on("custom") || name_key(a.t("title")) != title { continue }
+        let by = a.t("artist")
+        if credits.any({ c => name_key(c) == name_key(by) }) { return a.at("id") }
+        if near.nil() && credits.any({ c => same_act(by, c) }) { near = a.at("id") }
+    }
+    near
+}
+
 /// The library album a single's song is on, by id, or null: what a playing single shows as. `songs` are the names to
 /// look for (the player's, the single's). A released album comes before one you created.
 pub fn album_of_single(albums: [Val], single: Val, songs: [Val]) -> Val needs { Host } {

@@ -226,6 +226,21 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
   const song = preview && preview.json.embeds && preview.json.embeds[0];
   check('what’s playing, with the album’s rating and cover', Boolean(song) && song.title === 'Alison' && /by Slowdive\non Souvlaki\n★★★★½ {2}the album, 4\.5 out of 5/.test(song.description) && song.thumbnail.url === 'https://covers.example/a2.jpg', song && JSON.stringify(song));
 
+  const on = (song) => owner('/api/live', post({ device: 'bbbbbbbb', sent: Date.now(), playing: { music: true, playing: true, positionMs: 1000, durationMs: 230000, receivedAt: Date.now(), ...song } }));
+  const playingWords = async () => { const e = await sent(edited((await run(OWNER, 'playing')).token)); return (e && e.json.embeds && e.json.embeds[0].description) || ''; };
+  await owner('/api/sync', post({ items: [
+    ...album('a6', 'Shared Record', 'First Act & Second Act', 8),
+    ...album('a0', 'Shared Record', 'First Act', 3), // removed, so it isn't the one playing
+    ['album', 'a0', 'gone', Date.now(), '1'],
+  ] }));
+  await on({ title: 'Duet', artist: 'First Act', album: 'Shared Record (Deluxe)' });
+  let words = await playingWords();
+  check('an album by two artists, when the player names one', /★★★★ {2}the album, 4 out of 5/.test(words), words);
+  await on({ title: 'Duet', artist: 'Third Act', album: 'Shared Record' });
+  words = await playingWords();
+  check('someone else’s album of the same name isn’t yours', /by Third Act/.test(words) && !/the album/.test(words), words);
+  await on({ title: 'Alison', artist: 'Slowdive', album: 'Souvlaki' });
+
   // One of your lists, shared with friends or not.
   const laid = (id, title, updatedAt, items, more = {}) => ['list', id, 'all', Date.now(), JSON.stringify({ id, title, note: '', createdAt: 1, updatedAt, shared: false, tint: '', backdrop: 'stars', items, ...more })];
   const put = (id, a, title, artist, more = {}) => ({ id, kind: 'album', x: 0, y: 0, r: 0, s: 180, look: 'sleeve', named: false, a: { id: a, key: `${artist}|${title}`.toLowerCase().replace(/[^a-z0-9|]+/g, ''), mbid: '', title, artist, year: 1999, image: '', genres: [{ name: 'dream pop', w: 1 }] }, ...more });

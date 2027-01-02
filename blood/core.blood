@@ -207,6 +207,7 @@ fn library_rule(name: str, mut given: Val) -> Option<Val> needs { Host } {
         "lib.blend" => return .Some(blend_genres(a.vals))
         "lib.claimCreated" => return .Some(claim_created(a.vals, one))
         "lib.claimUnreleased" => return .Some(claim_unreleased(a.vals, one))
+        "lib.albumPlaying" => return .Some(album_playing(a.vals, one))
         "lib.albumOfSingle" => return .Some(album_of_single(a.vals, one, two.vals))
         "lib.sources" => return .Some(sources_of(a.vals))
         "lib.source" => return .Some(source_of(a.vals, one.text, two))
