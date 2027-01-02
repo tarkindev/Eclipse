@@ -143,6 +143,17 @@ async function search(env, account, typed) {
   return rows.results;
 }
 
+/** The albums still in a person's library whose key ends as `mark` does: the title's part of it. The rule that gets the rows checks the names. */
+async function named(env, account, mark) {
+  const rows = await env.DB.prepare(
+    `SELECT i.id, i.v FROM items i WHERE i.account = ?1 AND i.kind = 'album' AND i.part = 'info' AND instr(i.v, ?2) > 0
+       AND NOT EXISTS (SELECT 1 FROM items g WHERE g.account = i.account AND g.kind = 'album' AND g.id = i.id AND g.part = 'gone'
+         AND NOT EXISTS (SELECT 1 FROM items y WHERE y.account = i.account AND y.kind = 'album' AND y.id = i.id AND y.part IN ('rating', 'review', 'songs') AND y.t > g.t))
+     LIMIT 50`,
+  ).bind(account, mark).all();
+  return rows.results;
+}
+
 /** A person's lists, the latest changed first. One that was deleted says "null". Shared with friends or not: they are the person's own to post. */
 async function listsOf(env, account) {
   const on = (kind) => `(SELECT COUNT(*) FROM json_each(items.v, '$.items') AS e WHERE json_extract(e.value, '$.kind') = '${kind}')`;
@@ -274,9 +285,9 @@ const ABOUT = {
   async playing(env, url, who) {
     const p = await playingNow(env, who.account);
     if (!p) throw new Refusal(404, 'Nothing is playing that Eclipse knows of. It sees what you play while it’s open.');
-    const key = rule('discord.songKey', p);
-    const found = key.length > 1 ? await env.DB.prepare("SELECT id FROM items WHERE account = ? AND kind = 'album' AND part = 'info' AND v LIKE ? LIMIT 1").bind(who.account, `%"key":"${key}"%`).first() : null;
-    return { song: { title: p.title, artist: p.artist, album: p.album, image: p.image }, device: p.device, artKey: p.artKey, album: found ? found.id : '' };
+    const mark = rule('discord.titleMark', p);
+    const album = mark ? rule('discord.albumPlaying', p, await named(env, who.account, mark)) : null;
+    return { song: { title: p.title, artist: p.artist, album: p.album, image: p.image }, device: p.device, artKey: p.artKey, album: album || '' };
   },
 };
 
