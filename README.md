@@ -462,6 +462,8 @@ Eclipse can set your Discord status (Rich Presence) through the Discord desktop 
 - **While music from your library plays:** *Listening to Eclipse*, with the track, the artist, a progress bar and, if you've rated the album, your stars. Its cover is shown and others see an **Album on MusicBrainz** button. Music counts as yours when its album is in your library, or when the song is one of your unreleased singles.
 - **Otherwise:** *Playing Eclipse*, with the view you have open (library, taste map, comparing tastes, taste profile or settings) and how many albums you've rated. That includes music playing that isn't in your library: it never shows on your profile. The names of friends you compare with are never shown.
 
+**Show on** picks the account when more than one is signed in to Discord on the computer. Your status then shows only there: while that account isn't signed in, Eclipse waits rather than use another. Until you pick one, it's the first account Eclipse finds.
+
 Switches let you hide what's playing or your ratings. Turning the status off clears it. Discord also clears it when Eclipse closes.
 
 Discord shows a status through a Discord *application*, whose name and artwork appear in it. Eclipse comes with its own, so turning the status on is all you need to do.

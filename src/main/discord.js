@@ -6,6 +6,9 @@
 // uploaded copies (publiccovers.js); everything else stays on the pipe.
 // The application ID decides the name and art Discord shows. Eclipse has its
 // own; you can use yours instead under Settings (or in config.local.json).
+// Discord opens one pipe for each account signed in on this computer, and says
+// whose it is when greeted. The status goes to the account chosen under
+// Settings and waits while that one isn't there; with none chosen, to the first.
 
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -15,6 +18,7 @@ const OP = { HANDSHAKE: 0, FRAME: 1, CLOSE: 2, PING: 3, PONG: 4 };
 const RETRY_MS = 15_000;
 const DEBOUNCE_MS = 500;
 const MIN_GAP_MS = 4_000;   // Discord allows 5 activity updates per 20 s
+const GREET_MS = 3_000;     // how long a pipe gets to say whose it is
 const DRIFT_MS = 3_000;     // ignore progress-bar jitter smaller than this
 const INVALID_CLIENT_ID = 4000;
 const FALLBACK_IMAGE = 'eclipse'; // optional art asset uploaded to the Discord app
@@ -30,6 +34,61 @@ function encode(op, payload) {
   head.writeInt32LE(op, 0);
   head.writeInt32LE(body.length, 4);
   return Buffer.concat([head, body]);
+}
+
+/** The whole frames at the start of `buffer`, and what's left after them. */
+function decode(buffer) {
+  const frames = [];
+  while (buffer.length >= 8) {
+    const end = 8 + buffer.readInt32LE(4);
+    if (buffer.length < end) break;
+    let msg = null;
+    try { msg = JSON.parse(buffer.subarray(8, end).toString('utf8')); } catch { /* ignore a bad frame */ }
+    frames.push({ op: buffer.readInt32LE(0), msg: msg || {} });
+    buffer = buffer.subarray(end);
+  }
+  return { frames, rest: buffer };
+}
+
+/**
+ * Connect to a pipe and learn whose it is. Nothing shows on a profile from this.
+ * Resolves with { socket, account: { id, name, username } }, the socket paused;
+ * { rejected: message } for a bad application ID; or null when nobody answers.
+ */
+function greet(pipe, clientId) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(pipe);
+    let inbox = Buffer.alloc(0);
+    const done = (result) => {
+      clearTimeout(timer);
+      socket.off('data', read);
+      socket.off('close', gone);
+      if (result && result.socket) { socket.pause(); if (inbox.length) socket.unshift(inbox); } else socket.destroy();
+      resolve(result);
+    };
+    const gone = () => done(null);
+    const read = (chunk) => {
+      const { frames, rest } = decode(Buffer.concat([inbox, chunk]));
+      inbox = rest;
+      for (const { op, msg } of frames) {
+        if (op === OP.PING) { socket.write(encode(OP.PONG, msg)); continue; }
+        if (op === OP.FRAME && msg.evt === 'READY') {
+          const user = (msg.data && msg.data.user) || {};
+          done({ socket, account: { id: String(user.id || ''), name: user.global_name || user.username || '', username: user.username || '' } });
+          return;
+        }
+        const err = op === OP.CLOSE ? msg : msg.evt === 'ERROR' ? msg.data || {} : null;
+        if (!err) continue;
+        done(err.code === INVALID_CLIENT_ID ? { rejected: err.message || 'invalid client ID' } : null);
+        return;
+      }
+    };
+    const timer = setTimeout(gone, GREET_MS);
+    socket.on('error', () => {}); // 'close' follows and handles it
+    socket.on('close', gone);
+    socket.on('data', read);
+    socket.once('connect', () => socket.write(encode(OP.HANDSHAKE, { v: 1, client_id: clientId })));
+  });
 }
 
 /** Discord wants 2–128 characters; pad one-character text and trim long text. */
@@ -105,14 +164,20 @@ function sameActivity(a, b) {
 
 /**
  * Connection to the Discord app. Status: off, no-client-id, connecting,
- * not-running, connected (with user) or rejected (bad application ID).
+ * not-running, no-account (the chosen one isn't signed in), connected (with
+ * user) or rejected (bad application ID). `accounts` are those signed in, as
+ * last seen.
  */
 class DiscordPresence extends EventEmitter {
-  /** @param {{ clientId: () => string, pipes?: string[] }} opts */
+  /** @param {{ clientId: () => string, account?: () => string, pipes?: string[] }} opts account: the chosen one's ID, or '' for any */
   constructor(opts) {
     super();
     this.readClientId = opts.clientId;
+    this.readAccount = opts.account || (() => '');
     this.pipes = opts.pipes || PIPES;
+    this.accounts = [];
+    this.pipe = '';           // the one in use, and whose it is
+    this.account = null;
     this.enabled = false;
     this.socket = null;
     this.connecting = false;
@@ -148,10 +213,10 @@ class DiscordPresence extends EventEmitter {
     this.connect();
   }
 
-  /** The application ID changed: reconnect with the new one. */
+  /** The application ID or the chosen account changed: reconnect. */
   restart() {
     clearTimeout(this.retryTimer);
-    if (this.connecting) { this.restartPending = true; return; }
+    if (this.connecting) return; // connect() reads both again before settling
     this.close();
     this.status = { state: 'off', user: '' };
     if (this.enabled) this.connect(); else this.emit('status', this.status);
@@ -162,27 +227,47 @@ class DiscordPresence extends EventEmitter {
     if (!this.sendTimer) this.sendTimer = setTimeout(() => this.flush(), DEBOUNCE_MS);
   }
 
+  setAccounts(accounts) {
+    const list = accounts.filter((a, i) => a.id && accounts.findIndex((b) => b.id === a.id) === i);
+    if (JSON.stringify(list) === JSON.stringify(this.accounts)) return;
+    this.accounts = list;
+    this.emit('accounts', list);
+  }
+
+  /** See again which accounts are signed in, leaving the connection in use alone. Works with the status off. */
+  async look() {
+    const clientId = this.readClientId();
+    if (!clientId || this.connecting || this.looking) return;
+    this.looking = true;
+    const inUse = this.pipe;
+    const found = await Promise.all(this.pipes.map((pipe) => (pipe === inUse ? { account: this.account } : greet(pipe, clientId))));
+    for (const f of found) if (f && f.socket) f.socket.destroy();
+    this.looking = false;
+    if (this.connecting || this.pipe !== inUse) return; // connecting looks too, and knows better
+    this.setAccounts(found.filter((f) => f && f.account).map((f) => f.account));
+  }
+
   async connect() {
     clearTimeout(this.retryTimer);
     this.clientId = this.readClientId();
     if (!this.clientId) { this.setStatus('no-client-id'); return; }
     this.connecting = true;
-    if (this.status.state !== 'not-running') this.setStatus('connecting');
-    let socket = null;
-    for (const pipe of this.pipes) {
-      socket = await new Promise((resolve) => {
-        const s = net.createConnection(pipe);
-        const fail = () => { s.destroy(); resolve(null); };
-        s.once('error', fail);
-        s.once('connect', () => { s.off('error', fail); resolve(s); });
-      });
-      if (socket) break;
-    }
+    if (this.status.state !== 'not-running' && this.status.state !== 'no-account') this.setStatus('connecting');
+    const found = await Promise.all(this.pipes.map((pipe) => greet(pipe, this.clientId)));
     this.connecting = false;
-    if (!this.enabled) { if (socket) socket.destroy(); return; }
-    if (this.restartPending) { this.restartPending = false; if (socket) socket.destroy(); this.connect(); return; }
-    if (!socket) { this.setStatus('not-running'); this.retryLater(); return; }
-    this.attach(socket);
+    const open = found.map((f, i) => ({ ...f, pipe: this.pipes[i] })).filter((f) => f.socket);
+    const wanted = this.readAccount();
+    const again = this.readClientId() !== this.clientId;
+    const chosen = this.enabled && !again ? open.find((f) => !wanted || f.account.id === wanted) : null;
+    for (const f of open) if (f !== chosen) f.socket.destroy();
+    this.setAccounts(open.map((f) => f.account));
+    if (!this.enabled) return;
+    if (again) { this.connect(); return; }
+    if (chosen) { this.attach(chosen); return; }
+    const refused = found.find((f) => f && f.rejected);
+    if (!open.length && refused) { this.reject(refused.rejected); return; }
+    this.setStatus(open.length ? 'no-account' : 'not-running');
+    this.retryLater();
   }
 
   retryLater() {
@@ -190,22 +275,30 @@ class DiscordPresence extends EventEmitter {
     if (this.enabled) this.retryTimer = setTimeout(() => this.connect(), RETRY_MS);
   }
 
-  attach(socket) {
+  attach({ socket, pipe, account }) {
     this.socket = socket;
+    this.pipe = pipe;
+    this.account = account;
     this.inbox = Buffer.alloc(0);
-    socket.on('data', (chunk) => this.receive(chunk));
-    socket.on('error', () => {}); // 'close' follows and handles it
-    socket.on('close', () => {
+    this.ready = true;
+    this.sent = null;
+    const closed = () => {
       if (this.socket !== socket) return;
       this.socket = null;
+      this.pipe = '';
       this.ready = false;
       this.sent = null;
       this.pending.clear();
-      if (!this.enabled || this.status.state === 'rejected') return;
+      if (!this.enabled) return;
       this.setStatus('not-running');
       this.retryLater();
-    });
-    this.write(OP.HANDSHAKE, { v: 1, client_id: this.clientId });
+    };
+    if (socket.destroyed) { closed(); return; } // it went while the other pipes were answering
+    socket.on('data', (chunk) => this.receive(chunk));
+    socket.on('close', closed);
+    socket.resume();
+    this.setStatus('connected', account.name);
+    this.flush();
   }
 
   write(op, payload) {
@@ -213,38 +306,26 @@ class DiscordPresence extends EventEmitter {
   }
 
   receive(chunk) {
-    this.inbox = Buffer.concat([this.inbox, chunk]);
-    while (this.inbox.length >= 8) {
-      const op = this.inbox.readInt32LE(0);
-      const len = this.inbox.readInt32LE(4);
-      if (this.inbox.length < 8 + len) return;
-      let payload = null;
-      try { payload = JSON.parse(this.inbox.subarray(8, 8 + len).toString('utf8')); } catch { /* ignore a bad frame */ }
-      this.inbox = this.inbox.subarray(8 + len);
-      this.handle(op, payload || {});
-    }
+    const { frames, rest } = decode(Buffer.concat([this.inbox, chunk]));
+    this.inbox = rest;
+    for (const { op, msg } of frames) this.handle(op, msg);
   }
 
   handle(op, msg) {
     if (op === OP.PING) { this.write(OP.PONG, msg); return; }
     if (op === OP.CLOSE) {
-      if (msg.code === INVALID_CLIENT_ID) this.reject(msg.message);
-      else console.error(`[eclipse] Discord closed the connection: ${msg.message || msg.code}`);
+      console.error(`[eclipse] Discord closed the connection: ${msg.message || msg.code}`);
       if (this.socket) this.socket.destroy();
       return;
     }
     if (op !== OP.FRAME) return;
-    if (msg.cmd === 'DISPATCH' && msg.evt === 'READY') {
-      this.ready = true;
-      this.sent = null;
-      const user = (msg.data && msg.data.user) || {};
-      this.setStatus('connected', user.global_name || user.username || '');
-      this.flush();
+    if (msg.evt === 'CURRENT_USER_UPDATE') {
+      // Someone else signed in on this pipe: find the chosen account again.
+      if (this.account && msg.data && msg.data.id && msg.data.id !== this.account.id) this.restart();
       return;
     }
     if (msg.evt !== 'ERROR') { this.pending.delete(msg.nonce); return; }
     const err = msg.data || {};
-    if (!this.ready && err.code === INVALID_CLIENT_ID) { this.reject(err.message); return; }
     const activity = this.pending.get(msg.nonce);
     this.pending.delete(msg.nonce);
     if (activity && activity.type != null && !this.noType) {
@@ -286,6 +367,8 @@ class DiscordPresence extends EventEmitter {
     this.sendTimer = null;
     this.ready = false;
     this.sent = null;
+    this.pipe = '';
+    this.pending.clear();
     if (this.socket) { const s = this.socket; this.socket = null; s.destroy(); }
   }
 

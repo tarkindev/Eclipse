@@ -7,7 +7,8 @@
 const host = require('./host');
 
 const DEFAULTS = {
-  discord: { enabled: false, showListening: true, showRatings: true, clientId: '' },
+  // account: the ID of the Discord account the status shows on ('' for the first found); its name, for when it isn't signed in
+  discord: { enabled: false, showListening: true, showRatings: true, clientId: '', account: '', accountName: '' },
   covers: { provider: 'caa' },
   listening: { log: true, remind: true, reminderHidden: 0 }, // reminderHidden: the year its banner was closed
   spotify: { enabled: false, clientId: '', lastSync: 0, gapFrom: 0, gapTo: 0, scope: '' }, // scope: what the sign-in was allowed to read

@@ -11,7 +11,7 @@
   let pending = null;   // preview of a parsed import awaiting confirmation
   let busy = '';
   let lastfmUser = '';
-  let discord = null;   // { prefs, status, ready } from the main process
+  let discord = null;   // { prefs, status, accounts, ready } from the main process
   let coverPrefs = null; // { provider, providers } from the main process
   let playerPrefs = null; // { provider, providers, volume } from the main process
   let coversLeft = 0;
@@ -90,6 +90,26 @@
     rejected: 'Discord didn’t accept this application ID. Check it below.',
   };
 
+  /** Which of the Discord accounts signed in on this computer the status shows on. */
+  function discordAccountField(d) {
+    const { account, accountName } = d.prefs;
+    if (!account && d.accounts.length < 2) return null; // nothing to choose between
+    const away = account && !d.accounts.some((a) => a.id === account);
+    const option = (value, text) => h('option', { value, selected: value === account, text });
+    const pick = h('select', { class: 'select', id: 'discord-account' },
+      option('', 'The first one Eclipse finds'),
+      d.accounts.map((a) => option(a.id, a.username && a.username !== a.name ? `${a.name} (${a.username})` : a.name)),
+      away && option(account, `${accountName || 'Chosen account'} (not signed in)`));
+    pick.addEventListener('change', async () => {
+      discord = await eclipse.discord.setAccount(pick.value);
+      update(true);
+      const el = $('discord-account');
+      if (el) el.focus();
+    });
+    return h('div', { class: 'field discord-app' },
+      h('label', { class: 'label', for: 'discord-account', text: 'Show on' }), pick);
+  }
+
   const DISCORD_APP_NOTES = {
     builtin: 'Uses Eclipse’s own Discord app. To show a different name or artwork, paste the Application ID of an app you made in the Discord Developer Portal.',
     app: 'Uses your own Discord app. Its name and artwork show in your status.',
@@ -166,8 +186,10 @@
     };
     const statusText = status.state === 'connected'
       ? `Connected${status.user ? ` as ${status.user}` : ''}. Your status shows on your Discord profile.`
-      : DISCORD_STATUS[status.state] || '';
-    return h('section', { class: 'card', 'aria-label': 'Discord status' },
+      : status.state === 'no-account'
+        ? `${prefs.accountName || 'The account you chose'} isn’t signed in to Discord on this computer. Your status waits until it is, and doesn’t show on another account.`
+        : DISCORD_STATUS[status.state] || '';
+    return h('section', { class: 'card discord-status-card', 'aria-label': 'Discord status' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title', text: 'Discord status' })),
       h('p', { class: 'muted', text: 'Show what you’re listening to, or what you’re doing in Eclipse, on your Discord profile. Needs the Discord desktop app.' }),
       h('div', { class: 'check-list' },
@@ -175,6 +197,7 @@
         check('showListening', 'Show what’s playing', 'The track from Windows media controls, from Spotify, a browser or Media Player, when its album or the song is in your library. Otherwise your status shows the view you have open.', !prefs.enabled),
         check('showRatings', 'Show my rating', 'Your stars for the album that’s playing, if you’ve rated it.', !prefs.enabled || !prefs.showListening)),
       h('p', { class: 'muted', role: 'status', text: statusText }),
+      discordAccountField(d),
       discordAppField(d));
   }
 
@@ -625,12 +648,6 @@
     update();
   });
 
-  eclipse.discord.onStatus((status) => {
-    if (!discord) return;
-    discord = { ...discord, status };
-    if (App.active === 'import') update();
-  });
-
   // Sync says how it's doing every few minutes: only the account's own card is redrawn, and not under someone typing in it.
   const redrawCard = (cls, make) => (force) => {
     if (App.active !== 'import') return;
@@ -639,10 +656,14 @@
     if (force !== true && old.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;
     const next = make();
     // A button that was in use keeps the keyboard's place.
-    const at = old.contains(document.activeElement) ? [...old.querySelectorAll('button, input')].indexOf(document.activeElement) : -1;
+    const at = old.contains(document.activeElement) ? [...old.querySelectorAll('button, input, select')].indexOf(document.activeElement) : -1;
     if (next) old.replaceWith(next); else { old.remove(); update(); }
-    if (next && at >= 0) { const again = next.querySelectorAll('button, input')[at]; if (again) again.focus({ preventScroll: true }); }
+    if (next && at >= 0) { const again = next.querySelectorAll('button, input, select')[at]; if (again) again.focus({ preventScroll: true }); }
   };
+  const redrawDiscord = redrawCard('.discord-status-card', () => discordCard());
+  eclipse.discord.onChange((info) => { discord = info; redrawDiscord(); });
+  // Back from Discord, maybe with another account signed in there.
+  window.addEventListener('focus', () => { if (App.active === 'import' && !WEB) eclipse.discord.get(); });
   Account.onChange(redrawCard('.account-card', () => Account.card()));
   // Friends come and go, and put songs on: only their card is redrawn.
   Friends.onChange(redrawCard('.friends-card', () => Friends.card()));

@@ -134,7 +134,7 @@ function discordApp() {
   return { clientId: DEFAULT_CLIENT_ID, source: DEFAULT_CLIENT_ID ? 'builtin' : 'none' };
 }
 
-const presence = new DiscordPresence({ clientId: () => discordApp().clientId });
+const presence = new DiscordPresence({ clientId: () => discordApp().clientId, account: () => core.prefs.get('discord').account });
 let publicCovers = null; // links for local covers, which Discord can't show otherwise
 
 /** A local cover as a JPEG at most 512 px wide or tall, for uploading. */
@@ -150,6 +150,7 @@ function discordInfo() {
   return {
     prefs: core.prefs.get('discord'),
     status: presence.status,
+    accounts: presence.accounts,
     ready: Boolean(appInfo.clientId),
     app: { source: appInfo.source, clientId: appInfo.source === 'builtin' ? '' : appInfo.clientId },
     hasDefault: Boolean(DEFAULT_CLIENT_ID),
@@ -256,12 +257,23 @@ function registerDesktop() {
 
   core.handle('discord:get', () => {
     presence.configure({ enabled: core.prefs.get('discord').enabled }); // picks up a newly added application ID
+    presence.look();
     return discordInfo();
   });
   core.handle('discord:set', (changes) => {
-    const { clientId, ...rest } = changes && typeof changes === 'object' ? changes : {};
+    const { clientId, account, accountName, ...rest } = changes && typeof changes === 'object' ? changes : {};
     const p = core.prefs.set('discord', rest);
     presence.configure({ enabled: p.enabled });
+    updatePresence();
+    return discordInfo();
+  });
+  // The Discord account the status shows on, one of those signed in, or '' for the first found.
+  core.handle('discord:account', (value) => {
+    const id = String(value || '');
+    const to = presence.accounts.find((a) => a.id === id);
+    if ((id && !to) || id === core.prefs.get('discord').account) return discordInfo();
+    core.prefs.set('discord', { account: id, accountName: to ? to.name : '' });
+    presence.restart();
     updatePresence();
     return discordInfo();
   });
@@ -282,7 +294,7 @@ function registerDesktop() {
     updatePresence();
     return { ok: true };
   });
-  presence.on('status', (s) => send('discord:status', s));
+  for (const what of ['status', 'accounts']) presence.on(what, () => send('discord:changed', discordInfo()));
 }
 
 app.whenReady().then(async () => {

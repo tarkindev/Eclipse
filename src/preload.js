@@ -149,9 +149,10 @@ contextBridge.exposeInMainWorld('eclipse', {
   discord: {
     get: () => invoke('discord:get'),
     set: (changes) => invoke('discord:set', changes),
+    setAccount: (id) => invoke('discord:account', String(id || '')),
     setClientId: (id) => invoke('discord:client-id', String(id || '')),
     setView: (name, comparing) => invoke('discord:view', String(name || ''), Boolean(comparing)),
-    onStatus: (cb) => subscribe('discord:status', cb),
+    onChange: (cb) => subscribe('discord:changed', cb),
   },
   // Your Eclipse account, and keeping this device the same as it.
   account: {
