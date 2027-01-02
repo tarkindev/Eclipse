@@ -1,0 +1,324 @@
+/// Lyrics: which answer is the song that's playing, and what a piece of text says is sung when.
+///
+/// Words come as plain text, as LRC ("[01:02.50]a line", with "<01:02.90>" before a word when its words
+/// are timed too) or as LRCLIB's own file. All of them become { timed, worded, lines }, and a line is
+/// { t, text, words, gap }: when it starts in milliseconds (null when that isn't known), its words as
+/// [when, text] when they're timed, and whether a blank line comes before it. In a timed song a line
+/// without text is a stretch where nobody sings.
+namespace eclipse
+
+const MOST_LINES: u64 = 3000
+const MOST_LETTERS: u64 = 200000
+const CLOSE: f64 = 3000.0 // as far apart as two copies of the same recording run
+const QUIET: f64 = 4000.0 // a silence this long between two lines is shown as one
+const ABOUT: [str; 14] = ["ar", "ti", "al", "au", "by", "length", "re", "ve", "tool", "la", "id", "lr", "offset", "#"]
+
+// ---------------------------------------------------------------------------
+// Finding them
+// ---------------------------------------------------------------------------
+
+/// What a song's words are kept under, whichever player or edition it comes from.
+pub fn lyrics_key(artist: str, title: str) -> str needs { Host } { "${name_key(artist)}|${track_key(title)}" }
+
+/// A title as it's searched for: without guests, "Remastered 2011" and the like.
+fn searched_title(t: str) -> str {
+    let a = drop_brackets(std.text.ascii_lower_str(t))
+    let b = a[0..tail_at(a)]
+    let short = trimmed(b[0..guest_at(b)])
+    if short.len() > 0 { short } else { trimmed(t) }
+}
+
+/// The first name in a credit of several: "Future" of "Future & Metro Boomin".
+fn first_artist(t: str) -> str {
+    let end = guest_at(std.text.ascii_lower_str(t))
+    for mark in [", ", " & ", "; ", " x ", " X ", " / "] { let at = t.find(mark) ?? t.len(); if at > 0 && at < end { end = at } }
+    trimmed(t[0..end])
+}
+
+/// The searches to make for a song, in turn: [{ title, artist }]. Most need only the first.
+pub fn lyrics_asks(want: Val) -> Val {
+    let title = line(searched_title(want.t("title")), 200)
+    let artist = line(want.t("artist"), 200)
+    let out = list([])
+    if title.len() == 0 || artist.len() == 0 { return out }
+    for who in [artist.clone(), line(first_artist(artist), 200)] {
+        if out.count() > 0 && who == artist { continue }
+        let v = obj()
+        v.set("title", s(title))
+        v.set("artist", s(who))
+        out.add(v)
+    }
+    out
+}
+
+/// Of a search's answers, the ones that are this song, best first: [{ i, fits }]. Each row is { title, artist, ms,
+/// timed, text, instrumental }. `fits`: it runs as long as what's playing, so its timings can be followed. Words
+/// timed to a recording of another length are still the words, but only to read.
+pub fn lyrics_pick(rows: [Val], want: Val) -> Val needs { Host } {
+    let title = track_key(want.t("title"))
+    let artist = name_key(want.t("artist"))
+    let ms = want.f0("ms")
+    let found: Vec<(f64, f64, u64, bool)> = []
+    for i in 0..rows.len() {
+        let r = rows[i].clone()
+        if track_key(r.t("title")) != title || !compatible(name_key(r.t("artist")), artist) { continue }
+        let known = ms > 0.0 && r.f0("ms") > 0.0
+        let off = if known { std.f64.abs(r.f0("ms") - ms) } else { 0.0 }
+        let fits = off <= CLOSE
+        let rank: f64 = if r.on("timed") && fits { 0.0 } else if r.on("text") && fits { 1.0 } else if r.on("text") { 2.0 } else if r.on("instrumental") && fits { 3.0 } else { continue }
+        found.push((rank, off, i, fits))
+    }
+    found.sort_by({ a, z => {
+        let first = by(a.0, z.0)
+        if !(first is .Equal) { return first }
+        let near = by(a.1, z.1)
+        if near is .Equal { by(a.2.to_f64(), z.2.to_f64()) } else { near }
+    } })
+    let out = list([])
+    for f in found {
+        let v = obj()
+        v.set("i", nu(f.2))
+        v.set("fits", b(f.3))
+        out.add(v)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Reading them
+// ---------------------------------------------------------------------------
+
+struct Sung { t: f64, text: str, words: Vec<(f64, str)>, gap: bool, at: u64 }
+
+fn digits_to(t: str, from: u64) -> u64 { let i = from; while i < t.len() && std.text.is_ascii_digit(t.byte(i)) { i += 1 }; i }
+
+struct Stamp { ms: f64, end: u64 }
+
+/// "[01:02.50]", or with other brackets, at `at`. The fraction can be missing, or come after a colon.
+fn stamp_at(t: str, at: u64, open: u8, close: u8) -> Option<Stamp> {
+    if at >= t.len() || t.byte(at) != open { return .None }
+    let a = at + 1
+    let b = digits_to(t, a)
+    if b == a || b - a > 3 || b >= t.len() || t.byte(b) != ':' { return .None }
+    let c = digits_to(t, b + 1)
+    if c == b + 1 || c - b > 3 || c >= t.len() { return .None }
+    let ms = (to_num(t[a..b]) * 60.0 + to_num(t[b + 1..c])) * 1000.0
+    let end = c
+    if t.byte(c) == '.' || t.byte(c) == ':' {
+        end = digits_to(t, c + 1)
+        let size: f64 = 100.0
+        for i in c + 1..end { ms += (t.byte(i) - '0').to_f64() * size; size = size / 10.0 }
+    }
+    if end >= t.len() || t.byte(end) != close { return .None }
+    .Some(Stamp { ms: round(ms), end: end + 1 })
+}
+
+/// A line that's about the file ("[ar:Someone]") rather than sung: where its value starts, or 0.
+fn about(t: str) -> u64 {
+    if t.len() < 3 || t.byte(0) != '[' || t.byte(t.len() - 1) != ']' { return 0 }
+    for key in ABOUT { if has_at(t, 1, key) && t.len() > key.len() + 1 && t.byte(key.len() + 1) == ':' { return key.len() + 2 } }
+    0
+}
+
+/// A line's words without what isn't text, its spaces single.
+fn sung_text(t: str) -> str { std.text.concat(cut(trim(squash(t)), 600), "") }
+
+/// The words of a line that times each: "<00:12.00>Two <00:12.40>words".
+fn timed_words(t: str, start: f64) -> Vec<(f64, str)> {
+    let out: Vec<(f64, str)> = []
+    let now = start
+    let held = ""
+    let any = false
+    let i: u64 = 0
+    while i < t.len() {
+        if stamp_at(t, i, '<', '>') is .Some(st) {
+            if trim(held).len() > 0 { out.push((now, held.clone())) }
+            held = ""
+            now = st.ms
+            any = true
+            i = st.end
+            continue
+        }
+        let w = std.text.decode_char(t, i).len
+        held.push(t[i..i + w])
+        i += w
+    }
+    if trim(held).len() > 0 { out.push((now, held.clone())) }
+    if any { out } else { [] }
+}
+
+fn joined_words(words: [(f64, str)]) -> str { let out = ""; for w in words { out.push(w.1) }; out }
+
+/// Lines in order, as the answer.
+fn sung(mut lines: Vec<Sung>, timed: bool) -> Val {
+    if timed { lines.sort_by({ a, z => { let first = by(a.t, z.t); if first is .Equal { by(a.at.to_f64(), z.at.to_f64()) } else { first } } }) }
+    let out = list([])
+    let worded = false
+    let quiet = true // nothing sung yet, or a silence just shown
+    for l in lines {
+        if out.count() == MOST_LINES { break }
+        if l.text.len() == 0 && (quiet || !timed) { continue }
+        quiet = l.text.len() == 0
+        let v = obj()
+        v.set("t", if timed { n(max(0.0, l.t)) } else { null() })
+        v.set("text", s(l.text))
+        let words = list([])
+        if timed && l.words.len() > 1 { for w in l.words { words.add(list([n(max(0.0, w.0)), s(w.1)])) }; worded = true }
+        v.set("words", words)
+        v.set("gap", b(l.gap && out.count() > 0))
+        out.add(v)
+    }
+    let v = obj()
+    v.set("timed", b(timed && out.count() > 0))
+    v.set("worded", b(worded))
+    v.set("lines", out)
+    v
+}
+
+/// Plain text or LRC, as lines.
+pub fn read_lyrics(text: str) -> Val {
+    let lines: Vec<Sung> = []
+    let plain_ones: Vec<Sung> = []
+    let offset: f64 = 0.0
+    let gap = false
+    let whole = std.text.concat(cut(text, MOST_LETTERS), "")
+    let all = whole.replace("\r\n", "\n").replace("\r", "\n").replace(BOM, "")
+    for raw in all.split("\n") {
+        let t = trimmed(raw)
+        if t.len() == 0 { gap = true; continue }
+        let value = about(t)
+        if value > 0 {
+            if has_at(t, 1, "offset") { offset = or0(parse_int(t[value..t.len() - 1])) }
+            continue
+        }
+        // A line sung more than once can carry all its times.
+        let times: Vec<f64> = []
+        let i: u64 = 0
+        while stamp_at(t, i, '[', ']') is .Some(st) { times.push(st.ms); i = skip_space(t, st.end) }
+        let rest = trimmed(t[i..t.len()])
+        let start = if times.is_empty() { 0.0 } else { times[0] }
+        let words = timed_words(rest, start)
+        let said = if words.is_empty() { sung_text(rest) } else { sung_text(joined_words(words)) }
+        if times.is_empty() {
+            if said.len() > 0 { plain_ones.push(Sung { t: 0.0, text: said, words: [], gap, at: 0 }); gap = false }
+            continue
+        }
+        for when in times {
+            let moved: Vec<(f64, str)> = []
+            for w in words { moved.push((w.0 - start + when - offset, w.1.clone())) }
+            lines.push(Sung { t: when - offset, text: said.clone(), words: moved, gap, at: lines.len() })
+        }
+        gap = false
+    }
+    if lines.is_empty() { sung(mut plain_ones, false) } else { sung(mut lines, true) }
+}
+
+/// A value in LRCLIB's file: bare, 'quoted' or "quoted". None for the kinds it doesn't write on one line.
+fn scalar(t: str) -> Option<str> {
+    let v = trimmed(t)
+    if v.len() == 0 { return .Some("") }
+    let q = v.byte(0)
+    if q == '|' || q == '>' { return .None }
+    if q != '\'' && q != '"' { return .Some(v) }
+    if v.len() < 2 || v.byte(v.len() - 1) != q { return .None }
+    let out = ""
+    let end = v.len() - 1
+    let i: u64 = 1
+    while i < end {
+        let c = v.byte(i)
+        if q == '\'' && c == '\'' { out.push("'"); i += 2; continue } // written twice
+        if q == '"' && c == '\\' {
+            if i + 1 >= end { return .None }
+            let e = v.byte(i + 1)
+            if e == '"' { out.push("\"") } else if e == '\\' { out.push("\\") } else if e == 'n' || e == 't' { out.push(" ") } else { return .None }
+            i += 2
+            continue
+        }
+        let w = std.text.decode_char(v, i).len
+        out.push(v[i..i + w])
+        i += w
+    }
+    .Some(out)
+}
+
+/// LRCLIB's own file, which times each word. Only what it writes is read; anything else gives no lines, and the
+/// song's LRC is used instead.
+pub fn read_lyricsfile(text: str) -> Val {
+    let lines: Vec<Sung> = []
+    let ends: Vec<f64> = []
+    let inside = false
+    let none = sung(mut [], true)
+    let all_of_it = std.text.concat(cut(text, MOST_LETTERS * 4), "")
+    for raw in all_of_it.split("\n") {
+        if raw == "lines:" { inside = true; continue }
+        if !inside { continue }
+        if raw.starts_with("- text:") {
+            let .Some(said) = scalar(raw[7..raw.len()]) else { return none }
+            lines.push(Sung { t: -1.0, text: sung_text(said), words: [], gap: false, at: lines.len() })
+            ends.push(0.0)
+            continue
+        }
+        if raw.len() > 0 && raw.byte(0) != ' ' && raw.byte(0) != '-' { break } // the next part of the file
+        if lines.is_empty() { continue }
+        let last = lines.len() - 1
+        if raw.starts_with("  start_ms:") { lines[last].t = or0(to_num(raw[11..raw.len()])) }
+        else if raw.starts_with("  end_ms:") { ends[last] = or0(to_num(raw[9..raw.len()])) }
+        else if raw.starts_with("  - text:") {
+            let .Some(said) = scalar(raw[9..raw.len()]) else { return none }
+            lines[last].words.push((-1.0, said))
+        } else if raw.starts_with("    start_ms:") {
+            let k = lines[last].words.len()
+            if k > 0 { lines[last].words[k - 1].0 = or0(to_num(raw[13..raw.len()])) }
+        }
+    }
+    let all: Vec<Sung> = []
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.t < 0.0 { return none }
+        let whole_line = true
+        for w in l.words { if w.0 < 0.0 { whole_line = false } }
+        all.push(Sung { t: l.t, text: l.text.clone(), words: if whole_line { l.words.clone() } else { [] }, gap: false, at: all.len() })
+        if i + 1 < lines.len() && ends[i] > l.t && lines[i + 1].t - ends[i] >= QUIET { all.push(Sung { t: ends[i], text: "", words: [], gap: false, at: all.len() }) }
+    }
+    sung(mut all, true)
+}
+
+// ---------------------------------------------------------------------------
+// Writing them
+// ---------------------------------------------------------------------------
+
+fn two_digits(x: f64) -> str { if x < 10.0 { "0${num_text(x)}" } else { num_text(x) } }
+
+/// A time as LRC writes it, to a hundredth: "01:02.50".
+pub fn lrc_time(ms: f64) -> str {
+    let all = round(max(0.0, or0(ms)) / 10.0)
+    let minutes = std.f64.floor(all / 6000.0)
+    let rest = all - minutes * 6000.0
+    let seconds = std.f64.floor(rest / 100.0)
+    "${two_digits(minutes)}:${two_digits(seconds)}.${two_digits(rest - seconds * 100.0)}"
+}
+
+/// Lines as text to keep or edit: LRC where they have times, else a line each.
+pub fn write_lyrics(lines: [Val]) -> str {
+    let out = ""
+    for l in lines {
+        if out.len() > 0 { out.push("\n") }
+        if l.on("gap") { out.push("\n") }
+        if l.at("t").finite() { out.push("[${lrc_time(l.f0("t"))}]") }
+        out.push(l.t("text"))
+    }
+    out
+}
+
+/// Questions about lyrics.
+pub fn lyrics_rule(name: str, a: Val) -> Option<Val> needs { Host } {
+    match name {
+        "lyrics.key" => .Some(s(lyrics_key(a.nth(0).or_empty(), a.nth(1).or_empty())))
+        "lyrics.asks" => .Some(lyrics_asks(a.nth(0)))
+        "lyrics.pick" => .Some(lyrics_pick(a.nth(0).vals, a.nth(1)))
+        "lyrics.read" => .Some(read_lyrics(a.nth(0).or_empty()))
+        "lyrics.file" => .Some(read_lyricsfile(a.nth(0).or_empty()))
+        "lyrics.write" => .Some(s(write_lyrics(a.nth(0).vals)))
+        _ => .None
+    }
+}

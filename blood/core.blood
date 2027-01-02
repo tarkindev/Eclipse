@@ -25,6 +25,7 @@ fn core_ask(name: str, input: [u8]) -> str needs { Host } fails { Refused, std.j
         "site" | "discord" | "friends" => site_rule(name, a)
         "past" | "route" => journey_rule(name, a)
         "lists" => lists_rule(name, a)
+        "lyrics" => lyrics_rule(name, a)
         _ => play_rule(name, a)?
     }
     if found is .Some(v) { return json_answer(v) }
@@ -132,9 +133,9 @@ fn link_rule(name: str, a: Val) -> Option<Val> needs { Host } {
         "file.hint" => .Some(s(album_hint(body)))
         "tags.open" => .Some(s("${std.hot.box_new<Tape>(Tape.new(body.num()))}"))
         "tags.drop" => { std.hot.box_drop<Tape>(number_of(body.text)); .Some(null()) }
-        "tags.read" | "tags.cover" => {
+        "tags.read" | "tags.cover" | "tags.words" => {
             let tape = std.hot.box_take<Tape>(number_of(body.text))
-            let v = if name == "tags.read" { tape.read() } else { s(tape.cover()) }
+            let v = match name { "tags.read" => tape.read(), "tags.cover" => s(tape.cover()), _ => s(tape.words) }
             std.hot.box_put<Tape>(number_of(body.text), tape)
             .Some(v)
         }

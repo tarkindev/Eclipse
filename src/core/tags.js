@@ -21,9 +21,10 @@ const NOTHING = { title: '', artist: '', albumArtist: '', album: '', track: 0, d
  * @returns {Promise<{ title: string, artist: string, albumArtist: string, album: string,
  *   track: number, disc: number, year: number|null, ms: number, art: Buffer|boolean|null }>}
  *   Empty fields for whatever the file doesn't say. `art` is a JPEG or PNG
- *   (with `art: false`, only whether there is one).
+ *   (with `art: false`, only whether there is one). With `words: true`, also
+ *   `words`: the song's lyrics as the file has them, '' when it has none.
  */
-async function readTags(file, { art = true } = {}) {
+async function readTags(file, { art = true, words = false } = {}) {
   let fh;
   try { fh = await host.files.open(file); } catch { return { ...NOTHING }; } // unreadable: the file's name will have to do
   const at = blood.era();
@@ -32,7 +33,7 @@ async function readTags(file, { art = true } = {}) {
   try {
     for (;;) {
       const said = blood.call('tags.read', reading);
-      if (said.len === undefined) return { ...said, art: !art ? Boolean(said.art) : said.art ? Buffer.from(blood.call('tags.cover', reading), 'base64') : null };
+      if (said.len === undefined) return { ...said, ...(words ? { words: blood.call('tags.words', reading) } : {}), art: !art ? Boolean(said.art) : said.art ? Buffer.from(blood.call('tags.cover', reading), 'base64') : null };
       let bytes;
       try { bytes = await fh.read(said.from, said.len); } catch { bytes = Buffer.alloc(0); }
       if (blood.era() !== at) return { ...NOTHING };

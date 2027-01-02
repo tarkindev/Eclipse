@@ -132,6 +132,16 @@ contextBridge.exposeInMainWorld('eclipse', {
     onCommand: (cb) => subscribe('playback:command', cb),
     onEmbed: (cb) => subscribe('playback:embed-state', cb),
   },
+  // A song's lyrics. `song`: { title, artist, album, ms, id, track }.
+  lyrics: {
+    get: (song, again) => invoke('lyrics:get', song, Boolean(again)),
+    all: (song) => invoke('lyrics:all', song),
+    choose: (song, id) => invoke('lyrics:choose', song, String(id || '')),
+    put: (song, given) => invoke('lyrics:put', song, Array.isArray(given) ? given : String(given || '')),
+    nudge: (song, ms) => invoke('lyrics:nudge', song, Number(ms) || 0),
+    open: () => invoke('lyrics:open'),
+    text: (lines) => invoke('lyrics:text', lines),
+  },
   share: {
     image: (url) => invoke('share:image', String(url || '')),
     save: (dataUrl, name) => invoke('share:save', String(dataUrl || ''), String(name || '')),

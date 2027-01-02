@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Friends, Orbits, Scene, Share, Taste, h, $, fill, toast, cover, disc, debounce, formatRating, PHONE, TOUCH */
+/* global eclipse, App, Drawer, Friends, Orbits, Scene, Share, Taste, h, $, fill, toast, cover, coverColor, disc, debounce, formatRating, PHONE, TOUCH */
 /* exported Lists */
 
 // Lists: free canvases of albums and songs. Put a record anywhere, make it
@@ -685,13 +685,6 @@ const Lists = (() => {
 
   // ---- How it looks ----
   const colors = new Map(); // a cover's address -> its color, '' when it has none, or a promise of it
-  /** The color a cover is most of, leaving out what's nearly gray. */
-  async function colorOf(url) {
-    const res = await eclipse.share.image(url).catch(() => null); if (!res || !res.ok) return '';
-    const img = new Image(); img.src = res.dataUrl; try { await img.decode(); } catch { return ''; } const c = document.createElement('canvas'); c.width = 32; c.height = 32; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 32, 32); const px = g.getImageData(0, 0, 32, 32).data; const bins = new Map();
-    for (let i = 0; i < px.length; i += 4) { const [r, n, b] = [px[i], px[i + 1], px[i + 2]]; const hi = Math.max(r, n, b); const lo = Math.min(r, n, b); const d = hi - lo; if (d < 28 || hi < 40) continue; const hue = (hi === r ? ((n - b) / d + 6) % 6 : hi === n ? (b - r) / d + 2 : (r - n) / d + 4) * 60; const k = Math.round(hue / 24) % 15; const w = (d / hi) * (hi / 255); const o = bins.get(k) || [0, 0, 0, 0]; o[0] += r * w; o[1] += n * w; o[2] += b * w; o[3] += w; bins.set(k, o); }
-    const best = [...bins.values()].sort((x, y) => y[3] - x[3])[0]; return best && best[3] > 8 ? `#${best.slice(0, 3).map((v) => Math.round(v / best[3]).toString(16).padStart(2, '0')).join('')}` : '';
-  }
   const apart = (a, b) => { const v = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)); const x = v(a); const y = v(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]); };
   function drawLook() {
     const urls = [...new Set(doc.items.filter(isArt).map((it) => shownAs(it.a, '').image).filter(Boolean))].slice(0, 24); const found = []; for (const u of urls) { const c = colors.get(u); if (typeof c === 'string' && c && found.every((x) => apart(x, c) > 44)) found.push(c); } const waits = urls.some((u) => typeof colors.get(u) !== 'string'); const list = found.slice(0, 11); if (doc.tint && !list.includes(doc.tint)) list.unshift(doc.tint);
@@ -700,7 +693,7 @@ const Lists = (() => {
       h('section', {}, h('h3', { class: 'label', text: 'Behind it' }), h('div', { class: 'sky-picks', role: 'radiogroup', 'aria-label': 'Behind it' }, [['stars', 'Stars'], ['orbits', 'Orbits'], ['grid', 'Dots'], ['plain', 'Nothing']].map(([k, text]) => h('button', { role: 'radio', 'data-fk': `sky-${k}`, 'aria-checked': String(doc.backdrop === k), onclick: () => set({ backdrop: k }) }, h('i', { 'data-sky': k, 'aria-hidden': 'true' }), text)))),
       h('section', {}, h('h3', { class: 'label', text: 'Tint, from its covers' }), h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Tint' }, swatch('', 'No tint'), list.map((c, i) => swatch(c, `Color ${i + 1}`))), (waits || !list.length) && h('p', { class: 'muted', role: 'status', text: waits ? 'Looking at its covers…' : urls.length ? 'No colors in these covers.' : 'Add some covers first.' })),
       h('section', { class: 'list-danger' }, h('button', { class: 'button', 'data-fk': 'another', onclick: async () => { const res = await eclipse.lists.save({ ...copy(doc), id: '', shared: false, createdAt: 0, title: `${nameOf(doc)}, again` }); if (res && res.ok) toast('Made a copy of it', 'Open', () => show(res.list.id)); } }, 'Make a copy'), h('button', { class: 'button button-quiet', 'data-fk': 'delete', onclick: remove }, 'Delete list'))));
-    for (const u of urls) if (!colors.has(u)) colors.set(u, colorOf(u).then((c) => { colors.set(u, c); if (side === 'look' && doc) drawLook(); }));
+    for (const u of urls) if (!colors.has(u)) colors.set(u, coverColor(u).then((c) => { colors.set(u, c); if (side === 'look' && doc) drawLook(); }));
   }
 
   title.addEventListener('input', () => { doc.title = title.value; soon(); }); title.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stage.focus({ preventScroll: true }); } }); title.addEventListener('blur', () => { if (doc && waiting) keep.flush(); });

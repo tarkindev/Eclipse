@@ -32,6 +32,7 @@ const { Elsewhere } = require('./elsewhere');
 const { statsOf } = require('./lists');
 const previews = require('./previews');
 const playback = require('./playback');
+const { Lyrics } = require('./lyrics');
 
 let pausedApp = ''; // the app whose playback the Wrapped story paused, to start again afterwards
 
@@ -45,6 +46,7 @@ let sync = null;
 let friends = null;
 let discordShare = null;
 let account = null;
+let lyrics = null;
 
 const send = (channel, payload) => host.send(channel, payload);
 const loadConfig = () => host.config();
@@ -1131,7 +1133,7 @@ function registerHandlers() {
   handle('account:again', () => account.again());
   handle('account:dismiss', () => account.dismiss());
   account.on('change', () => send('account:changed', account.info()));
-  account.on('wiped', () => { friends.forget(); if (hooks.wiped) hooks.wiped(); });
+  account.on('wiped', () => { friends.forget(); lyrics.forget(); if (hooks.wiped) hooks.wiped(); });
 
   // Friends, and what's playing on your other devices (friends.js).
   handle('friends:get', () => friends.info());
@@ -1262,6 +1264,20 @@ function registerHandlers() {
     if (!a) return { ok: false };
     return { ok: what === 'link' ? store.setLink(a.id, '') : store.clearFiles(a.id) };
   });
+  // A song's lyrics (lyrics.js). `song`: { title, artist, album, ms, id and track (its place in the library) }.
+  // A video names no album, and its title is rarely just the song's: it's read the way an unreleased single's is.
+  const songOf = (song) => {
+    const r = song && typeof song === 'object' ? song : {};
+    const guess = r.album || r.id ? null : links.guessSong(String(r.title || '').slice(0, 500), String(r.artist || '').slice(0, 300), false);
+    return guess && guess.song ? { ...r, title: guess.song, artist: guess.artist || r.artist } : r;
+  };
+  handle('lyrics:get', (song, again) => lyrics.get(songOf(song), Boolean(again)));
+  handle('lyrics:all', (song) => lyrics.all(songOf(song)));
+  handle('lyrics:choose', (song, id) => lyrics.choose(songOf(song), String(id || '')));
+  handle('lyrics:put', (song, given) => lyrics.put(songOf(song), given));
+  handle('lyrics:nudge', (song, ms) => lyrics.nudge(songOf(song), ms));
+  handle('lyrics:open', () => lyrics.open());
+  handle('lyrics:text', (lines) => ({ ok: true, text: lyrics.text(lines) }));
   handle('spotify:open-search', (query) => openSearch(query));
   handle('share:image', (url) => {
     if (!covers.isLocal(url)) return share.fetchImage(url);
@@ -1319,6 +1335,13 @@ function init() {
   };
   spotifySync = new SpotifySync({ prefs, plays, clientId: spotifyClientId });
   wrapped = new Wrapped({ store, plays, mb, covers, provider: coverProvider });
+  lyrics = new Lyrics({
+    fileOf(id, track) {
+      const a = store.data.albums[id]; const t = a && a.tracks[track];
+      const src = t ? store.sourceOf(a, t) : null;
+      return src && src.kind === 'file' ? src.file : '';
+    },
+  });
   covers.sweep(store.localCoversInUse());
   sync = new Sync({ store, plays, wrapped, prefs, fetch: (path, init) => host.account.fetch(path, init) });
   account = new Account({ sync, store, plays, wrapped });

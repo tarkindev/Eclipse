@@ -8,6 +8,7 @@ Home, the Library, the taste map and the taste profile are four views of one spa
 - **Taste map.** Your taste as gravity. Each genre you love is a black body that bends the space around it, and its albums are records in orbit: the higher you rated one, the closer it circles. Fly into a genre, or open an album to bring it up close with its songs as rings around it.
 - **Throw to rate.** Pick up a record and let go of it at a score: on the map its genre opens into ten rings, one for each half star. **Undo** takes it back.
 - **Rewind.** Take the map and the taste profile back to an earlier date and watch your taste form, or go through your albums by the year they came out.
+- **Lyrics.** The words of whatever is playing, over the whole window, following the song line by line or word by word. See [Lyrics](#lyrics).
 - **Routes.** Choose two albums and Eclipse finds a way between them through your own, each close to the last. Put it in Up next and play it.
 - **Lists.** An open space to lay albums and songs out on, in your library or not. Put them anywhere, at any size and tilt, as sleeves or records, and write and draw between them. Each list has its own stats, and friends see the ones you share. See [Lists](#lists).
 - **Taste profile.** Your albums stacked by score, decade, genre or artist, with your rating habits, favorite genres and top artists. Set your scores against a friend's or an imported profile's: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
@@ -170,8 +171,10 @@ One-time setup:
 Each release:
 
 ```powershell
-$env:GH_TOKEN = "<your token>"; npm run release -- --bump patch --notes "What changed"
+npm run release -- --bump patch --notes "What changed"
 ```
+
+It asks for the token (or uses `GH_TOKEN` if that's set) and checks it before changing anything.
 
 `--bump patch` (or `minor`, `major`) raises the version in `package.json`. `--notes-file <file>` takes the notes from a Markdown file instead of the command line. The script compares what's inside the exe with the last release and builds a new installer only when it changed. Otherwise it publishes just the code bundle. Add `--installer` to force a new installer anyway (installed copies then download and run it), or `--fresh-installer` to add an installer for new downloads only: it has this version's code built in, and installed copies keep their exe and take the small code update.
 
@@ -189,6 +192,7 @@ Your library is one JSON file at `%APPDATA%\eclipse\library.json`. It's saved as
 - `prefs.json`: preferences such as the Discord status switches, the cover source, whether the play log is on, and the service and volume music plays at.
 - `covers`: covers you added from your computer.
 - `discord-covers.json`: the public links of those covers, once uploaded for the Discord status.
+- `lyrics.json`: lyrics you wrote, pasted or timed, and the version and timing you chose for a song (see [Lyrics](#lyrics)).
 - `plays.jsonl`: the play log, one line per play (see [Listening history](#listening-history)).
 - `history.json`: Spotify and Apple Music history you imported.
 - `spotify-sync.json` and `spotify-token.bin`: plays from Spotify sync, and its encrypted sign-in, when you've connected it.
@@ -227,6 +231,29 @@ A song with neither a file nor a link has nothing to play from; Eclipse says so 
 **Controls.** Play, pause, next and previous work on whatever is on, from Home, the strip and the [global shortcuts](#keyboard-shortcuts). For music Eclipse plays itself there is also a volume slider, and you can drag the moon along its orbit to move through the song. Starting a record in Eclipse pauses the app that was playing, and Eclipse stops its own music when you start something in another app.
 
 What Eclipse plays is logged in your [listening history](#listening-history) like any other play. The embedded player talks to youtube-nocookie.com or soundcloud.com while a single plays from there; file paths stay in your library file and are never part of a shared profile.
+
+## Lyrics
+
+**Lyrics** on the strip or on Home opens the words of the song that's playing, from any section and on a phone. Pick a song's ring in an album's panel for **Lyrics** of that one, playing or not.
+
+Eclipse looks in these places, in this order:
+
+1. Words you wrote, pasted or timed yourself. These always win.
+2. The lyrics in your music file's own tags (MP3, WAV, AIFF, FLAC, Ogg, Opus and M4A).
+3. An `.lrc` file beside your music file, with the same name. In the web app only files you added are there to read, so this is for Windows.
+4. [LRCLIB](https://lrclib.net), a free, open library of lyrics, most of them timed.
+5. [lyrics.ovh](https://lyrics.ovh), for plain words when nothing else has any.
+
+After your own, the first that's timed to this recording is shown, or else the first with any words. A version timed to a recording of another length is shown without following the song. LRCLIB also says when a song is instrumental.
+
+- **Following.** The words run around the edge of a record. A point of light, in a color from the album cover, breaks over the edge above the word being sung when the timings go that far; otherwise the edge over the line lights up. Lines already sung are pressed into the grooves, and the view steps back to the whole record when nobody sings for a while. When Eclipse is the one playing, click a line to go there. Scroll or use the arrow keys to read ahead; **Back to the song** catches up.
+- **Reading.** Words that can't follow the song (not timed, timed to another recording, or of a song that isn't playing) are a plain page beside the record.
+- **Earlier** and **Later** move the timings by a quarter of a second, and Eclipse remembers it for that song.
+- **Other versions** lists everything every source has. The one you pick is kept for that song.
+- **Edit** changes the words, and **Open a file** brings in an `.lrc` or `.txt`. Times like `[01:23.45]` in front of a line are kept.
+- **Time them** times the words by tapping along: play the song and press Space (or tap the button on a phone) as each line starts. Backspace takes the last one back.
+
+Nothing is asked of LRCLIB or lyrics.ovh until you open a song's lyrics, and then only for its title, artist, album and length. What they answer is remembered until Eclipse closes and never saved. Your own words stay on this device: they don't sync.
 
 ## Unreleased singles
 
@@ -500,7 +527,7 @@ Global media shortcuts work from any app:
 
 Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
 
-In the app, **Esc** closes the album panel. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll or double-click to zoom, drag to move, right-drag (or Shift-drag) to turn and tilt it, and click a genre or a person to fly in or a record to open it. From the keyboard, Tab steps through the genres and the people around them; with the map focused, the arrow keys move it, + and − zoom, and **Esc** steps back: from a person to everyone, then to your whole map.
+In the app, **Esc** closes the album panel and the lyrics. While you time lyrics, **Space** marks a line and **Backspace** takes the last one back. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll or double-click to zoom, drag to move, right-drag (or Shift-drag) to turn and tilt it, and click a genre or a person to fly in or a record to open it. From the keyboard, Tab steps through the genres and the people around them; with the map focused, the arrow keys move it, + and − zoom, and **Esc** steps back: from a person to everyone, then to your whole map.
 
 ## How media control works
 
@@ -525,7 +552,8 @@ scripts/
 blood/                 Eclipse's rules, written in Blood: matching, imports, plays, Wrapped, tags, links, sync, the site's checks
   journeys.blood       the map at an earlier date (Rewind), and a way between two albums (Routes)
   lists.blood          what a list may hold, what of it a friend is sent, and its stats
-  checks/              compares the rules with the JavaScript they replaced
+  lyrics.blood         what lyrics say is sung when, and which answer is the song
+  checks/              compares the rules with the JavaScript they replaced, and checks the lyrics rules
 src/                   the app code; ships as code updates
   core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
     eclipse.wasm       Eclipse's rules, built from blood/ (npm run blood)
@@ -533,6 +561,7 @@ src/                   the app code; ships as code updates
     host.js            what the code asks of where it runs (saved data, the user's files, dialogs, sign-ins); each app fills it in
     app.js             everything the window asks for, by channel; background genre tagging, covers, track lists; what's playing
     store.js           the library: albums, ratings, lists, profiles
+    lyrics.js          finds a song's lyrics, and keeps your own
     lists.js           gathers what a list's stats are counted from
     musicbrainz.js     album search, lookup, genres and track lists (rate-limited queue)
     plays.js           listening history: the play log and imported Spotify and Apple Music history
@@ -589,6 +618,8 @@ src/                   the app code; ships as code updates
     journeys.js        Rewind and Routes: their words, buttons and the time line
     home.js            Home: what's playing as a record with a song on every orbit (the player you drop records on), Up next, recently rated, what's left to rate
     library.js, taste.js, import.js   the Library, the taste profile and Settings
+    lyrics.js          Lyrics: the words over everything, other versions, editing and timing them
+    lyricstage.js      draws the record, its light and the words around it
     lists.js           Lists: the overview, the canvas and arranging it, its stats, and the lists in an album's panel
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     account.js         Your account in Settings, and the questions asked when signing in and out
@@ -663,6 +694,8 @@ What Eclipse works out, as opposed to what it fetches, saves or draws, is writte
 After changing anything in `blood/`, run `npm run blood` and commit the new `src/core/eclipse.wasm` with it. That needs Blood 0.0.26 and LLVM 21, on `PATH` or in `BLOOD_HOME` and `LLVM_HOME`; nothing else does, releases included. `node scripts/blood.js --check` only checks the code.
 
 `node blood/checks/compare.js <folder>` asks the rules and the JavaScript they replaced the same made-up questions and shows any answer that differs. `<folder>` holds that older source (for example `git worktree add ../eclipse-before 7ba157d`); add names such as `library sync` to compare only those parts.
+
+`node blood/checks/lyrics.js` checks the lyrics rules on made-up words.
 
 ## Troubleshooting
 

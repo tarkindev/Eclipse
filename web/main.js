@@ -132,7 +132,7 @@ async function save() {
 /** Nothing going on that loading the page again would interrupt. */
 function idle() {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
-  const playing = [...document.querySelectorAll('audio')].some((a) => !a.paused) || document.querySelector('.embed iframe, .wrapped-overlay');
+  const playing = [...document.querySelectorAll('audio')].some((a) => !a.paused) || document.querySelector('.embed iframe, .wrapped-overlay, .lyrics:not([hidden])');
   return !typing && !playing && !document.querySelector('dialog[open], .drawer.is-open');
 }
 
