@@ -201,27 +201,27 @@
   .review { font-size: 16px; }
 
   /* ------------------------------------------------------------------------
-     Lyrics: the record and the song across the top, the words under them
+     Lyrics: the record above the words when they aren't followed
      ------------------------------------------------------------------------ */
-  .lyrics { position: fixed; inset: 0 0 calc(var(--tabs-height) + var(--safe-bottom) + var(--player-height)) 0; z-index: 15; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 0; padding: calc(var(--space-3) + var(--safe-top)) var(--gutter) 0; }
-  .ly-close { top: calc(var(--space-3) + var(--safe-top)); right: 10px; width: 44px; height: 44px; }
-  .ly-side { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; align-self: start; gap: 0 12px; padding-bottom: var(--space-3); border-bottom: 1px solid var(--color-separator); }
-  .ly-record { display: block; width: 48px; margin: 0; }
-  .ly-record i { width: 4px; height: 4px; margin: -2px; }
-  .ly-song { min-width: 0; padding-right: 44px; }
-  .ly-title { font-size: 20px; -webkit-line-clamp: 1; }
-  .ly-artist { margin-top: 1px; font-size: var(--text-sm); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .ly-tools { grid-column: 1 / -1; gap: 0; margin-top: var(--space-2); }
-  .ly-tools:empty { display: none; }
-  .ly-tools .link { min-height: 36px; }
-  .ly-nudge, .ly-acts { align-items: center; gap: 0 18px; }
-  .ly-lines { padding: var(--space-5) 0; }
-  .ly-lines.is-timed::before { height: 20vh; }
-  .ly-line { max-width: none; }
-  .is-timed .ly-line { font-size: 26px; }
-  .ly-sheet { max-width: none; padding: var(--space-4) 0; }
+  .lyrics { position: fixed; inset: 0 0 calc(var(--tabs-height) + var(--safe-bottom) + var(--player-height)) 0; z-index: 15; }
+  .ly-close { top: calc(6px + var(--safe-top)); right: 8px; width: 44px; height: 44px; }
+  .ly-tools { gap: 0 18px; padding: 4px 0; }
+  .ly-tools .link { min-height: 40px; }
+  .ly-nudge, .ly-acts { gap: 0 18px; }
+  .ly-back { bottom: 112px; }
+  .ly-page { inset: 31% 0 0 0; width: auto; padding: 0 var(--gutter); }
+  .lyrics[data-mode="read"] .ly-page { bottom: 72px; }
+  .ly-title { font-size: 32px; -webkit-line-clamp: 2; }
+  .ly-artist { margin-top: 2px; font-size: var(--text-md); }
+  .ly-body { margin-top: 0; }
+  .ly-lines { padding-right: 0; }
+  .ly-line { max-width: none; font-size: 20px; }
+  /* Writing, choosing and tapping need the whole screen. */
+  .lyrics:not([data-mode="read"]) .ly-page { inset: 0; padding: calc(var(--space-3) + var(--safe-top)) var(--gutter) var(--space-3); background: var(--color-bg); }
+  .lyrics:not([data-mode="read"]) .ly-title { padding-right: 44px; font-size: 22px; -webkit-line-clamp: 1; }
+  .is-tap .ly-line { font-size: 26px; }
+  .ly-sheet { max-width: none; }
   .ly-box { font-size: 16px; }
-  .ly-tap { padding-bottom: var(--space-3); }
   .ly-tap-btn { flex: 1 0 100%; height: 56px; }
   body[data-lyrics] .toast { bottom: calc(var(--tabs-height) + var(--safe-bottom) + var(--player-height) + 12px); }
 

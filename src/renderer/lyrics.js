@@ -1,15 +1,15 @@
 'use strict';
 
-/* global eclipse, App, Playback, Orbits, h, $, fill, toast, TOUCH */
+/* global eclipse, App, LyricStage, Playback, Orbits, h, $, fill, toast, TOUCH */
 /* exported Lyrics */
 
-// A song's lyrics over the whole space, from any section, with its record
-// turning beside them and the player strip kept underneath. They follow the
-// song when they're timed: the line being sung is lit, word by word when the
-// timings go that far, and clicking a line jumps there when Eclipse is the one
-// playing. From here you can also pick another version, write or paste your
-// own, and time them by tapping along. Where they're found is in
-// src/core/lyrics.js; what you write is kept on this device.
+// A song's lyrics over the whole space, from any section, with the player strip
+// kept underneath. They follow the song when they're timed, drawn around its
+// record (lyricstage.js); clicking a line jumps there when Eclipse is the one
+// playing. Words that can't be followed are a page beside the record. From here
+// you can also pick another version, write or paste your own, and time them by
+// tapping along. Where they're found is in src/core/lyrics.js; what you write is
+// kept on this device.
 const Lyrics = (() => {
   const el = $('lyrics');
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -30,10 +30,9 @@ const Lyrics = (() => {
   let lastFocus = null;
   let inerted = [];
 
-  let rows = [];           // the lines on screen: { t, el, words: [{ t, el }] }
-  let at = -2;             // the one being sung; -1 before the first
-  let following = true;    // the page keeps up with it; scrolling by hand lets go
-  let timer = null;
+  let rows = [];           // the lines on the page, by their number; while they're followed they're there for the keyboard and screen readers
+  let at = -1;             // the one being sung; -1 before the first
+  let drawn = '';          // what the page was last put up for
 
   // ------------------------------------------------------------ the song
   const active = () => media.status === 'active' && !Playback.waiting(media);
@@ -60,6 +59,7 @@ const Lyrics = (() => {
   const canSeek = () => live() && media.internal && media.canSeek;
   const shown = () => (answer && answer.ok && answer.shown) || null;
   const timed = () => { const v = shown(); return Boolean(v && v.timed && v.fits); };
+  const followed = () => mode === 'read' && timed() && live();
 
   function position() {
     const moved = media.playing ? Math.max(0, Date.now() - (media.receivedAt || Date.now())) : 0;
@@ -69,44 +69,54 @@ const Lyrics = (() => {
 
   // ------------------------------------------------------------ the page
   const ICONS = { close: 'M6 6l12 12M18 6L6 18' };
-  const img = h('img', { alt: '' });
   const titleEl = h('h2', { class: 'ly-title' });
   const artistEl = h('p', { class: 'ly-artist' });
   const toolsEl = h('div', { class: 'ly-tools' });
   const bodyEl = h('div', { class: 'ly-body' });
-  const backBtn = h('button', { class: 'button ly-back', hidden: true, onclick: () => follow(true) }, 'Back to the song');
+  const backBtn = h('button', { class: 'button ly-back', hidden: true, onclick: () => follow() }, 'Back to the song');
   const closeBtn = h('button', { class: 'icon-button ly-close', 'aria-label': 'Close lyrics', onclick: () => close() },
     h('svg', { viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true' }, h('path', { d: ICONS.close, stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' })));
   fill(el,
-    h('div', { class: 'ly-side' },
-      h('div', { class: 'ly-record', 'aria-hidden': 'true' }, img, h('i')),
-      h('div', { class: 'ly-song' }, titleEl, artistEl),
-      toolsEl),
-    h('div', { class: 'ly-main' }, bodyEl, backBtn),
-    closeBtn);
+    LyricStage.canvas,
+    h('div', { class: 'ly-page' }, h('div', { class: 'ly-song' }, titleEl, artistEl), bodyEl),
+    backBtn, toolsEl, closeBtn);
 
   function drawSong() {
     const a = song && song.id ? App.byId.get(song.id) : live() ? App.albumOf(media) : null;
-    const src = (live() && artwork) || (a && a.image) || '';
-    if (src) { if (img.getAttribute('src') !== src) img.src = src; } else img.removeAttribute('src');
-    img.classList.toggle('is-visible', Boolean(src));
+    LyricStage.cover((live() && artwork) || (a && a.image) || '');
     titleEl.textContent = song ? song.title : '';
     titleEl.title = titleEl.textContent;
     artistEl.textContent = song ? song.artist : '';
-    el.dataset.turning = String(Boolean(live() && media.playing));
   }
+
+  const NONE = [];
+  /** How it's laid out: the title alone while it looks, the words around the record while they're followed, or a page beside it. */
+  function lay() {
+    const view = followed() ? 'follow' : mode === 'read' && song && !answer ? 'wait' : 'beside';
+    el.dataset.view = view;
+    LyricStage.connect({ seek: canSeek() ? go : null });
+    LyricStage.set({ key: keyOf(song), title: song ? song.title : '', artist: song ? song.artist : '', lines: view === 'follow' ? shown().lines : NONE, length: ((live() && media.durationMs) || (song && song.ms) || 0) / 1000 }, view);
+    stir();
+  }
+
+  // The buttons go while you listen, and come back when you move.
+  let idle = null;
+  function stir() {
+    el.classList.remove('is-listening'); clearTimeout(idle);
+    if (open && el.dataset.view === 'follow' && media.playing) idle = setTimeout(() => el.classList.add('is-listening'), TOUCH.matches ? 4000 : 2600);
+  }
+  for (const type of ['pointermove', 'pointerdown', 'keydown', 'focusin']) el.addEventListener(type, stir);
 
   const seconds = (ms) => `${ms > 0 ? '+' : ms < 0 ? '−' : ''}${(Math.abs(ms) / 1000).toFixed(1)} s`;
 
   /** Beside the words: where they're from, and what you can do with them. */
   function drawTools() {
     const v = shown();
-    if (mode !== 'read' || !v) { fill(toolsEl); return; }
+    if (mode !== 'read' || !v) { fill(toolsEl, mode === 'read' && song && !answer && h('p', { class: 'ly-from ly-wait', role: 'status', text: 'Looking for the words' })); return; }
     const words = v.worded && v.fits ? 'timed word by word' : timed() ? 'timed' : 'not timed';
     const act = (text, fn) => h('button', { class: 'link', onclick: fn }, text);
     fill(toolsEl,
-      h('p', { class: 'ly-from', text: `${v.name}, ${words}` }),
-      v.timed && !v.fits && h('p', { class: 'ly-from', text: 'Its timings are for another recording, so it doesn’t follow this one.' }),
+      h('p', { class: 'ly-from', text: `${v.name}, ${words}${v.timed && !v.fits ? '. Its timings are for another recording, so it doesn’t follow this one.' : ''}` }),
       timed() && h('div', { class: 'ly-nudge', role: 'group', 'aria-label': 'Move the timings' },
         act('Earlier', () => nudge(-250)),
         h('span', { class: 'num', 'aria-live': 'polite', text: seconds(answer.shift) }),
@@ -123,17 +133,15 @@ const Lyrics = (() => {
 
   function draw() {
     if (!open) return;
-    clearTimeout(timer);
-    rows = []; at = -2;
+    rows = []; at = -1; drawn = `${followed()} ${canSeek()}`;
     el.dataset.mode = mode;
-    drawSong(); drawTools();
-    backBtn.hidden = true;
+    drawSong(); drawTools(); lay();
     if (mode === 'versions') return drawVersions();
     if (mode === 'edit') return; // the box is put up once, by startEdit: drawing it again would lose the cursor
     if (mode === 'tap') return drawTap();
     const own = does('Write or paste them', startEdit);
     if (!song) fill(bodyEl, say(active() ? 'This song has no name' : 'Nothing playing', active() ? 'Without one there’s nothing to look for.' : 'Play something and its words come up here.'));
-    else if (!answer) fill(bodyEl, h('p', { class: 'ly-wait', role: 'status', text: 'Looking for the words' }));
+    else if (!answer) fill(bodyEl);
     else if (!answer.ok) fill(bodyEl, say('That didn’t work', answer.error || '', does('Try again', () => load(true), true), own));
     else if (answer.instrumental) fill(bodyEl, say('Instrumental', 'LRCLIB has this song down as having no words.', own));
     else if (!shown()) {
@@ -145,75 +153,45 @@ const Lyrics = (() => {
 
   // ------------------------------------------------------------ the words
   function drawLines() {
-    const go = timed() && canSeek();
-    const v = shown();
-    const list = h('div', { class: `ly-lines${timed() ? ' is-timed' : ''}`, tabindex: '0', role: 'group', 'aria-label': `Lyrics of ${song.title}` });
-    for (const l of v.lines) {
-      const words = timed() ? l.words.map(([t, text]) => ({ t, el: h('span', { class: 'ly-w', text }) })) : [];
-      const inside = l.text ? (words.length ? words.map((w) => w.el) : l.text) : h('span', { class: 'ly-rest', 'aria-label': 'No singing' }, h('i'), h('i'), h('i'));
-      const line = h(go ? 'button' : 'p', { class: `ly-line${l.gap ? ' is-verse' : ''}`, dir: 'auto', tabindex: go ? '-1' : null, onclick: go ? () => { Playback.seek(Math.max(0, l.t + answer.shift)); follow(true); } : null }, inside);
-      rows.push({ t: l.t, el: line, words });
-      list.append(line);
-    }
-    fill(bodyEl, list);
-    list.addEventListener('wheel', letGo, { passive: true });
-    list.addEventListener('touchmove', letGo, { passive: true });
-    list.addEventListener('keydown', (e) => {
-      if (/^(PageUp|PageDown|Home|End)$/.test(e.key)) { letGo(); return; }
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      letGo();
-      if (!go) return;
-      e.preventDefault();
-      const from = rows.findIndex((r) => r.el === document.activeElement);
-      const to = rows[Math.max(0, Math.min(rows.length - 1, from === -1 ? Math.max(0, at) : from + (e.key === 'ArrowDown' ? 1 : -1)))];
-      to.el.focus({ preventScroll: true }); to.el.scrollIntoView({ block: 'nearest' });
+    const on = followed(); const can = on && canSeek(); let gap = false;
+    const list = h('div', { class: 'ly-lines', tabindex: can ? null : '0', role: 'group', 'aria-label': `Lyrics of ${song.title}` });
+    shown().lines.forEach((l, i) => {
+      if (!l.text) { gap = true; return; }
+      const line = h(can ? 'button' : 'p', { class: `ly-line${l.gap || gap ? ' is-verse' : ''}`, dir: 'auto', tabindex: can ? '-1' : null, onclick: can ? () => go(i) : null, onfocus: can ? () => { LyricStage.look(i); LyricStage.mark(line.matches(':focus-visible') ? i : -1); } : null, onblur: can ? () => LyricStage.mark(-1) : null }, l.text);
+      gap = false; rows[i] = line; list.append(line);
     });
-    following = true;
-    step(true);
+    fill(bodyEl, list);
+    if (can) { const first = rows.find(Boolean); if (first) first.tabIndex = 0; }
   }
 
-  /** Light the line being sung, and wait for the next one. Nothing runs between two words. */
-  function step(jump = false) {
-    clearTimeout(timer);
-    if (!open || mode !== 'read' || !rows.length || !timed()) return;
-    if (!live()) { light(-2); return; }
-    const now = position() - answer.shift;
-    let i = -1;
-    while (i + 1 < rows.length && rows[i + 1].t <= now) i++;
-    let next = rows[i + 1] ? rows[i + 1].t : Infinity;
-    light(i);
-    if (i >= 0) for (const w of rows[i].words) { const sung = w.t <= now; w.el.classList.toggle('is-sung', sung); if (!sung) next = Math.min(next, w.t); }
-    if (following && (jump || moved)) center(jump);
-    moved = false;
-    if (media.playing && next < Infinity) timer = setTimeout(step, Math.min(5000, Math.max(16, next - now)));
-  }
-
-  let moved = false;
+  /** The song has come to a line. */
   function light(i) {
-    if (i === at) return;
-    if (rows[at]) { rows[at].el.classList.remove('is-on'); rows[at].el.removeAttribute('aria-current'); if (rows[at].el.tabIndex === 0) rows[at].el.tabIndex = -1; }
-    at = i; moved = true;
-    bodyEl.firstChild.classList.toggle('is-off', i === -2);
-    if (rows[i]) { rows[i].el.classList.add('is-on'); rows[i].el.setAttribute('aria-current', 'true'); if (rows[i].el.tagName === 'BUTTON') rows[i].el.tabIndex = 0; }
+    if (!followed()) return;
+    const was = rows[at]; const now = rows[i]; at = i;
+    if (was) { was.classList.remove('is-on'); was.removeAttribute('aria-current'); }
+    if (!now) return;
+    now.classList.add('is-on'); now.setAttribute('aria-current', 'true');
+    if (now.tagName === 'BUTTON') for (const r of rows) if (r) r.tabIndex = r === now ? 0 : -1;
   }
 
-  function center(jump) {
-    const list = bodyEl.firstChild; const r = rows[Math.max(0, at)];
-    if (!list || !r || at === -2) return;
-    const top = r.el.offsetTop - list.clientHeight * 0.4 + r.el.offsetHeight / 2;
-    list.scrollTo({ top, behavior: jump || still.matches || document.hidden ? 'auto' : 'smooth' });
-  }
+  const go = (i) => { Playback.seek(Math.max(0, shown().lines[i].t + answer.shift)); follow(); };
+  const follow = () => { const had = document.activeElement === backBtn; LyricStage.follow(); if (had) closeBtn.focus({ preventScroll: true }); };
+  /** The arrow keys look ahead and back. */
+  function look(by) { const i = LyricStage.step(by); if (rows[i] && rows[i].tagName === 'BUTTON') rows[i].focus({ preventScroll: true }); }
 
-  function letGo() {
-    if (!following || !timed() || !live()) return;
-    following = false; backBtn.hidden = false;
-  }
-  function follow(smooth) { following = true; backBtn.hidden = true; moved = true; if (smooth) step(); else step(true); }
+  LyricStage.connect({
+    clock: () => {
+      const on = Boolean(song) && live(); const ms = on ? position() : 0;
+      return { t: Math.max(0, ms - ((answer && answer.shift) || 0)) / 1000, playing: on && media.playing, through: on && media.durationMs ? ms / media.durationMs : null };
+    },
+    line: light,
+    browse: (away) => { backBtn.hidden = !away; },
+  });
 
   async function nudge(by) {
     const of = song;
     answer.shift += by;
-    drawTools(); step();
+    drawTools(); LyricStage.wake();
     const again = [...toolsEl.querySelectorAll('.ly-nudge .link')][by < 0 ? 0 : 1];
     if (again) again.focus({ preventScroll: true });
     await eclipse.lyrics.nudge(of, answer.shift);
@@ -329,7 +307,7 @@ const Lyrics = (() => {
 
   function drawTap() {
     const k = tap.times.length; const left = tap.lines.length - k;
-    const list = h('div', { class: 'ly-lines is-timed is-tap' }, tap.lines.map((l, i) => h('p', { class: `ly-line${l.gap ? ' is-verse' : ''}${i === k ? ' is-on' : ''}${i < k ? ' is-done' : ''}`, dir: 'auto', text: l.text })));
+    const list = h('div', { class: 'ly-lines is-tap' }, tap.lines.map((l, i) => h('p', { class: `ly-line${l.gap ? ' is-verse' : ''}${i === k ? ' is-on' : ''}${i < k ? ' is-done' : ''}`, dir: 'auto', text: l.text })));
     const how = tap.over ? `The song ended with ${left} ${left === 1 ? 'line' : 'lines'} to go.`
       : !media.playing ? 'Paused. Play the song to carry on.'
         : k ? `${left} ${left === 1 ? 'line' : 'lines'} to go`
@@ -378,7 +356,7 @@ const Lyrics = (() => {
   /** Show the words of what's playing, or of a song in your library: { id, track }. */
   function show(which = null) {
     fixed = which;
-    const now = playing();
+    const now = playing(); const started = !open;
     if (fixed && now && now.id === fixed.id && now.track === fixed.track) fixed = null; // it's what's on: keep following
     if (!open) {
       open = true;
@@ -392,15 +370,17 @@ const Lyrics = (() => {
     }
     tap = null; mode = 'read';
     song = wanted(); load();
+    if (started) LyricStage.start();
   }
 
   function close() {
     if (!open) return;
     if (mode === 'edit' && draft) toast('Not saved. Choose Edit for this song again to carry on.');
     open = false; asked++; tap = null; mode = 'read'; rows = [];
-    clearTimeout(timer);
+    clearTimeout(idle); LyricStage.stop();
     el.hidden = true;
     delete document.body.dataset.lyrics;
+    document.dispatchEvent(new CustomEvent('eclipse:lyrics'));
     button.setAttribute('aria-pressed', 'false');
     for (const x of inerted) x.inert = false;
     inerted = [];
@@ -417,6 +397,8 @@ const Lyrics = (() => {
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopPropagation();
       if (mode === 'read') close(); else { tap = null; if (mode === 'edit' && draft) toast('Not saved. Choose Edit for this song again to carry on.'); reading(); }
+    } else if (mode === 'read' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && el.dataset.view === 'follow' && !e.target.closest('.player')) {
+      e.preventDefault(); e.stopPropagation(); look(e.key === 'ArrowDown' ? 1 : -1);
     } else if (mode === 'tap' && (e.key === ' ' || e.key === 'Backspace')) {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat) { if (e.key === ' ') stamp(); else untap(); }
@@ -438,9 +420,9 @@ const Lyrics = (() => {
     }
     if (mode === 'edit') return;
     sync();
-    if (mode !== 'read' || !rows.length) return;
-    // Lines are buttons only while the song can be moved to them.
-    if (timed() && (rows[0].el.tagName === 'BUTTON') !== canSeek()) draw(); else step();
+    if (mode !== 'read') return;
+    // The lines are followed only while this song is on, and are buttons only while it can be moved to them.
+    if (shown() && drawn !== `${followed()} ${canSeek()}`) draw(); else { if (was.durationMs !== media.durationMs) lay(); if (was.playing !== media.playing) stir(); LyricStage.wake(); }
   }
 
   eclipse.media.onState(onMedia);
@@ -450,8 +432,7 @@ const Lyrics = (() => {
   });
   eclipse.media.get().then(({ state, artwork: art }) => { if (state) onMedia(state); if (art && art.dataUrl) { artwork = art.dataUrl; if (open) drawSong(); } });
   document.addEventListener('eclipse:library', () => { if (open) { drawSong(); sync(); } });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { moved = true; step(true); } });
-  window.addEventListener('resize', () => { if (open && mode === 'read' && following) { moved = true; step(true); } });
+  new ResizeObserver(() => LyricStage.room(toolsEl.offsetHeight + 6)).observe(toolsEl);
 
   return { show, close, get isOpen() { return open; } };
 })();

@@ -2201,85 +2201,48 @@ body[data-rating="rail"] .rail { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .friend-live { animation: none; } .friend-rec:hover { transform: none; } }
 
 /* ==========================================================================
-   Lyrics: a song's words over the whole space, its record beside them, and
-   the strip kept under them (lyrics.js)
+   Lyrics: a song's words over the whole space, and the strip kept under them
+   (lyrics.js). While they're followed they're drawn on the canvas around the
+   record (lyricstage.js); otherwise they're a page beside it.
    ========================================================================== */
 body[data-lyrics] .player { display: grid; }
-.lyrics {
-  position: absolute;
-  inset: 0;
-  z-index: 6;
-  display: grid;
-  grid-template-columns: minmax(200px, 25%) minmax(0, 1fr);
-  gap: clamp(28px, 5vw, 88px);
-  padding: 0 var(--gutter) 0 clamp(28px, 5vw, 88px);
-  background: var(--color-bg);
-  animation: fade-in var(--dur-base) var(--ease-standard);
-}
-.ly-close { position: absolute; top: var(--space-3); right: var(--gutter); z-index: 2; }
-.ly-side { display: flex; flex-direction: column; align-items: flex-start; align-self: center; min-width: 0; }
-.ly-record {
-  position: relative;
-  width: min(100%, 220px, 34vh);
-  aspect-ratio: 1;
-  margin-bottom: var(--space-5);
-  border-radius: 50%;
-  background: repeating-radial-gradient(circle, rgba(255, 255, 255, 0.09) 0 0.7px, transparent 0.7px 3px), var(--color-umbra);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
-}
-.ly-record img { position: absolute; inset: 27%; width: 46%; height: 46%; border-radius: 50%; object-fit: cover; opacity: 0; background: var(--color-raised); animation: ly-turn 8s linear infinite paused; transition: opacity var(--dur-base) var(--ease-spring); }
-@keyframes ly-turn { to { transform: rotate(360deg); } }
-.ly-record img.is-visible { opacity: 1; }
-.lyrics[data-turning="true"] .ly-record img { animation-play-state: running; }
-.ly-record i { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--color-umbra); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4); }
-.ly-song { max-width: 100%; }
-.ly-title { font-family: var(--font-display); font-size: 30px; font-weight: 400; line-height: 1.1; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.ly-artist { margin-top: 4px; color: var(--color-text-secondary); }
-.ly-tools { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-5); }
-.ly-from { font-size: var(--text-sm); color: var(--color-text-tertiary); }
-.ly-nudge, .ly-acts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--space-4); }
-.ly-nudge .num { min-width: 52px; text-align: center; font-size: var(--text-sm); color: var(--color-text-tertiary); }
-
-.ly-main { position: relative; min-width: 0; min-height: 0; }
-.ly-body { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.ly-lines { flex: 1; min-height: 0; position: relative; overflow-y: auto; overscroll-behavior: contain; padding: 72px 56px 72px 0; outline-offset: -3px; }
-.ly-lines.is-timed { scrollbar-width: none; }
-/* Room above the first line and under the last, so either can sit where the one being sung does. */
-.ly-lines.is-timed::before { content: ""; display: block; height: 30vh; }
-.ly-lines.is-timed::after { content: ""; display: block; height: 52vh; }
-.ly-line {
-  display: block;
-  width: fit-content;
-  max-width: 24em;
-  padding: 0.22em 0;
-  font-size: 20px;
-  line-height: 1.35;
-  text-align: start;
-  color: var(--color-text);
-  border-radius: var(--radius-md);
-  overflow-wrap: anywhere;
-}
-p.ly-line { user-select: text; }
-.ly-line.is-verse { margin-top: 1.1em; }
-.is-timed .ly-line { font-size: clamp(24px, 2.7vw, 38px); font-weight: 500; line-height: 1.25; color: var(--color-text-tertiary); text-wrap: balance; transition: color var(--dur-slow) var(--ease-standard); }
-.is-timed .ly-line.is-on { color: var(--color-light); }
-.is-timed button.ly-line:hover:not(.is-on) { color: var(--color-text-secondary); }
-/* Another song is playing, or none: nothing to follow, so they're all there to read. */
-.is-timed.is-off .ly-line { color: var(--color-text-secondary); }
-.ly-w { white-space: pre-wrap; transition: color var(--dur-base) var(--ease-standard); }
-.is-on .ly-w { color: var(--color-text-secondary); }
-.is-on .ly-w.is-sung { color: var(--color-light); }
-.ly-rest { display: inline-flex; gap: 0.36em; padding: 0.3em 0; }
-.ly-rest i { width: 0.24em; height: 0.24em; border-radius: 50%; background: currentColor; }
-.ly-back { position: absolute; left: 0; bottom: var(--space-5); background: var(--color-bg); }
+.lyrics { position: absolute; inset: 0; z-index: 6; overflow: hidden; background: var(--color-bg); animation: fade-in var(--dur-base) var(--ease-standard); }
+.ly-sky { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+.ly-close { position: absolute; top: var(--space-3); right: var(--gutter); z-index: 3; background: rgba(13, 13, 13, 0.82); }
+.ly-close:hover { background: var(--color-raised); }
+.ly-back { position: absolute; left: 50%; bottom: 60px; z-index: 3; translate: -50% 0; background: var(--color-bg); }
 .ly-back:hover:not(:disabled) { background: var(--color-raised); }
 
-.ly-say, .ly-wait { margin: auto 0; max-width: 30em; }
-.ly-wait { font-size: var(--text-lg); color: var(--color-text-tertiary); animation: fade-in 400ms 250ms both; }
-.ly-say h3, .ly-sheet h3 { margin: 0 0 var(--space-2); font-family: var(--font-display); font-size: 34px; font-weight: 400; line-height: 1.1; }
+/* What you can do with the words: there when you move, gone while you listen. */
+.ly-tools { position: absolute; left: var(--gutter); right: var(--gutter); bottom: 0; z-index: 2; display: flex; align-items: center; gap: 4px var(--space-5); min-height: 48px; font-size: var(--text-sm); color: var(--color-text-tertiary); pointer-events: none; }
+.ly-tools > * { pointer-events: auto; }
+.ly-from { min-width: 0; margin-right: auto; }
+.ly-nudge, .ly-acts { display: flex; flex: none; align-items: center; gap: 0 var(--space-4); }
+.ly-acts { gap: 0 var(--space-5); }
+.ly-nudge .num { min-width: 46px; text-align: center; }
+.ly-tools, .ly-close { transition: opacity 500ms var(--ease-standard), background var(--dur-fast) var(--ease-spring); }
+.lyrics.is-listening { cursor: none; }
+.is-listening .ly-tools:not(:focus-within), .is-listening .ly-close:not(:focus-visible) { opacity: 0; }
+.is-listening .ly-tools:not(:focus-within) > *, .is-listening .ly-close:not(:focus-visible) { pointer-events: none; }
+
+/* The page beside the record. */
+.ly-page { position: absolute; inset: 0 auto 48px 0; z-index: 1; display: flex; flex-direction: column; width: 58%; padding: clamp(28px, 11vh, 104px) 0 0 clamp(28px, 6vw, 104px); }
+.lyrics:not([data-view="beside"]) .ly-page { width: 1px; height: 1px; inset: 0 auto auto 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.ly-title { font-family: var(--font-display); font-size: clamp(34px, 4vw, 52px); font-weight: 400; line-height: 1.05; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ly-artist { margin-top: 6px; font-size: var(--text-lg); color: var(--color-text-secondary); }
+.ly-title:empty, .ly-artist:empty { display: none; }
+.ly-body { display: flex; flex: 1; flex-direction: column; min-height: 0; margin-top: var(--space-4); }
+.ly-lines { flex: 1; min-height: 0; position: relative; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) 40px 64px 0; scrollbar-width: none; outline-offset: -3px; mask-image: linear-gradient(transparent, #000 32px, #000 calc(100% - 64px), transparent); }
+.ly-line { display: block; width: fit-content; max-width: 26em; font-size: 23px; line-height: 1.55; text-align: start; color: var(--color-text); overflow-wrap: anywhere; }
+p.ly-line { user-select: text; }
+.ly-line.is-verse { margin-top: 1.3em; }
+
+.ly-wait { animation: fade-in 400ms 250ms both; }
+.ly-say { max-width: 30em; margin-top: var(--space-5); }
+.ly-say h3, .ly-sheet h3 { margin: 0 0 var(--space-2); font-size: 22px; font-weight: 500; line-height: 1.2; }
 .ly-say p { color: var(--color-text-secondary); }
 .ly-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-4); }
-.ly-sheet { display: flex; flex-direction: column; max-width: 640px; min-height: 0; height: 100%; padding: 64px 0 var(--space-5); }
+.ly-sheet { display: flex; flex-direction: column; max-width: 640px; min-height: 0; height: 100%; padding-top: var(--space-3); }
 .ly-sheet .muted { max-width: 34em; }
 .ly-box { flex: 1; min-height: 0; margin-bottom: var(--space-3); resize: none; font-size: var(--text-md); user-select: text; }
 .ly-versions { flex: 0 1 auto; min-height: 0; margin-top: var(--space-3); overflow-y: auto; }
@@ -2290,10 +2253,17 @@ p.ly-line { user-select: text; }
 .ly-v-name, .ly-v-first { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ly-v-kind, .ly-v-first { font-size: var(--text-sm); color: var(--color-text-tertiary); }
 .ly-v-first { grid-column: 1 / -1; }
+
+/* Tapping along: the line to come is the lit one. */
+.is-tap { padding-top: 24vh; }
+.is-tap::after { content: ""; display: block; height: 40vh; }
+.is-tap .ly-line { padding: 0.16em 0; font-size: clamp(24px, 2.6vw, 36px); line-height: 1.25; color: var(--color-text-tertiary); text-wrap: balance; transition: color var(--dur-slow) var(--ease-standard); }
+.is-tap .ly-line.is-on { color: var(--color-light); }
 .is-tap .ly-line.is-done { color: var(--color-text-quaternary); }
-.ly-tap { flex: none; padding: var(--space-3) 0 var(--space-5); border-top: 1px solid var(--color-separator); }
+.ly-tap { flex: none; max-width: 640px; padding-top: var(--space-3); border-top: 1px solid var(--color-separator); }
 .ly-tap .ly-row { margin-top: var(--space-2); }
 .ly-how { color: var(--color-text-secondary); }
 
-@media (max-height: 560px) { .ly-record { display: none; } }
-@media (prefers-reduced-motion: reduce) { .ly-record img, .ly-wait { animation: none; } }
+@media (max-width: 1000px) { .ly-tools { flex-wrap: wrap; gap: 0 var(--space-5); padding: 8px 0; } .ly-from { flex: 1 0 100%; } .ly-nudge { margin-right: auto; } }
+@media (max-height: 560px) { .ly-page { padding-top: 20px; } .ly-title { font-size: 26px; -webkit-line-clamp: 1; } .is-tap { padding-top: 8vh; } }
+@media (prefers-reduced-motion: reduce) { .ly-wait { animation: none; } .ly-tools, .ly-close { transition: none; } }

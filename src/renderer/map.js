@@ -905,10 +905,11 @@ const Scene = (() => {
     drawStage();
     if (trip && trip.done) { land(); findSlots(); if (show && show.album && records.some((r) => r.a.id === show.album.id)) guest = null; wake(); }
     if (records.some((r) => r.title > 0 && r.title < 1) || crowd.some((r) => r.title > 0 && r.title < 1 && r.w.amt > 0.01)) fading = true;
-    if (document.hidden) return;
+    if (document.hidden || 'lyrics' in document.body.dataset) return; // or the lyrics are over it
     if (moving || fading || trip || turning || (map && motion && drift > 0 && !opened && !held && wells.length)) again();
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { slow = 0.016; wake(); } });
+  document.addEventListener('eclipse:lyrics', () => { slow = 0.016; wake(); });
 
   // ---- Words ----------------------------------------------------------------
   /** Albums most alike in genre, by other artists. */

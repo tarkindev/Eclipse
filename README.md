@@ -246,7 +246,8 @@ Eclipse looks in these places, in this order:
 
 After your own, the first that's timed to this recording is shown, or else the first with any words. A version timed to a recording of another length is shown without following the song. LRCLIB also says when a song is instrumental.
 
-- **Following.** The line being sung is lit, word by word when the timings go that far. When Eclipse is the one playing, click a line to go there. Scroll to read ahead; **Back to the song** catches up.
+- **Following.** The words run around the edge of a record. A point of light, in a color from the album cover, breaks over the edge above the word being sung when the timings go that far; otherwise the edge over the line lights up. Lines already sung are pressed into the grooves, and the view steps back to the whole record when nobody sings for a while. When Eclipse is the one playing, click a line to go there. Scroll or use the arrow keys to read ahead; **Back to the song** catches up.
+- **Reading.** Words that can't follow the song (not timed, timed to another recording, or of a song that isn't playing) are a plain page beside the record.
 - **Earlier** and **Later** move the timings by a quarter of a second, and Eclipse remembers it for that song.
 - **Other versions** lists everything every source has. The one you pick is kept for that song.
 - **Edit** changes the words, and **Open a file** brings in an `.lrc` or `.txt`. Times like `[01:23.45]` in front of a line are kept.
@@ -618,6 +619,7 @@ src/                   the app code; ships as code updates
     home.js            Home: what's playing as a record with a song on every orbit (the player you drop records on), Up next, recently rated, what's left to rate
     library.js, taste.js, import.js   the Library, the taste profile and Settings
     lyrics.js          Lyrics: the words over everything, other versions, editing and timing them
+    lyricstage.js      draws the record, its light and the words around it
     lists.js           Lists: the overview, the canvas and arranging it, its stats, and the lists in an album's panel
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     account.js         Your account in Settings, and the questions asked when signing in and out
