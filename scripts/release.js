@@ -16,12 +16,15 @@
 // Every release has a signed update.json and a code bundle. A new installer is
 // built only when something inside the exe changed (Electron, dependencies,
 // shell/, the build settings or the icon); otherwise installed copies just
-// download the code bundle. GitHub uploads need GH_TOKEN (a token with
-// Contents: read and write on the repo).
+// download the code bundle. GitHub uploads need a token with Contents: read
+// and write on the repo: GH_TOKEN if it's set, else the script asks for it.
 
+const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline');
+const { Writable } = require('node:stream');
 const { cmpVersion, createPack, sha256, signManifest, verifyManifest } = require('../shell/common');
 const { privateKeyPath } = require('./paths');
 
@@ -138,9 +141,40 @@ async function github(token, method, url, body, headers = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-async function publishGithub(repo, version, files, notes) {
-  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-  if (!token) throw new Error('Set GH_TOKEN to a GitHub token that can write to the repo, then run this again.');
+/** What's on the clipboard, as text. */
+const clipboard = () => String(spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw'], { encoding: 'utf8', windowsHide: true }).stdout || '');
+
+/** Ask for a line in the terminal, showing stars for what's typed or pasted. */
+function askHidden(question, input = process.stdin, paste = clipboard) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${question}\n> `);
+    const rl = readline.createInterface({ input, output: new Writable({ write: (_chunk, _enc, done) => done() }), terminal: true });
+    let answer = null;
+    input.on('keypress', (_ch, key) => {
+      if (answer !== null) return;
+      // Some Windows terminals hand Ctrl+V to the program instead of pasting.
+      if (key && key.ctrl && key.name === 'v') rl.write(paste().trim().split(/\s/)[0]);
+      process.stdout.write(`\r\x1b[K> ${'*'.repeat(Math.min(rl.line.length, 40))}`);
+    });
+    rl.on('line', (line) => { answer = line.trim(); rl.close(); });
+    rl.on('close', () => { process.stdout.write('\n'); if (answer) resolve(answer); else reject(new Error('No token given. Nothing was changed.')); });
+  });
+}
+
+/** The GitHub token, checked before anything is changed or built. */
+async function githubToken(repo) {
+  let token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  if (!token) {
+    if (!process.stdin.isTTY) throw new Error('Set GH_TOKEN to a GitHub token that can write to the repo, then run this again.');
+    token = await askHidden('Paste your GitHub token (Ctrl+V or right-click), then press Enter. It shows as stars.');
+  }
+  try { await github(token, 'GET', `https://api.github.com/repos/${repo}`); } catch (err) {
+    throw new Error(/HTTP 401/.test(err.message) ? 'GitHub did not accept that token. Nothing was changed.' : `${err.message}\nNothing was changed.`);
+  }
+  return token;
+}
+
+async function publishGithub(token, repo, version, files, notes) {
   const api = `https://api.github.com/repos/${repo}`;
   // A draft first, so "latest" never points at a release without its update.json.
   const release = await github(token, 'POST', `${api}/releases`, { tag_name: `v${version}`, name: `Eclipse ${version}`, body: notes, draft: true });
@@ -156,6 +190,8 @@ async function publishGithub(repo, version, files, notes) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const { updates } = readJson(PKG_FILE).eclipse || {};
+  const token = !args.local && !args.buildOnly && updates && updates.github ? await githubToken(updates.github) : '';
   if (args.bump) bump(args.bump);
   const pkg = readJson(PKG_FILE);
   const version = pkg.version;
@@ -250,11 +286,11 @@ async function main() {
         ? `New here? Download **Eclipse-Setup-${version}.exe** below. Installed copies update themselves; they don't need it.`
         : `Code update: installed copies update themselves. New here? Download [Eclipse-Setup-${(download || installer).version}.exe](${(download || installer).url}); it updates itself on first launch.`,
   ].filter(Boolean).join('\n\n');
-  const url = await publishGithub(repo, version, assets, notes);
+  const url = await publishGithub(token, repo, version, assets, notes);
   console.log(`\nPublished Eclipse ${version}: ${url}`);
 }
 
 main().catch((err) => {
   console.error(`\n${err.message}`);
-  process.exit(1);
+  process.exitCode = 1;
 });

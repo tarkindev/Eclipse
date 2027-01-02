@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene, Lists */
+/* global eclipse, Lyrics, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene, Lists */
 /* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
 
 /** In a browser (the web app) rather than the Windows app. A few things work or read differently there. */
@@ -200,7 +200,7 @@ const App = {
   },
 
   /** Show a section. The records in it fly from where they were to where they belong there (map.js). */
-  show(name) { if (!this.views[name]) return; Rewind.leave(name); Routes.leave(name); Scene.go(name, () => this.swap(name)); },
+  show(name) { if (!this.views[name]) return; Lyrics.close(); Rewind.leave(name); Routes.leave(name); Scene.go(name, () => this.swap(name)); },
   swap(name) {
     if (name === 'import' && this.active !== 'import') this.from = this.started && this.shown ? this.active : 'home';
     this.active = name; this.shown = true;
@@ -297,6 +297,7 @@ const Drawer = (() => {
   }
 
   function open(id, { focus = 'rating' } = {}) {
+    Lyrics.close();
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
     if (openId !== id) { edit = null; picking = null; refocus = null; out = null; pointed = null; chosen = null; }
@@ -311,6 +312,7 @@ const Drawer = (() => {
   }
 
   function openExternal(album, profileName) {
+    Lyrics.close();
     const mine = App.findByKey(album.artist, album.title);
     if (mine) { open(mine.id); return; }
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
@@ -349,7 +351,8 @@ const Drawer = (() => {
     }, String(k))));
     return box(
       h('div', { class: 'nt-head' }, h('span', { class: 'nt-n', text: String(t.n || i + 1) }), h('span', { class: 'nt-title', text: t.title, title: t.title }), h('span', { class: 'nt-time', text: t.ms ? clock(t.ms) : '' })),
-      h('div', { class: 'nt-meta' }, h('span', { text: n ? playsText(n) : listen.id === a.id && listen.data ? 'Not played yet' : '' }), h('span', { text: own ? `Your score, ${own} out of 10` : sc ? `${sc.r} from ${sc.single.album ? sc.single.title : 'the single'}` : 'Not scored yet' })),
+      h('div', { class: 'nt-meta' }, h('span', { text: n ? playsText(n) : listen.id === a.id && listen.data ? 'Not played yet' : '' }), h('span', { text: own ? `Your score, ${own} out of 10` : sc ? `${sc.r} from ${sc.single.album ? sc.single.title : 'the single'}` : 'Not scored yet' }),
+        h('button', { class: 'link', onclick: () => Lyrics.show({ id: a.id, track: i }) }, 'Lyrics')),
       row);
   }
 

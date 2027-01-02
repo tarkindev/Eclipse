@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Taste, Unreleased, Created, Playback, Drag, Scene, Orbits, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
+/* global eclipse, App, Drawer, Lyrics, Taste, Unreleased, Created, Playback, Drag, Scene, Orbits, h, $, fill, toast, starRow, starInput, cover, disc, debounce, formatRating, RATING_WORDS */
 
 // Home: the record that's playing, up close, with one orbit per song and a moon
 // travelling the song that's on; your map lies on the horizon behind it.
@@ -333,6 +333,7 @@
         h('div', { class: 'now-actions' },
           transport(),
           media.internal && volumeControl(),
+          h('button', { class: 'button', 'data-fk': 'lyrics', onclick: () => Lyrics.show(a && pinned !== null ? { id: a.id, track: pinned } : null) }, 'Lyrics'),
           a && h('button', { class: 'button', 'data-fk': 'review', onclick: () => Drawer.open(a.id, { focus: 'review' }) }, a.review ? 'Edit review' : 'Write a review'),
           a && h('button', { class: 'button', 'data-fk': 'open', onclick: () => Drawer.open(a.id) }, 'Open album')),
         orbits.length > 1

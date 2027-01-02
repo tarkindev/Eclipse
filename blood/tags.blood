@@ -18,7 +18,7 @@ const PIECE: f64 = 65536.0 // the least worth reading at once
 struct Piece { from: f64, to: f64, data: Vec<u8> }
 
 /// A file being read: the pieces of it so far, and its tags once they're found.
-pub struct Tape { size: f64, pieces: Vec<Piece>, art: Vec<u8> }
+pub struct Tape { size: f64, pieces: Vec<Piece>, art: Vec<u8>, pub words: str = "" }
 
 pub fn Tape.new(size: f64) -> Tape { Tape { size, pieces: [], art: [] } }
 
@@ -45,7 +45,7 @@ fn Tape.at(tape: Tape, pos: f64, len: f64) -> [u8] fails { More } {
 /// The tags as they're found. The first of each wins.
 struct Found {
     title: str = "", artist: str = "", album_artist: str = "", album: str = "", track: str = "", disc: str = "", year: str = "", ms: str = ""
-    art: Vec<u8>, art_type: u64 = 0
+    art: Vec<u8>, art_type: u64 = 0, words: str = ""
 }
 
 fn Found.put(mut f: Found, field: u8, text: str) {
@@ -61,6 +61,15 @@ fn Found.put(mut f: Found, field: u8, text: str) {
         8 => if f.ms.len() == 0 { f.ms = text.clone() }
         _ => {}
     }
+}
+
+fn seems_timed(t: str) -> bool { t.len() > 1 && t.byte(0) == '[' && std.text.is_ascii_digit(t.byte(1)) }
+
+/// Keeps the song's lyrics: the first there are, unless later ones are timed and those aren't.
+fn Found.keep_words(mut f: Found, text: str) {
+    let t = trim(text)
+    if t.len() == 0 { return }
+    if f.words.len() == 0 || (seems_timed(t) && !seems_timed(f.words)) { f.words = std.text.concat(cut(t, 200000), "") }
 }
 
 fn image(d: [u8]) -> bool { d.len() > 8 && ((d[0] == 0xff && d[1] == 0xd8) || (d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4e && d[3] == 0x47)) }
@@ -192,6 +201,47 @@ fn id3_text(d: [u8], enc: u8) -> str {
     out
 }
 
+/// One text in one of ID3's encodings, as it is: lyrics keep their lines.
+fn id3_words(d: [u8], enc: u8) -> str {
+    let text = match enc {
+        1 => {
+            let big = d.len() >= 2 && d[0] == 0xfe && d[1] == 0xff
+            utf16(d, big)
+        }
+        2 => utf16(d, true)
+        3 => std.text.from_utf8_lossy(d)
+        _ => latin(d)
+    }
+    text.replace(BOM, "").replace("\u{0}", "")
+}
+
+/// Lyrics whose pieces are each timed (SYLT), written as LRC. A piece that starts with a line break starts a line;
+/// when none does, each is a line of its own.
+fn id3_timed(d: [u8]) -> str fails { Short } {
+    if d.len() < 6 || d[4] != 2 || d[5] > 2 { return "" } // times other than milliseconds, or not lyrics
+    let enc = d[0]
+    let pos = past_zero(d, 6, enc)
+    let pieces: Vec<(str, f64)> = []
+    let broken = false
+    while pos < d.len() && pieces.len() < 20000 {
+        let end = past_zero(d, pos, enc)
+        if end + 4 > d.len() { break }
+        let text = id3_words(d[pos..end], enc).replace("\r", "\n")
+        if text.starts_with("\n") { broken = true }
+        pieces.push((text, be(d, end, 4)?.to_f64()))
+        pos = end + 4
+    }
+    let out = ""
+    for p in pieces {
+        let time = lrc_time(p.1)
+        let text = p.0.replace("\n", "")
+        if out.len() == 0 || !broken || p.0.starts_with("\n") { out.push("\n[$time]") }
+        if broken { out.push("<$time>") }
+        out.push(text)
+    }
+    out
+}
+
 /// Where a zero-terminated string in `enc` ends, past its zeros.
 fn past_zero(d: [u8], from: u64, enc: u8) -> u64 {
     let wide = enc == 1 || enc == 2
@@ -250,7 +300,10 @@ fn id3v2(d: [u8], mut out: Found) fails { Short } {
             let kind: u64 = if p < data.len() { data[p].to_u64() } else { 0 }
             let start = past_zero(data, p + 1, data[0])
             out.keep_art(part(data, start, data.len()), kind)
-        }
+        } else if id == "USLT" || id == "ULT" {
+            let start = past_zero(data, 4, data[0]) // after the language, what these are called
+            out.keep_words(id3_words(part(data, start, data.len()), data[0]))
+        } else if id == "SYLT" || id == "SLT" { out.keep_words(id3_timed(data) catch { Short { .. } => "" }) }
     }
 }
 
@@ -356,7 +409,8 @@ fn vorbis(d: [u8], from: u64, mut out: Found) fails { Short } {
             if field == 2 && value.len() > 0 && out.artist.len() > 0 { out.artist = "${out.artist}, $value" } else { out.put(field, value) }
         } else if key == "METADATA_BLOCK_PICTURE" {
             flac_picture(unbase64(line[eq + 1..len]), mut out) catch { Short { .. } => {} } // a truncated picture
-        } else if key == "COVERART" { out.keep_art(unbase64(line[eq + 1..len]), 0) }
+        } else if key == "LYRICS" || key == "SYNCEDLYRICS" || key == "UNSYNCEDLYRICS" || key == "UNSYNCED LYRICS" { out.keep_words(std.text.from_utf8_lossy(line[eq + 1..len])) }
+        else if key == "COVERART" { out.keep_art(unbase64(line[eq + 1..len]), 0) }
     }
 }
 
@@ -484,6 +538,7 @@ fn moov(d: [u8], mut out: Found) fails { Short } {
                 let text = if at > 0 { "$at" } else { "" }
                 if item.kind == "trkn" { out.track = text } else { out.disc = text }
             } else if item.kind == "covr" { out.keep_art(value, 3) }
+            else if item.kind == "\u{a9}lyr" { out.keep_words(std.text.from_utf8_lossy(value)) }
         }
     }
 }
@@ -607,8 +662,9 @@ pub fn Tape.read(mut tape: Tape) -> Val {
     out.set("ms", n(if ms > 0.0 && ms < 86400000.0 { ms } else { 0.0 }))
     out.set("art", nu(f.art.len()))
     tape.art = f.art
+    tape.words = f.words
     out
 }
 
-/// The cover, as base64.
+/// The cover, as base64. (`tape.words` has the lyrics, as the file has them.)
 pub fn Tape.cover(tape: Tape) -> str { std.enc.base64_str(tape.art, .Standard) }
