@@ -197,6 +197,8 @@ contextBridge.exposeInMainWorld('eclipse', {
     restart: () => invoke('updates:restart'),
     onStatus: (cb) => subscribe('updates:status', cb),
   },
+  /** What flying is worked out with (src/core/flight.wasm), which runs in the window: a frame can't wait for an answer from here. */
+  flight: () => invoke('flight:code'),
   openInSpotify: (query) => invoke('spotify:open-search', String(query || '')),
   openExternal: (url) => invoke('app:open-external', url),
 });

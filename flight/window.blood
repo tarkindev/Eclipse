@@ -1,0 +1,160 @@
+/// The way in from the window (src/renderer/flight.js). A flight is kept between calls under a number.
+namespace flight
+
+/// Begins one: the map's genres and albums as rows of numbers, and their names, a line each (see `lift`).
+@export("flight_open")
+pub fn flight_open(suns: [f64], sun_names: [u8], planets: [f64], planet_names: [u8]) -> u64 {
+    std.hot.box_new<Flight>(Flight.open(lift(suns, sun_names, planets, planet_names)))
+}
+@export("flight_close")
+pub fn flight_close(h: u64) { std.hot.box_drop<Flight>(h) }
+
+/// The library has changed while flying. `landed` is the number the album you're on has now.
+@export("flight_change")
+pub fn flight_change(h: u64, suns: [f64], sun_names: [u8], planets: [f64], planet_names: [u8], landed: i32) {
+    let f = std.hot.box_take<Flight>(h)
+    f.stop()
+    f.g = lift(suns, sun_names, planets, planet_names)
+    f.landed = if landed >= 0 && landed.to_u64() < f.g.planets.len() { landed.to_i64() } else { -1 }
+    f.near = -1
+    f.aimed = -1
+    // Nowhere to stand any more: back out into the galaxy.
+    if f.landed < 0 && !(f.phase is .Flying) { f.pos = f.g.clear(f.g.mid.add(v3(0.0, -f.g.reach, f.g.reach * 0.3))); f.veil = 0.0; f.phase = .Flying; f.t = 0.0 }
+    std.hot.box_put<Flight>(h, f)
+}
+
+const GIVEN: u64 = 18
+const TOLD: u64 = 48
+
+/// A frame. `given`: seconds since the last one, whether to keep calm, the window's width over its height, then what's pressed (see `Asked`).
+/// `told` is where everything is now, and `seen` how to look at it: a matrix for the world, one for the cockpit.
+@export("flight_step")
+pub fn flight_step(h: u64, given: [f64], mut told: [f64], mut seen: [f32]) {
+    if given.len() < GIVEN || told.len() < TOLD || seen.len() < 32 { return }
+    let f = std.hot.box_take<Flight>(h)
+    f.calm = given[1] > 0.0
+    f.aspect = clamp(given[2], 0.2, 6.0)
+    // A window that was hidden for a while goes on from where it was; a slow one takes smaller steps.
+    let left = clamp(given[0], 0.0, 0.25)
+    let event: f64 = 0.0
+    let times = std.f64.max(1.0, std.f64.ceil(left / 0.034))
+    for i in 0..times.to_u64() {
+        f.step(Asked {
+            dt: left / times, steer_x: clamp(given[3], -1.0, 1.0), steer_y: clamp(given[4], -1.0, 1.0), more: given[5], set: given[6], boost: given[7] > 0.0
+            look_x: given[8] / times, look_y: given[9] / times, ahead: given[10], side: given[11], run: given[12] > 0.0, jump: given[13] > 0.0 && i == 0
+        })
+        if f.arrived > 0.0 { event = f.arrived }
+    }
+    let b = f.ship_basis()
+    let at = f.ship_at()
+    let day = f.daylight()
+    let row = [
+        f.phase.number(), f.cam.x, f.cam.y, f.cam.z, f.view.r.x, f.view.r.y, f.view.r.z, f.view.f.x, f.view.f.y, f.view.f.z, f.view.u.x, f.view.u.y, f.view.u.z, f.fov
+        at.x, at.y, at.z, b.r.x, b.r.y, b.r.z, b.f.x, b.f.y, b.f.z, b.u.x, b.u.y, b.u.z
+        f.speed, f.throttle, f.thrust, f.veil, f.swap, f.aimed.to_f64(), f.near.to_f64(), f.going.to_f64(), f.landed.to_f64(), f.at_stone.to_f64(), event
+        f.moved.x, f.moved.y, f.moved.z, day.x, day.y, day.z, f.high, f.ground.edge, f.ground.from, f.ground.gap
+        f.pos.sub(f.g.mid).len() / f.g.reach
+    ]
+    for i in 0..TOLD { told[i] = row[i] }
+    let t = std.f64.tan(f.fov / 2.0)
+    let (near, far) = if f.phase.on_ground() { (0.12f64, 16000.0f64) } else { (0.9f64, std.f64.max(40000.0, f.g.reach * 8.0)) }
+    look(f.view, t, f.aspect, near, far, mut seen[0..16])
+    look(Basis { r: v3(1.0, 0.0, 0.0), f: v3(0.0, 1.0, 0.0), u: v3(0.0, 0.0, 1.0) }, t, f.aspect, 0.05, 50.0, mut seen[16..32])
+    std.hot.box_put<Flight>(h, f)
+}
+fn look(b: Basis, t: f64, aspect: f64, near: f64, far: f64, mut m: [f32]) {
+    let a = (far + near) / (far - near)
+    let c = -2.0 * far * near / (far - near)
+    let x = b.r.by(1.0 / (t * aspect))
+    let y = b.u.by(1.0 / t)
+    let z = b.f.by(a)
+    let row = [x.x, y.x, z.x, b.f.x, x.y, y.y, z.y, b.f.y, x.z, y.z, z.z, b.f.z, 0.0, 0.0, c, 0.0]
+    for i in 0..16 { m[i] = row[i].to_f32() }
+}
+
+/// Something to do. 0: fly to `n`. 1: fly to `n` and land there. 2: land. 3: take off. 4: walk to `n`. 5: stop. 6: look from the cockpit (0) or from behind (1).
+/// Answers -1 when it can't be done now, and which album for landing.
+@export("flight_do")
+pub fn flight_do(h: u64, what: u32, n: i32) -> i32 {
+    let f = std.hot.box_take<Flight>(h)
+    let to = n.to_i64()
+    let done: i64 = match what {
+        0 => if f.go(to, false) { to } else { -1 }
+        1 => if f.go(to, true) { to } else { -1 }
+        2 => f.land()
+        3 => if f.lift() { 0 } else { -1 }
+        4 => if f.walk(to) { to } else { -1 }
+        5 => { f.stop(); 0 }
+        6 => { f.behind = n > 0; 0 }
+        _ => -1
+    }
+    std.hot.box_put<Flight>(h, f)
+    done.to_i32()
+}
+
+/// The ground of the album being landed on, from its songs: plays, score and seconds of each. Ask before it's in sight.
+@export("flight_ground")
+pub fn flight_ground(h: u64, songs: [f64]) {
+    let f = std.hot.box_take<Flight>(h)
+    if f.landed >= 0 { f.touch(ground_of(f.g.planets[f.landed.to_u64()].seed, songs)) }
+    std.hot.box_put<Flight>(h, f)
+}
+
+@export("flight_show")
+pub fn flight_show(h: u64, time: f64, tall: f64, playing: i32, song: i32, part: f64, mut out: [f32]) -> u32 {
+    let f = std.hot.box_take<Flight>(h)
+    let n = f.show(time, tall, playing.to_i64(), song.to_i64(), part, mut out)
+    std.hot.box_put<Flight>(h, f)
+    n
+}
+@export("flight_names")
+pub fn flight_names(h: u64, wide: f64, tall: f64, mut out: [f64]) -> u32 {
+    let f = std.hot.box_take<Flight>(h)
+    let n = f.names(wide, tall, mut out)
+    std.hot.box_put<Flight>(h, f)
+    n
+}
+@export("flight_pick")
+pub fn flight_pick(h: u64, x: f64, y: f64, slack: f64) -> i32 {
+    let f = std.hot.box_take<Flight>(h)
+    let n = f.pick(x, y, slack)
+    std.hot.box_put<Flight>(h, f)
+    n.to_i32()
+}
+@export("flight_chart")
+pub fn flight_chart(h: u64, wide: f64, tall: f64, mut out: [f32]) -> u32 {
+    let f = std.hot.box_take<Flight>(h)
+    let n = f.chart(wide, tall, mut out)
+    std.hot.box_put<Flight>(h, f)
+    n
+}
+@export("flight_chart_at")
+pub fn flight_chart_at(h: u64, rows: [f32], x: f64, y: f64) -> i32 {
+    let f = std.hot.box_take<Flight>(h)
+    let n = f.chart_at(rows, x, y)
+    std.hot.box_put<Flight>(h, f)
+    n.to_i32()
+}
+
+/// A shape's corners and the order they're joined in. 0 the ship, 1 its cockpit, 2 the ground, 3 the songs' stones, 4 stars, 5 dust, 6 orbits.
+/// Returns how many numbers the corners take and, in `joins`, how many joins there are; neither is written when it doesn't fit.
+@export("flight_shape")
+pub fn flight_shape(h: u64, which: u32, mut corners: [f32], mut order: [u32], mut joins: u32) -> u32 {
+    let f = std.hot.box_take<Flight>(h)
+    let s = match which {
+        0 => ship_shape()
+        1 => cockpit_shape()
+        2 => ground_shape(f.ground)
+        3 => stones_shape(f.ground)
+        4 => stars_shape()
+        5 => dust_shape()
+        _ => orbits_shape(f.g)
+    }
+    std.hot.box_put<Flight>(h, f)
+    joins = s.i.len().to_u32()
+    if s.v.len() <= corners.len() && s.i.len() <= order.len() {
+        for i in 0..s.v.len() { corners[i] = s.v[i] }
+        for i in 0..s.i.len() { order[i] = s.i[i] }
+    }
+    s.v.len().to_u32()
+}

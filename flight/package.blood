@@ -1,0 +1,6 @@
+/// Flying through the galaxy of your albums: everything about it but the drawing. It runs in the window itself, as each frame asks it.
+Package {
+    name: "flight"
+    caps: []
+    ffi: Ffi { symbols: ["flight_*"] }
+}

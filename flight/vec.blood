@@ -1,0 +1,99 @@
+/// Directions, chance and easing: what everything else here is worked out with.
+/// Across is x, ahead is y and up is z.
+namespace flight
+
+@derive(Copy)
+pub struct V3 { pub x: f64, pub y: f64, pub z: f64 }
+
+pub const TAU: f64 = 6.283185307179586
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, o: V3) -> V3 { v3(a.x + o.x, a.y + o.y, a.z + o.z) }
+pub fn V3.sub(a: V3, o: V3) -> V3 { v3(a.x - o.x, a.y - o.y, a.z - o.z) }
+pub fn V3.by(a: V3, k: f64) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn V3.dot(a: V3, o: V3) -> f64 { a.x * o.x + a.y * o.y + a.z * o.z }
+pub fn V3.cross(a: V3, o: V3) -> V3 { v3(a.y * o.z - a.z * o.y, a.z * o.x - a.x * o.z, a.x * o.y - a.y * o.x) }
+pub fn V3.len(a: V3) -> f64 { std.f64.sqrt(a.dot(a)) }
+/// The same way, one long. Something with no length points up.
+pub fn V3.unit(a: V3) -> V3 {
+    let l = a.len()
+    if l < 1.0e-9 { v3(0.0, 0.0, 1.0) } else { a.by(1.0 / l) }
+}
+pub fn V3.mix(a: V3, o: V3, t: f64) -> V3 { a.add(o.sub(a).by(t)) }
+
+/// Three directions at right angles: right, ahead and up of something.
+@derive(Copy)
+pub struct Basis { pub r: V3, pub f: V3, pub u: V3 }
+
+/// Facing `yaw` round from straight ahead (to the right) and `pitch` up from level.
+pub fn facing(yaw: f64, pitch: f64) -> Basis {
+    let sy = std.f64.sin(yaw)
+    let cy = std.f64.cos(yaw)
+    let sp = std.f64.sin(pitch)
+    let cp = std.f64.cos(pitch)
+    Basis { r: v3(cy, -sy, 0.0), f: v3(sy * cp, cy * cp, sp), u: v3(-sy * sp, -cy * sp, cp) }
+}
+/// Leaning over to the right by `a`.
+pub fn Basis.lean(b: Basis, a: f64) -> Basis {
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    Basis { r: b.r.by(c).sub(b.u.by(s)), f: b.f, u: b.u.by(c).add(b.r.by(s)) }
+}
+/// Any three directions whose up is `n`.
+pub fn standing(n: V3) -> Basis {
+    let side = if std.f64.abs(n.x) < 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let r = side.sub(n.by(n.dot(side))).unit()
+    Basis { r, f: n.cross(r), u: n }
+}
+pub fn yaw_of(d: V3) -> f64 { std.f64.atan2(d.x, d.y) }
+pub fn pitch_of(d: V3) -> f64 { std.f64.asin(clamp(d.unit().z, -1.0, 1.0)) }
+
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+/// 0 before `a`, 1 after `b`, and gently from one to the other.
+pub fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// How much of the way to go in `dt` seconds, for something that gets there at this rate however long a frame is.
+pub fn toward(rate: f64, dt: f64) -> f64 { 1.0 - std.f64.exp(-rate * dt) }
+/// The shorter way round from one angle to another.
+pub fn turn(from: f64, to: f64) -> f64 { std.f64.rem_euclid(to - from + TAU / 2.0, TAU) - TAU / 2.0 }
+
+/// 0 to 1 from some text, the same every time, so nothing is shuffled between visits.
+@overflow(wrap)
+pub fn seed_of(t: [u8], salt: u32) -> f64 {
+    let x: u32 = 2166136261
+    x = (x ^ salt) * 16777619
+    for c in t { x = (x ^ c.to_u32()) * 16777619 }
+    x = (x ^ (x >> 15)) * 2246822519
+    x = x ^ (x >> 13)
+    x.to_f64() / 4294967296.0
+}
+/// Chance that can be asked for again: the same numbers in the same order.
+pub struct Dice { at: u32 }
+pub fn Dice.of(seed: f64) -> Dice { Dice { at: (seed * 4294967295.0).to_u32() } }
+@overflow(wrap)
+pub fn Dice.roll(mut d: Dice) -> f64 {
+    d.at = d.at + 1831565813
+    let t = (d.at ^ (d.at >> 15)) * (d.at | 1)
+    t = t ^ (t + (t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+@overflow(wrap)
+fn lattice(x: i64, y: i64, salt: u32) -> f64 {
+    let h = (x.to_u32() * 374761393) + (y.to_u32() * 668265263) + salt * 974634777
+    h = (h ^ (h >> 13)) * 1274126177
+    (h ^ (h >> 16)).to_f64() / 4294967296.0
+}
+/// Rolling values from 0 to 1 over a plane.
+pub fn noise(x: f64, y: f64, salt: u32) -> f64 {
+    let fx = std.f64.floor(x)
+    let fy = std.f64.floor(y)
+    let ix = fx.to_i64()
+    let iy = fy.to_i64()
+    let u = smooth(0.0, 1.0, x - fx)
+    let v = smooth(0.0, 1.0, y - fy)
+    lerp(lerp(lattice(ix, iy, salt), lattice(ix + 1, iy, salt), u), lerp(lattice(ix, iy + 1, salt), lattice(ix + 1, iy + 1, salt), u), v)
+}

@@ -1,6 +1,6 @@
 'use strict';
 
-/* global eclipse, App, Drawer, Drag, Friends, Playback, Rewind, Routes, Taste, Share, Orbits, Space, h, $, fill, starRow, cover, formatRating, PHONE */
+/* global eclipse, App, Drawer, Drag, Friends, Playback, Rewind, Routes, Voyage, Taste, Share, Orbits, Space, h, $, fill, starRow, cover, formatRating, PHONE */
 
 /* exported Scene */
 
@@ -905,11 +905,11 @@ const Scene = (() => {
     drawStage();
     if (trip && trip.done) { land(); findSlots(); if (show && show.album && records.some((r) => r.a.id === show.album.id)) guest = null; wake(); }
     if (records.some((r) => r.title > 0 && r.title < 1) || crowd.some((r) => r.title > 0 && r.title < 1 && r.w.amt > 0.01)) fading = true;
-    if (document.hidden || 'lyrics' in document.body.dataset) return; // or the lyrics are over it
+    if (document.hidden || 'lyrics' in document.body.dataset || 'voyage' in document.body.dataset) return; // or the lyrics or a flight are over it
     if (moving || fading || trip || turning || (map && motion && drift > 0 && !opened && !held && wells.length)) again();
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { slow = 0.016; wake(); } });
-  document.addEventListener('eclipse:lyrics', () => { slow = 0.016; wake(); });
+  for (const over of ['eclipse:lyrics', 'eclipse:voyage']) document.addEventListener(over, () => { slow = 0.016; wake(); });
 
   // ---- Words ----------------------------------------------------------------
   /** Albums most alike in genre, by other artists. */
@@ -1259,6 +1259,7 @@ const Scene = (() => {
       wells.length > 0 && h('button', { class: 'button map-go', 'data-fk': 'rewind', 'aria-pressed': String(Boolean(past)), title: 'See your map at an earlier date', onclick: () => Rewind.toggle() }, 'Rewind'),
       wells.length > 0 && h('button', { class: 'button map-go', 'data-fk': 'route', 'aria-pressed': String(Boolean(way)), title: 'Find a way from one album to another', onclick: () => Routes.toggle() }, 'Route'),
       wells.length > 0 && App.profiles.length > 0 && h('button', { class: 'button map-go', 'data-fk': 'friends', 'aria-pressed': String(out), title: 'See the people around your map', onclick: () => { if (out) { showAll(); return; } Rewind.stop(); Routes.stop(); lookOut(); } }, 'Friends'),
+      wells.length > 0 && Voyage.works() && h('button', { class: 'button map-go', 'data-fk': 'fly', title: 'Fly through your map in a rocket', onclick: () => Voyage.show() }, 'Fly'),
       h('div', { class: 'map-menu' },
         h('button', { class: 'button', 'data-fk': 'menu', 'aria-haspopup': 'true', 'aria-expanded': String(menu), onclick: () => { menu = !menu; renderControls(); if (menu) controls.querySelector('.map-menu-list button').focus({ preventScroll: true }); } }, 'View'),
         menu && h('div', { class: 'map-menu-list', role: 'group', 'aria-label': 'View' },
@@ -1442,6 +1443,8 @@ const Scene = (() => {
     get rewound() { return Boolean(past); },
     /** Your albums as the map has them: the genres it counts, with their families. What a route is found through. */
     charted: () => records.filter((r) => r.a.owner === 'me').map(({ a }) => ({ id: a.id, artist: a.artist, year: a.src.year || 0, rating: a.rating, genres: a.genres.map((g) => ({ name: g.name, w: g.w, family: Taste.familyOf(g.name) })) })),
+    /** Where everything on the map is, for flying through it: your genres and the people around them, with their albums. */
+    chart: () => ({ wells, systems }),
     /** The genre an album circles, by name. */
     homeOf: (id) => { const r = records.find((o) => o.a.id === id); return r ? r.w.name : ''; },
     /** Stop comparing with someone: a route and an earlier date are about you alone. */

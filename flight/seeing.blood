@@ -1,0 +1,266 @@
+/// What's in sight: everything there is to draw in a frame, the names that fit, and what's under the pointer.
+namespace flight
+
+/// One thing in the sky, as the window draws it.
+@derive(Copy)
+struct Seen { kind: f64, index: u64, at: V3, r: f64, light: V3, axis: V3, side: V3, rating: f64, haze: f64, seed: f64, extra: f64, far: f64 }
+
+pub const SEEN_ROW: u64 = 20
+const PLANET: f64 = 0.0
+const SUN: f64 = 1.0
+const MOON: f64 = 2.0
+const SPOT: f64 = 3.0
+
+fn Flight.scale(f: Flight, tall: f64) -> f64 { tall / 2.0 / std.f64.tan(f.fov / 2.0) }
+
+/// The light on an album's ground, toward its genre: low enough for long shadows.
+pub fn Flight.daylight(f: Flight) -> V3 { facing(f.ground.seed * 40.0 + 1.0, 0.44).f }
+
+fn Flight.seen(f: Flight, time: f64, playing: i64, song: i64, part: f64) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    if f.phase.on_ground() {
+        // The sky over an album: its genre, and the albums that share it.
+        let home = f.g.planets[f.landed.to_u64()]
+        let sun = f.g.suns[home.sun]
+        let day = f.daylight()
+        let far = 6000.0
+        if sun.b > 0.0 { out.push(Seen { kind: SUN, index: home.sun, at: day.by(far), r: far * (0.06 + 0.05 * sun.mass), light: day, axis: UP, side: AHEAD, rating: 0.0, haze: 1.0, seed: home.seed, extra: sun.mass, far }) }
+        let many: u64 = 0
+        for i in 0..f.g.planets.len() {
+            let p = f.g.planets[i]
+            if p.sun != home.sun || i.to_i64() == f.landed || many >= 14 { continue }
+            many += 1
+            let d = p.pos.sub(home.pos)
+            let way = v3(d.x, d.y, std.f64.abs(d.z) + d.len() * (0.14 + 0.5 * p.seed)).unit()
+            if way.dot(day) > 0.965 { continue }
+            let b = p.turned(time)
+            let size = clamp(p.r / std.f64.max(d.len(), 1.0) * 1.3, 0.014, 0.07)
+            out.push(Seen { kind: PLANET, index: i, at: way.by(far * 0.9), r: far * 0.9 * size, light: day.add(way.by(-0.3)).unit(), axis: b.u, side: b.r, rating: p.rating, haze: 0.85, seed: p.seed, extra: 0.0, far: far * 0.9 })
+        }
+        if song >= 0 && song.to_u64() < f.ground.stones.len() {
+            let at = f.ground.way(f.ground.spot(song.to_u64(), part)).add(v3(0.0, 0.0, 1.25 + if f.calm { 0.0 } else { 0.12 * std.f64.sin(time * 1.7) })).sub(f.cam)
+            out.push(Seen { kind: SPOT, index: song.to_u64(), at, r: 0.2, light: day, axis: UP, side: AHEAD, rating: 0.0, haze: 1.0, seed: 0.0, extra: 0.0, far: at.len() })
+        }
+    } else {
+        for i in 0..f.g.suns.len() {
+            let s = f.g.suns[i]
+            if s.b <= 0.0 { continue }
+            let at = s.pos.sub(f.cam)
+            out.push(Seen { kind: SUN, index: i, at, r: s.b, light: s.plane.r, axis: s.plane.u, side: s.plane.r, rating: 0.0, haze: 1.0, seed: std.f64.fract(i.to_f64() * 0.618), extra: if s.person { -1.0 } else { s.mass }, far: at.len() })
+        }
+        for i in 0..f.g.planets.len() {
+            let p = f.g.planets[i]
+            let at = p.pos.sub(f.cam)
+            if at.dot(f.view.f) < -p.r * 3.0 { continue }
+            let b = p.turned(time)
+            let light = f.g.light(p).sub(p.pos).unit()
+            out.push(Seen { kind: PLANET, index: i, at, r: p.r, light, axis: b.u, side: b.r, rating: p.rating, haze: 1.0, seed: p.seed, extra: 0.0, far: at.len() })
+            if i.to_i64() == playing {
+                let a = time * 0.5
+                let m = p.pos.add(b.r.by(p.r * 1.75 * std.f64.cos(a))).add(b.f.by(p.r * 1.75 * std.f64.sin(a))).sub(f.cam)
+                out.push(Seen { kind: MOON, index: i, at: m, r: p.r * 0.13, light, axis: b.u, side: b.r, rating: 0.0, haze: 1.0, seed: 0.0, extra: 0.0, far: m.len() })
+            }
+        }
+    }
+    // The furthest first, so what's nearer is drawn over it.
+    out.sort_by({ x, y => if x.far > y.far { .Less } else if x.far < y.far { .Greater } else { .Equal } })
+    out
+}
+
+/// Writes them as rows of numbers and returns how many fit.
+pub fn Flight.show(f: Flight, time: f64, tall: f64, playing: i64, song: i64, part: f64, mut out: [f32]) -> u32 {
+    let k = f.scale(tall)
+    let n: u64 = 0
+    for s in f.seen(time, playing, song, part) {
+        if (n + 1) * SEEN_ROW > out.len() { break }
+        let near = std.f64.sqrt(std.f64.max(s.far * s.far - s.r * s.r, s.r * s.r * 0.02))
+        let row = [s.kind, s.index.to_f64(), s.at.x, s.at.y, s.at.z, s.r, s.light.x, s.light.y, s.light.z, s.axis.x, s.axis.y, s.axis.z, s.side.x, s.side.y, s.side.z, s.r / near * k, s.rating, s.haze, s.seed, s.extra]
+        for i in 0..SEEN_ROW { out[n * SEEN_ROW + i] = row[i].to_f32() }
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// Whether a body is in the way between the eye and a place.
+fn Flight.hidden(f: Flight, at: V3, but_sun: i64, but_planet: i64) -> bool {
+    let d = at.sub(f.cam)
+    let long = d.len()
+    let way = d.unit()
+    for i in 0..f.g.suns.len() {
+        if i.to_i64() == but_sun || f.g.suns[i].b <= 0.0 { continue }
+        if in_way(f.g.suns[i].pos.sub(f.cam), f.g.suns[i].b, way, long) { return true }
+    }
+    for i in 0..f.g.planets.len() { if i.to_i64() != but_planet && in_way(f.g.planets[i].pos.sub(f.cam), f.g.planets[i].r, way, long) { return true } }
+    false
+}
+fn in_way(body: V3, r: f64, way: V3, long: f64) -> bool {
+    let t = body.dot(way)
+    t > 0.0 && t < long - r && body.sub(way.by(t)).len() < r
+}
+
+pub const NAME_ROW: u64 = 6 // what, across, down, how clearly, how large it looks, how far
+@derive(Copy)
+struct Named { what: f64, x: f64, y: f64, clear: f64, size: f64, far: f64, wide: f64, first: f64 }
+
+/// The names there's room for, in pixels of a window this wide and tall: every genre in sight, and the nearest albums.
+pub fn Flight.names(f: Flight, wide: f64, tall: f64, mut out: [f64]) -> u32 {
+    if f.phase.on_ground() { return 0 }
+    let k = f.scale(tall)
+    let all: Vec<Named> = []
+    for i in 0..f.g.suns.len() {
+        let s = f.g.suns[i]
+        let d = s.pos.sub(f.cam)
+        let ahead = d.dot(f.view.f)
+        if ahead < 1.0 { continue }
+        let size = std.f64.max(s.b, s.reach * 0.1) / ahead * k
+        let x = wide / 2.0 + d.dot(f.view.r) / ahead * k
+        let y = tall / 2.0 - d.dot(f.view.u) / ahead * k - size * 1.12
+        let clear = (0.45 + 0.55 * smooth(f.g.reach * 2.2, f.g.reach * 0.7, d.len())) * (1.0 - smooth(0.34, 0.6, size / tall))
+        all.push(Named { what: (A_SUN + i.to_i64()).to_f64(), x, y, clear, size, far: d.len(), wide: 150.0, first: 1000.0 + size })
+    }
+    for i in 0..f.g.planets.len() {
+        let p = f.g.planets[i]
+        let d = p.pos.sub(f.cam)
+        let ahead = d.dot(f.view.f)
+        if ahead < 1.0 { continue }
+        let size = p.r / ahead * k
+        if size < 9.0 && i.to_i64() != f.aimed { continue }
+        let x = wide / 2.0 + d.dot(f.view.r) / ahead * k
+        let y = tall / 2.0 - d.dot(f.view.u) / ahead * k + size * 1.16
+        let clear = if i.to_i64() == f.aimed || i.to_i64() == f.going { 1.0 } else { smooth(9.0, 20.0, size) }
+        all.push(Named { what: i.to_f64(), x, y, clear: clear * (1.0 - smooth(0.3, 0.5, size / tall)), size, far: d.len(), wide: 170.0, first: size + if i.to_i64() == f.aimed { 5000.0 } else { 0.0 } })
+    }
+    all.sort_by({ x, y => if x.first > y.first { .Less } else if x.first < y.first { .Greater } else { .Equal } })
+    let n: u64 = 0
+    for a in all {
+        if (n + 1) * NAME_ROW > out.len() || n >= 22 { break }
+        if a.clear < 0.03 || a.x < -60.0 || a.x > wide + 60.0 || a.y < 30.0 || a.y > tall - 130.0 { continue } // the dashboard is there
+        let room = true
+        for j in 0..n { if std.f64.abs(out[j * NAME_ROW + 1] - a.x) < a.wide * 0.8 && std.f64.abs(out[j * NAME_ROW + 2] - a.y) < 34.0 { room = false } }
+        if !room { continue }
+        let is_sun = a.what >= A_SUN.to_f64()
+        let i = if is_sun { a.what.to_i64() - A_SUN } else { a.what.to_i64() }
+        let at = if is_sun { f.g.suns[i.to_u64()].pos } else { f.g.planets[i.to_u64()].pos }
+        if f.hidden(at, if is_sun { i } else { -1 }, if is_sun { -1 } else { i }) { continue }
+        let row = [a.what, a.x, a.y, a.clear, a.size, a.far]
+        for c in 0..NAME_ROW { out[n * NAME_ROW + c] = row[c] }
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// What's at a place in the window (both from -1 to 1, up and to the right), or -1. A place on the ground is kept, to walk to.
+/// Small things have room round them: `slack` is how much, as a part of the window's height.
+pub fn Flight.pick(mut f: Flight, px: f64, py: f64, slack: f64) -> i64 {
+    let t = std.f64.tan(f.fov / 2.0)
+    let way = f.view.f.add(f.view.r.by(px * t * f.aspect)).add(f.view.u.by(py * t)).unit()
+    if f.phase is .Walking { return f.pick_ground(way) }
+    if f.phase.on_ground() || f.phase is .Nearing { return -1 }
+    let found: i64 = -1
+    let best: f64 = 1.0e12
+    let loose = slack * 2.0 * t
+    for i in 0..f.g.suns.len() {
+        let s = f.g.suns[i]
+        if s.b <= 0.0 { continue }
+        let far = hit(s.pos.sub(f.cam), s.b, way, loose)
+        if far < best { best = far; found = A_SUN + i.to_i64() }
+    }
+    for i in 0..f.g.planets.len() {
+        let far = hit(f.g.planets[i].pos.sub(f.cam), f.g.planets[i].r, way, loose)
+        if far < best { best = far; found = i.to_i64() }
+    }
+    found
+}
+/// How far away a body is that a look this way finds, or nearly: one only nearly found counts as further off.
+fn hit(body: V3, r: f64, way: V3, loose: f64) -> f64 {
+    let t = body.dot(way)
+    if t <= 0.0 { return 1.0e12 }
+    let off = body.sub(way.by(t)).len()
+    if off <= r { t } else if off <= r + loose * t { t * 3.0 + off * 40.0 } else { 1.0e12 }
+}
+fn Flight.pick_ground(mut f: Flight, way: V3) -> i64 {
+    let far: f64 = 1.0e12
+    let found: i64 = -1
+    for i in 0..f.ground.stones.len() {
+        let s = f.ground.stones[i]
+        // A stone is as good as a post as wide as itself.
+        let dx = s.pos.x - f.cam.x
+        let dy = s.pos.y - f.cam.y
+        let flat = std.f64.max(0.001, std.f64.hypot(way.x, way.y))
+        let along = (dx * way.x + dy * way.y) / flat
+        if along <= 0.5 || along > 90.0 { continue }
+        let off = std.f64.abs(dx * way.y - dy * way.x) / flat
+        let z = f.cam.z + way.z / flat * along
+        if off < STONE_WIDE * 0.52 && z > s.pos.z - 0.2 && z < s.pos.z + s.high + 0.3 && along < far { far = along; found = A_STONE + i.to_i64() }
+    }
+    let to_ship = v3(0.0, 0.0, 5.5).sub(f.cam)
+    let t = to_ship.dot(way)
+    if t > 0.0 && t < far {
+        let d = way.by(t).sub(to_ship)
+        if std.f64.hypot(d.x, d.y) < 2.2 && std.f64.abs(d.z) < 6.0 { far = t; found = THE_SHIP }
+    }
+    if found >= 0 { return found }
+    // The ground: out along the look until it's under it.
+    let at: f64 = 1.0
+    while at < 70.0 {
+        let p = f.cam.add(way.by(at))
+        if p.z < f.ground.height(p.x, p.y) {
+            if std.f64.hypot(p.x, p.y) > f.ground.edge + 12.0 { return -1 }
+            f.under_x = p.x
+            f.under_y = p.y
+            return THE_GROUND
+        }
+        at += 0.4
+    }
+    -1
+}
+
+pub const CHART_ROW: u64 = 4
+/// The galaxy from above, in a space this wide and tall: a row for each genre (across, down, how far its orbits go, its body),
+/// then one for each album (across, down, size, genre), then the ship (across, down, which way it faces, 0).
+pub fn Flight.chart(f: Flight, wide: f64, tall: f64, mut out: [f32]) -> u32 {
+    let (x0, x1, y0, y1) = (1.0e9f64, -1.0e9f64, 1.0e9f64, -1.0e9f64)
+    for s in f.g.suns {
+        x0 = std.f64.min(x0, s.pos.x - s.reach)
+        x1 = std.f64.max(x1, s.pos.x + s.reach)
+        y0 = std.f64.min(y0, s.pos.y - s.reach)
+        y1 = std.f64.max(y1, s.pos.y + s.reach)
+    }
+    let here = if f.landed >= 0 { f.g.planets[f.landed.to_u64()].pos } else { f.pos }
+    let k = std.f64.min(wide / std.f64.max(1.0, x1 - x0), tall / std.f64.max(1.0, y1 - y0)) * 0.9
+    let mx = (x0 + x1) / 2.0
+    let my = (y0 + y1) / 2.0
+    let n: u64 = 0
+    for i in 0..f.g.suns.len() + f.g.planets.len() + 1 {
+        if (n + 1) * CHART_ROW > out.len() { break }
+        let (p, c, d) = if i < f.g.suns.len() { (f.g.suns[i].pos, f.g.suns[i].reach * k, f.g.suns[i].b * k) }
+            else if i < f.g.suns.len() + f.g.planets.len() { let o = f.g.planets[i - f.g.suns.len()]; (o.pos, o.r * k, o.sun.to_f64()) }
+            else { (here, f.yaw, 0.0f64) }
+        let x = wide / 2.0 + (p.x - mx) * k
+        let y = tall / 2.0 - (p.y - my) * k
+        let ship = i == f.g.suns.len() + f.g.planets.len()
+        let row = [if ship { clamp(x, 10.0, wide - 10.0) } else { x }, if ship { clamp(y, 10.0, tall - 10.0) } else { y }, c, d]
+        for j in 0..CHART_ROW { out[n * CHART_ROW + j] = row[j].to_f32() }
+        n += 1
+    }
+    n.to_u32()
+}
+/// What's at a place on the chart, or -1. Albums are small, so the nearest within reach counts.
+pub fn Flight.chart_at(f: Flight, rows: [f32], x: f64, y: f64) -> i64 {
+    let suns = f.g.suns.len()
+    let best: f64 = 11.0
+    let found: i64 = -1
+    for i in 0..f.g.planets.len() {
+        let at = (suns + i) * CHART_ROW
+        if at + CHART_ROW > rows.len() { break }
+        let d = std.f64.hypot(rows[at].to_f64() - x, rows[at + 1].to_f64() - y) - rows[at + 2].to_f64()
+        if d < best { best = d; found = i.to_i64() }
+    }
+    if found >= 0 && best < 5.0 { return found }
+    for i in 0..suns {
+        let at = i * CHART_ROW
+        if at + CHART_ROW > rows.len() { break }
+        if std.f64.hypot(rows[at].to_f64() - x, rows[at + 1].to_f64() - y) < std.f64.max(14.0, rows[at + 3].to_f64() * 1.6) { return A_SUN + i.to_i64() }
+    }
+    found
+}

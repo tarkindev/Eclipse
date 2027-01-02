@@ -250,6 +250,8 @@ function registerDesktop() {
     current: eclipseShell ? eclipseShell.codeVersion : app.getVersion(),
     available: Boolean(updates),
   });
+  core.handle('flight:code', () => fs.promises.readFile(path.join(__dirname, '..', 'core', 'flight.wasm')));
+
   core.handle('updates:get', () => updateInfo());
   core.handle('updates:check', async () => updateInfo(updates ? await updates.check() : null));
   core.handle('updates:restart', () => Boolean(updates && updates.restart()));

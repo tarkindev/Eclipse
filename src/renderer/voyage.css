@@ -1,0 +1,115 @@
+/* Flying through the galaxy (voyage.js). It fills the window; the words lie over
+   the picture, which is black, so nothing here needs a panel but the star chart. */
+.voyage { position: fixed; inset: 0; z-index: 25; overflow: hidden; background: #000; color: var(--color-text); user-select: none; animation: fade-in var(--dur-base) var(--ease-standard); -webkit-app-region: no-drag; }
+.voyage[hidden] { display: none; }
+.voyage [hidden] { display: none !important; }
+.vo-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; outline: none; touch-action: none; cursor: grab; }
+.vo-canvas:active { cursor: grabbing; }
+.voyage p, .voyage h2 { margin: 0; }
+.voyage kbd { margin-left: 8px; font: inherit; font-size: var(--text-xs); opacity: 0.55; }
+.voyage :is(h2, p, .button, .link, .vo-score, .stars) { text-shadow: 0 0 10px rgba(0, 0, 0, 0.8); }
+.voyage .button { background: rgba(0, 0, 0, 0.45); }
+.voyage .button:hover:not(:disabled) { background: rgba(38, 38, 38, 0.8); }
+.voyage .button-primary, .voyage .button-primary:hover:not(:disabled) { background: var(--color-light); text-shadow: none; }
+.vo-sub { color: var(--color-text-secondary); }
+.vo-note { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.vo-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+
+/* The window is moved by its top edge here too. */
+.vo-drag { position: absolute; top: 0; left: 0; right: var(--caption-width); height: 14px; -webkit-app-region: drag; }
+.vo-top { position: absolute; top: 18px; left: var(--gutter); z-index: 2; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* Names lie beside what they're of. */
+.vo-names { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.vo-name { position: absolute; top: 0; left: 0; max-width: 200px; text-align: center; line-height: 1.25; text-shadow: 0 0 6px #000, 0 0 14px #000; will-change: transform; }
+.vo-name b, .vo-name i { display: block; overflow: hidden; font-style: normal; font-weight: 500; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.vo-name i { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); }
+.vo-name.is-sun { max-width: 320px; }
+.vo-name.is-sun b { font-family: var(--font-display); font-size: 24px; font-weight: 400; line-height: 1.1; }
+
+.vo-aim { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px; border: 1px solid rgba(255, 255, 255, 0.34); border-radius: 50%; pointer-events: none; }
+.voyage:not([data-phase="flying"]) .vo-aim { display: none; }
+.voyage[data-phase="walking"] .vo-aim { display: block; width: 4px; height: 4px; margin: -2px; border: 0; background: rgba(255, 255, 255, 0.5); }
+.vo-stick { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; }
+.vo-stick::before { content: ""; position: absolute; width: 104px; height: 104px; margin: -52px; border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 50%; }
+.vo-stick i { position: absolute; width: 26px; height: 26px; margin: -13px; border-radius: 50%; background: rgba(255, 255, 255, 0.34); }
+
+/* The dashboard: what's ahead, how fast, and what's on. */
+.vo-dash { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: var(--space-5); padding: 0 var(--gutter) 22px; pointer-events: none; }
+.vo-dash :is(button, a, input, [role="slider"]) { pointer-events: auto; }
+.vo-place { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); max-width: 460px; }
+.vo-place h2 { font-family: var(--font-display); font-size: clamp(28px, 3vw, 40px); font-weight: 400; line-height: 1.06; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-bottom: 2px; }
+.vo-place h2.is-small { font-size: clamp(24px, 2.4vw, 32px); }
+.vo-place .vo-row + .vo-row { margin-top: 2px; }
+.vo-review { max-height: 5.8em; margin: 0; padding: 0; overflow-y: auto; font-size: var(--text-md); line-height: 1.45; color: var(--color-text); white-space: pre-line; pointer-events: auto; user-select: text; text-shadow: 0 0 10px #000; }
+.vo-score { display: flex; gap: 2px; margin-left: -6px; }
+.vo-score button { min-width: 30px; height: 32px; border-radius: var(--radius-pill); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.vo-score button:hover { background: var(--color-fill-hover); color: var(--color-text); }
+.vo-score button[data-single] { box-shadow: inset 0 0 0 1px var(--color-line); }
+.vo-score button[aria-checked="true"] { background: var(--color-light); color: var(--color-umbra); text-shadow: none; }
+.vo-gauge { position: relative; width: 84px; height: 84px; display: grid; place-items: center; }
+.vo-gauge svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.vo-gauge circle { fill: none; stroke: #fff; stroke-width: 1.5; stroke-dasharray: 100; }
+.vo-gauge .vo-ring { stroke-opacity: 0.16; }
+.vo-gauge .vo-set { stroke-opacity: 0.34; stroke-width: 1.5; }
+.vo-gauge .vo-arc { stroke-width: 3.5; }
+.vo-gauge b { font-size: var(--text-lg); font-weight: 500; font-variant-numeric: tabular-nums; }
+.voyage[data-ground] .vo-gauge { visibility: hidden; }
+.vo-on { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); min-width: 0; text-align: right; }
+.vo-on > div { min-width: 0; }
+.vo-song, .vo-on .vo-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-on .vo-sub { font-size: var(--text-sm); }
+.vo-on .icon-button { flex: none; background: rgba(0, 0, 0, 0.45); }
+.vo-thumbs { display: none; }
+
+.vo-keys { position: absolute; top: 64px; left: var(--gutter); z-index: 2; padding: var(--space-4) var(--space-5); border-radius: var(--radius-xl); background: rgba(13, 13, 13, 0.86); }
+.vo-keys dl { display: grid; grid-template-columns: auto auto; gap: 5px var(--space-5); margin: 0; font-size: var(--text-sm); }
+.vo-keys dd { margin: 0; color: var(--color-text-secondary); }
+.vo-wait { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: #000; color: var(--color-text-secondary); }
+
+/* The star chart. */
+.vo-chart { position: absolute; inset: 0; z-index: 3; display: grid; grid-template-columns: minmax(0, 1fr) 320px; background: rgba(8, 8, 8, 0.94); animation: fade-in var(--dur-fast) var(--ease-standard); }
+.vo-sky { position: relative; min-height: 0; margin: 40px 0 28px var(--gutter); }
+.vo-plan { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vo-tip { position: absolute; left: 0; bottom: 0; color: var(--color-text); pointer-events: none; }
+.vo-side { display: flex; flex-direction: column; gap: var(--space-4); min-height: 0; padding: 48px var(--gutter) 0 var(--space-5); }
+.vo-side .vo-row { justify-content: space-between; }
+.vo-side h2 { font-family: var(--font-display); font-size: var(--text-xl); font-weight: 400; }
+.vo-side input { width: 100%; height: 36px; padding: 0 14px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: none; color: var(--color-text); font: inherit; outline: none; user-select: text; }
+.vo-side input:focus { border-color: var(--color-focus); }
+.vo-list { flex: 1; min-height: 0; margin: 0 -10px; padding: 0 0 var(--space-5); overflow-y: auto; list-style: none; }
+.vo-list button { display: block; width: 100%; padding: 7px 10px; border-radius: var(--radius-md); text-align: start; }
+.vo-list button:hover { background: var(--color-fill); }
+.vo-list b, .vo-list span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-list b { font-weight: 500; }
+.vo-list span { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.vo-list .vo-note { padding: 7px 10px; }
+
+/* Thumbs instead of keys: the throttle and the boost under the right one. */
+@media (hover: none) and (pointer: coarse) {
+  .vo-thumbs { position: absolute; right: 14px; bottom: 210px; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: var(--space-4); }
+  .vo-throttle { width: 44px; height: 150px; margin: 0; writing-mode: vertical-lr; direction: rtl; accent-color: #fff; touch-action: none; }
+  .vo-boost { width: 64px; height: 64px; border: 1px solid var(--color-line); border-radius: 50%; background: rgba(0, 0, 0, 0.4); font-size: var(--text-sm); touch-action: none; }
+  .vo-boost:active { background: #fff; color: #000; }
+  .voyage:is([data-ground], [data-phase="nearing"]) .vo-thumbs { display: none; }
+  .voyage .button { height: 40px; }
+  .vo-score button { min-width: 32px; height: 40px; }
+}
+@media (max-width: 700px) {
+  .vo-drag { display: none; }
+  .vo-top { top: calc(10px + env(safe-area-inset-top)); left: 12px; right: 12px; gap: 6px; }
+  .vo-top .button { padding: 0 13px; font-size: var(--text-sm); }
+  .vo-dash { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding: 0 16px calc(16px + env(safe-area-inset-bottom)); }
+  .vo-dash .vo-gauge { display: none; }
+  .vo-on { order: 2; justify-content: space-between; text-align: left; }
+  .vo-place { max-width: 290px; }
+  .voyage[data-ground] .vo-place { max-width: none; }
+  .vo-score { width: 100%; margin: 0; justify-content: space-between; gap: 0; }
+  .vo-score button { min-width: 0; flex: 1; }
+  .vo-review { max-height: 4.4em; font-size: var(--text-sm); }
+  .vo-keys { top: calc(62px + env(safe-area-inset-top)); left: 12px; right: 12px; }
+  .vo-chart { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44% minmax(0, 1fr); }
+  .vo-sky { margin: calc(12px + env(safe-area-inset-top)) 12px 0; }
+  .vo-side { gap: var(--space-3); padding: 12px 16px 0; }
+}
+@media (prefers-reduced-motion: reduce) { .voyage, .vo-chart { animation: none; } }
