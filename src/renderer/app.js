@@ -1,7 +1,7 @@
 'use strict';
 
-/* global eclipse, Lyrics, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene, Lists */
-/* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, coverColor, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
+/* global eclipse, Lyrics, Voyage, Taste, Share, Covers, Wrapped, Unreleased, Created, Playback, Scene, Lists */
+/* exported App, h, $, fill, toast, starRow, starInput, cover, disc, sleeve, mainColor, coverColor, RATING_WORDS, formatRating, debounce, STAR_PATH, WEB, HERE, PHONE, TOUCH */
 
 /** In a browser (the web app) rather than the Windows app. A few things work or read differently there. */
 const WEB = eclipse.platform === 'web';
@@ -148,25 +148,29 @@ function cover(album, className = '') {
   return el;
 }
 
+/** The color a picture is most of, as #rrggbb, leaving out what's nearly gray. '' when it has none. */
+function mainColor(img) {
+  const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 32, 32);
+  const px = g.getImageData(0, 0, 32, 32).data; const bins = new Map(); // by hue: the color so far, and how much of it
+  for (let i = 0; i < px.length; i += 4) {
+    const [r, n, b] = [px[i], px[i + 1], px[i + 2]]; const hi = Math.max(r, n, b); const d = hi - Math.min(r, n, b);
+    if (d < 28 || hi < 40) continue;
+    const hue = (hi === r ? ((n - b) / d + 6) % 6 : hi === n ? (b - r) / d + 2 : (r - n) / d + 4) * 60;
+    const k = Math.round(hue / 24) % 15; const w = (d / hi) * (hi / 255); const o = bins.get(k) || [0, 0, 0, 0];
+    o[0] += r * w; o[1] += n * w; o[2] += b * w; o[3] += w; bins.set(k, o);
+  }
+  const best = [...bins.values()].sort((x, y) => y[3] - x[3])[0];
+  return best && best[3] > 8 ? `#${best.slice(0, 3).map((v) => Math.round(v / best[3]).toString(16).padStart(2, '0')).join('')}` : '';
+}
 const coverColors = new Map(); // a cover's address -> a promise of its color
-/** The color a cover is most of, as #rrggbb, leaving out what's nearly gray. '' when it has none. */
+/** The color a cover is most of. See `mainColor`. */
 function coverColor(url) {
   const read = async () => {
     const res = url.startsWith('data:') ? { ok: true, dataUrl: url } : await eclipse.share.image(url);
     if (!res || !res.ok) return null;
     const img = new Image(); img.src = res.dataUrl; await img.decode();
-    const c = document.createElement('canvas'); c.width = 32; c.height = 32;
-    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 32, 32);
-    const px = g.getImageData(0, 0, 32, 32).data; const bins = new Map(); // by hue: the color so far, and how much of it
-    for (let i = 0; i < px.length; i += 4) {
-      const [r, n, b] = [px[i], px[i + 1], px[i + 2]]; const hi = Math.max(r, n, b); const d = hi - Math.min(r, n, b);
-      if (d < 28 || hi < 40) continue;
-      const hue = (hi === r ? ((n - b) / d + 6) % 6 : hi === n ? (b - r) / d + 2 : (r - n) / d + 4) * 60;
-      const k = Math.round(hue / 24) % 15; const w = (d / hi) * (hi / 255); const o = bins.get(k) || [0, 0, 0, 0];
-      o[0] += r * w; o[1] += n * w; o[2] += b * w; o[3] += w; bins.set(k, o);
-    }
-    const best = [...bins.values()].sort((x, y) => y[3] - x[3])[0];
-    return best && best[3] > 8 ? `#${best.slice(0, 3).map((v) => Math.round(v / best[3]).toString(16).padStart(2, '0')).join('')}` : '';
+    return mainColor(img);
   };
   if (!coverColors.has(url)) {
     if (coverColors.size > 200) coverColors.clear();
@@ -227,7 +231,7 @@ const App = {
   },
 
   /** Show a section. The records in it fly from where they were to where they belong there (map.js). */
-  show(name) { if (!this.views[name]) return; Lyrics.close(); Rewind.leave(name); Routes.leave(name); Scene.go(name, () => this.swap(name)); },
+  show(name) { if (!this.views[name]) return; Lyrics.close(); Voyage.close(); Rewind.leave(name); Routes.leave(name); Scene.go(name, () => this.swap(name)); },
   swap(name) {
     if (name === 'import' && this.active !== 'import') this.from = this.started && this.shown ? this.active : 'home';
     this.active = name; this.shown = true;
@@ -318,7 +322,7 @@ const Drawer = (() => {
   }
 
   function open(id, { focus = 'rating' } = {}) {
-    Lyrics.close();
+    Lyrics.close(); Voyage.close();
     if (saveReview) saveReview.flush();
     if (!el.classList.contains('is-open')) lastFocus = document.activeElement;
     if (openId !== id) { edit = null; picking = null; refocus = null; out = null; pointed = null; chosen = null; }

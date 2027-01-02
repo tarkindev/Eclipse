@@ -96,6 +96,7 @@ function registerWeb() {
 
   core.handle('wrapped:capture', (year, scene) => captureSlide(Number(year), String(scene || '')));
   core.handle('wrapped:card-ready', (ok) => cardReady(ok));
+  core.handle('flight:code', async () => { const got = await window.fetch('flight.wasm'); if (!got.ok) throw new Error(`flight.wasm: ${got.status}`); return got.arrayBuffer(); });
   core.handle('wrapped:chrome', () => false); // no window buttons to recolor
 
   // The site is the newest version. Where the app is kept on the device (web/offline.js), a newer one arrives by itself and the page loads again as it.
@@ -132,7 +133,7 @@ async function save() {
 /** Nothing going on that loading the page again would interrupt. */
 function idle() {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
-  const playing = [...document.querySelectorAll('audio')].some((a) => !a.paused) || document.querySelector('.embed iframe, .wrapped-overlay, .lyrics:not([hidden])');
+  const playing = [...document.querySelectorAll('audio')].some((a) => !a.paused) || document.querySelector('.embed iframe, .wrapped-overlay, .lyrics:not([hidden]), .voyage:not([hidden])');
   return !typing && !playing && !document.querySelector('dialog[open], .drawer.is-open');
 }
 

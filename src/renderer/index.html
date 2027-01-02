@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: eclipse-cover:; font-src 'self'; connect-src 'none'; media-src eclipse-audio:; frame-src https://www.youtube-nocookie.com https://w.soundcloud.com; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: https: eclipse-cover:; font-src 'self'; connect-src 'none'; media-src eclipse-audio:; frame-src https://www.youtube-nocookie.com https://w.soundcloud.com; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Eclipse</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="voyage.css">
   <link rel="stylesheet" href="phone.css">
   <link rel="stylesheet" href="wrapped-base.css">
 </head>
@@ -89,6 +90,9 @@
   </footer>
 
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <!-- Flying through the taste map (voyage.js). -->
+  <section class="voyage" id="voyage" aria-label="Flying through your music" hidden></section>
+
   <p class="toast" id="toast" role="status" aria-live="polite"></p>
 
   <script src="genres.js"></script>
@@ -104,6 +108,9 @@
   <script src="space.js"></script>
   <script src="map.js"></script>
   <script src="journeys.js"></script>
+  <script src="flight.js"></script>
+  <script src="cosmos.js"></script>
+  <script src="voyage.js"></script>
   <script src="wrapped-haze.js"></script>
   <script src="wrapped-scenes.js"></script>
   <script src="wrapped-story.js"></script>

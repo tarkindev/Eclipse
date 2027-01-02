@@ -1,7 +1,7 @@
 'use strict';
 
 // Builds the web app into out/web: the window's files as they are
-// (src/renderer), Eclipse's rules (src/core/eclipse.wasm), one script holding the shared code and the browser's side
+// (src/renderer), Eclipse's rules and its flying (src/core/*.wasm), one script holding the shared code and the browser's side
 // of it (eclipse.js, bundled from web/main.js), and the page with the
 // browser's rules in place of the Windows app's.
 //
@@ -25,7 +25,7 @@ const { version } = require('../package.json');
 // the embedded players are told, which YouTube insists on (src/renderer/engine.js).
 //
 // What the page may load and reach. Scripts and styles only from the site
-// itself, and Eclipse's rules (eclipse.wasm). Pictures from anywhere (covers). Requests to any https site, since
+// itself, and what's written in Blood (*.wasm). Pictures from anywhere (covers). Requests to any https site, since
 // album details, covers and previews come from several; pages from other
 // sites are only the two embedded players (and the app's own hidden frame
 // for drawing a Wrapped slide to share).
@@ -88,7 +88,7 @@ async function build({ minify = false, offline = minify } = {}) {
   fs.mkdirSync(OUT, { recursive: true });
   fs.cpSync(RENDERER, OUT, { recursive: true });
   for (const name of fs.readdirSync(path.join(__dirname, 'page'))) fs.copyFileSync(path.join(__dirname, 'page', name), path.join(OUT, name));
-  fs.copyFileSync(path.join(ROOT, 'src', 'core', 'eclipse.wasm'), path.join(OUT, 'eclipse.wasm'));
+  for (const name of ['eclipse.wasm', 'flight.wasm']) fs.copyFileSync(path.join(ROOT, 'src', 'core', name), path.join(OUT, name));
 
   page('index.html', (html) => {
     let out = swap(html, 'index.html', /(<link rel="stylesheet" href="wrapped-base\.css">)/, `$1\n  <link rel="stylesheet" href="web.css">${INSTALL}`);

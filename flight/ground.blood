@@ -1,0 +1,112 @@
+/// An album's own ground: where the ship comes down, and the songs standing along the way out from it.
+/// Here a unit is a metre, and the ship lands on the middle of it all.
+namespace flight
+
+pub const PAD: f64 = 9.0        // the landing place's radius: the cover lies on it
+pub const START: f64 = 15.0     // how far out the way begins
+pub const LANE: f64 = 11.0      // between one turn of the way and the next
+pub const APART: f64 = 9.5      // between two songs along it
+const FURTHEST: f64 = 54.0      // the way never goes further out than this
+const SONG_ROW: u64 = 3         // plays, score, how long it is in seconds
+
+@derive(Copy)
+pub struct Stone {
+    pub pos: V3
+    pub face: V3     // the way its front looks: at the path
+    pub high: f64
+    pub along: f64   // how far along the way
+}
+pub struct Ground {
+    pub seed: f64 = 0.0
+    pub salt: u32 = 1
+    pub edge: f64 = 30.0    // where the hills begin
+    pub long: f64 = 0.0     // the way's length
+    pub from: f64 = 0.0     // which way it leaves the ship
+    pub gap: f64 = 9.5
+    pub stones: Vec<Stone> = []
+}
+
+const WIDEN: f64 = LANE / TAU
+
+/// A place on the way, this far along it.
+pub fn Ground.way(g: Ground, along: f64) -> V3 {
+    let r = std.f64.sqrt(START * START + 2.0 * WIDEN * std.f64.max(0.0, along))
+    let a = g.from + (r - START) / WIDEN
+    let x = r * std.f64.cos(a)
+    let y = r * std.f64.sin(a)
+    v3(x, y, g.height(x, y))
+}
+
+/// How high the ground is. Flat where the ship lands, gentle where the songs are, and hills all round;
+/// it falls away with distance, as it's a small planet.
+pub fn Ground.height(g: Ground, x: f64, y: f64) -> f64 {
+    let r = std.f64.hypot(x, y)
+    let soft = smooth(PAD + 1.0, PAD + 9.0, r) * (noise(x / 9.0, y / 9.0, g.salt) - 0.5) * 0.9
+    let rim = smooth(g.edge, g.edge + 46.0, r)
+    let hills = rim * (4.0 + 17.0 * noise(x / 24.0, y / 24.0, g.salt + 7) + 5.0 * noise(x / 8.0, y / 8.0, g.salt + 13) * rim)
+    soft + hills - std.f64.max(0.0, r - PAD) * std.f64.max(0.0, r - PAD) / 1500.0
+}
+pub fn Ground.slope(g: Ground, x: f64, y: f64) -> V3 {
+    let e = 0.35
+    v3(g.height(x - e, y) - g.height(x + e, y), g.height(x, y - e) - g.height(x, y + e), 2.0 * e).unit()
+}
+
+/// The ground of the album with this seed and these songs. A song you play more stands taller.
+pub fn ground_of(seed: f64, songs: [f64]) -> Ground {
+    let g = Ground { seed, salt: (seed * 100000.0).to_u32() + 1, from: seed * TAU }
+    let many = songs.len() / SONG_ROW
+    let most: f64 = 1.0
+    for i in 0..many { most = std.f64.max(most, songs[i * SONG_ROW]) }
+    // A long album's songs stand closer, so it's still a walk.
+    let room = (FURTHEST * FURTHEST - START * START) / (2.0 * WIDEN)
+    g.gap = std.f64.min(APART, room / (many.to_f64() + 1.0))
+    g.long = g.gap * many.to_f64()
+    g.edge = std.f64.sqrt(START * START + 2.0 * WIDEN * g.long) + 12.0
+    for i in 0..many {
+        let along = g.gap * (i.to_f64() + 0.5)
+        let on = g.way(along)
+        let ahead = g.way(along + 0.5).sub(on)
+        let flat = v3(ahead.x, ahead.y, 0.0).unit()
+        let out = v3(flat.y, -flat.x, 0.0)
+        let x = on.x + out.x * 3.0
+        let y = on.y + out.y * 3.0
+        // Turned a little toward whoever comes along the way.
+        let face = out.by(-1.0).sub(flat.by(0.5)).unit()
+        let plays = songs[i * SONG_ROW]
+        g.stones.push(Stone { pos: v3(x, y, g.height(x, y)), face, high: 2.5 + 2.3 * std.f64.sqrt(plays / most) * if plays > 0.0 { 1.0 } else { 0.0 }, along })
+    }
+    g
+}
+
+/// How far along the way a song at `part` of its length is.
+pub fn Ground.spot(g: Ground, song: u64, part: f64) -> f64 { g.gap * (song.to_f64() + clamp(part, 0.0, 1.0)) }
+
+pub const SHIP_ROOM: f64 = 3.0   // the ship's legs, for somebody walking
+const STONE_ROOM: f64 = 1.5
+
+/// Where somebody who steps here ends up: round stones and the ship, and not over the hills.
+pub fn Ground.step(g: Ground, x: f64, y: f64) -> (f64, f64) {
+    let nx = x
+    let ny = y
+    let r = std.f64.hypot(nx, ny)
+    if r < SHIP_ROOM {
+        let k = SHIP_ROOM / std.f64.max(r, 0.01)
+        // Sliding round a little, so nobody walks against it forever.
+        let sx = nx * k - ny * 0.02
+        ny = ny * k + nx * 0.02 + 0.001
+        nx = sx
+    }
+    let far = g.edge + 14.0
+    if r > far { nx = nx * far / r; ny = ny * far / r }
+    for s in g.stones {
+        let dx = nx - s.pos.x
+        let dy = ny - s.pos.y
+        let d = std.f64.hypot(dx, dy)
+        if d < STONE_ROOM {
+            let k = STONE_ROOM / std.f64.max(d, 0.01)
+            nx = s.pos.x + dx * k - dy * 0.03
+            ny = s.pos.y + dy * k + dx * 0.03 + 0.001
+        }
+    }
+    (nx, ny)
+}

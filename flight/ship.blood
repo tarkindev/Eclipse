@@ -1,0 +1,524 @@
+/// Flying the ship: by hand, by itself to somewhere you chose, down to an album and up again; and walking about once you're there.
+namespace flight
+
+/// What you're doing. The first three are out in the galaxy, the rest on an album's ground.
+@derive(Copy, Eq)
+pub enum Phase { Flying, Going, Nearing, Landing, Walking, Lifting, Leaving }
+pub fn Phase.number(p: Phase) -> f64 {
+    match p { .Flying => 0.0, .Going => 1.0, .Nearing => 2.0, .Landing => 3.0, .Walking => 4.0, .Lifting => 5.0, .Leaving => 6.0 }
+}
+pub fn Phase.on_ground(p: Phase) -> bool { p is .Landing | .Walking | .Lifting }
+
+const CRUISE: f64 = 300.0
+const BOOST: f64 = 3.6
+const NEARING: f64 = 2.8   // seconds down to an album, until its ground is what you see
+const LANDING: f64 = 5.6
+const LIFTING: f64 = 3.6
+const LEAVING: f64 = 2.6
+const EYES: f64 = 1.75
+const WALK: f64 = 7.0
+const RUN: f64 = 13.0
+const FALL: f64 = 7.0      // small planets hardly pull
+
+/// What's found where somebody points, in one number: a planet's own, or one of these and a number.
+pub const A_SUN: i64 = 100000
+pub const A_STONE: i64 = 200000
+pub const THE_SHIP: i64 = 300000
+pub const THE_GROUND: i64 = 400000
+
+pub struct Flight {
+    pub g: Galaxy
+    pub ground: Ground = Ground {}
+    pub phase: Phase = .Flying
+    pub t: f64 = 0.0              // how long it's been this phase
+    // The ship
+    pub pos: V3
+    pub yaw: f64 = 0.0
+    pub pitch: f64 = 0.0
+    pub bank: f64 = 0.0
+    pub yaw_rate: f64 = 0.0
+    pub pitch_rate: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub throttle: f64 = 0.0
+    pub thrust: f64 = 0.0         // how hard the engine burns, for the flame
+    pub moved: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 } // since the last frame, a second's worth
+    // Flying by itself
+    pub from: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub out: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }   // the way it was going when it set off
+    pub to: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub look: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }  // what it ends up facing
+    pub long: f64 = 1.0           // seconds
+    pub going: i64 = -1
+    pub then_land: bool = false
+    pub aimed: i64 = -1
+    pub near: i64 = -1            // the planet close enough to land on
+    // Where you look from
+    pub behind: bool = false
+    pub swap: f64 = 0.0           // 0 in the cockpit, 1 behind the ship
+    pub trail_yaw: f64 = 0.0
+    pub trail_pitch: f64 = 0.0
+    pub cam: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub view: Basis = Basis { r: V3 { x: 1.0, y: 0.0, z: 0.0 }, f: V3 { x: 0.0, y: 1.0, z: 0.0 }, u: V3 { x: 0.0, y: 0.0, z: 1.0 } }
+    pub fov: f64 = 1.05
+    pub aspect: f64 = 1.6
+    pub veil: f64 = 0.0
+    // On an album
+    pub landed: i64 = -1
+    pub foot: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub up_speed: f64 = 0.0
+    pub walk_x: f64 = 0.0
+    pub walk_y: f64 = 0.0
+    pub steps: f64 = 0.0
+    pub walk_to: i64 = -1         // what you're walking to
+    pub spot_x: f64 = 0.0
+    pub spot_y: f64 = 0.0
+    /// The ground last pointed at, which is only where you go once you ask to.
+    pub under_x: f64 = 0.0
+    pub under_y: f64 = 0.0
+    pub walked: f64 = 0.0
+    pub at_stone: i64 = -1
+    pub high: f64 = 0.0           // the ship's feet, above the ground
+    pub calm: bool = false
+    pub arrived: f64 = 0.0        // 1 in the frame something was reached, 2 when it touched down, 3 when you're away again
+}
+
+/// What's asked of it in a frame, by hand.
+@derive(Copy)
+pub struct Asked {
+    pub dt: f64
+    pub steer_x: f64
+    pub steer_y: f64
+    pub more: f64          // throttle up or down
+    pub set: f64           // throttle as it's set on a touch screen; below 0 for not
+    pub boost: bool
+    pub look_x: f64
+    pub look_y: f64
+    pub ahead: f64
+    pub side: f64
+    pub run: bool
+    pub jump: bool
+}
+
+pub fn Flight.open(move g: Galaxy) -> Flight {
+    // Outside it all, a little above, facing the middle.
+    let at = g.mid.add(v3(-0.25, -1.0, 0.34).unit().by(g.reach * 1.15))
+    let pos = g.clear(at)
+    let way = g.mid.sub(pos)
+    let f = Flight { g, pos, yaw: yaw_of(way), pitch: pitch_of(way), throttle: 0.35, speed: 60.0 }
+    f.trail_yaw = f.yaw
+    f.trail_pitch = f.pitch
+    f
+}
+
+fn Flight.nose(f: Flight) -> V3 { facing(f.yaw, f.pitch).f }
+pub fn Flight.ship_basis(f: Flight) -> Basis {
+    if f.phase.on_ground() { Basis { r: v3(1.0, 0.0, 0.0), f: v3(0.0, 0.0, 1.0), u: v3(0.0, -1.0, 0.0) } }
+    else { facing(f.yaw, f.pitch).lean(f.bank) }
+}
+/// Where the ship's middle is: on the ground it stands on its fins.
+pub fn Flight.ship_at(f: Flight) -> V3 {
+    if f.phase.on_ground() { v3(0.0, 0.0, f.high + FEET) } else { f.pos }
+}
+fn Flight.begin(mut f: Flight, p: Phase) { f.phase = p; f.t = 0.0 }
+
+// ---------------------------------------------------------------------------
+// By itself
+// ---------------------------------------------------------------------------
+
+fn ease(t: f64) -> f64 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// A place on the way from where it set off: a curve that leaves the way it was going and comes in facing what it's going to.
+fn Flight.course(f: Flight, t: f64) -> V3 {
+    let s = ease(clamp(t, 0.0, 1.0))
+    let far = f.to.sub(f.from).len()
+    let m0 = f.out.by(far * 0.8)
+    let m1 = f.look.sub(f.to).unit().by(far * 0.6)
+    let s2 = s * s
+    let s3 = s2 * s
+    let p = f.from.by(2.0 * s3 - 3.0 * s2 + 1.0).add(m0.by(s3 - 2.0 * s2 + s)).add(f.to.by(3.0 * s2 - 2.0 * s3)).add(m1.by(s3 - s2))
+    // Round whatever is in between: near a body the way bends outward, and far from it hardly.
+    let bend = smooth(0.0, 0.12, s) * (1.0 - smooth(0.88, 1.0, s))
+    if bend <= 0.0 { return p }
+    let out = p
+    for b in f.g.suns { if b.b > 0.0 { out = skirt(out, b.pos, b.b * 1.5, bend) } }
+    for i in 0..f.g.planets.len() { out = skirt(out, f.g.planets[i].pos, f.g.planets[i].r * 1.6 + 8.0, bend) }
+    // And never through one, where several stand close.
+    f.g.clear(out)
+}
+fn skirt(p: V3, body: V3, r: f64, much: f64) -> V3 {
+    let d = p.sub(body)
+    let l = d.len()
+    if l > r * 4.0 { return p }
+    let k = l / r
+    p.add(d.unit().by(r * std.f64.exp(-k * k) * much))
+}
+
+/// Sets off to a planet or a genre. Returns whether there's such a thing.
+pub fn Flight.go(mut f: Flight, what: i64, land: bool) -> bool {
+    if f.phase.on_ground() || f.phase is .Nearing { return false }
+    let body = v3(0.0, 0.0, 0.0)
+    let stand: f64 = 0.0
+    let side = v3(0.0, 0.0, 1.0)
+    if what >= A_SUN && what < A_STONE && (what - A_SUN).to_u64() < f.g.suns.len() {
+        let k = (what - A_SUN).to_u64()
+        body = f.g.suns[k].pos
+        stand = std.f64.max(f.g.suns[k].b * 3.0, f.g.suns[k].reach * 1.25)
+        let back = f.pos.sub(body)
+        side = v3(back.x, back.y, 0.0).unit().add(v3(0.0, 0.0, 0.42)).unit()
+    } else if what >= 0 && what.to_u64() < f.g.planets.len() {
+        let p = f.g.planets[what.to_u64()]
+        body = p.pos
+        stand = p.r * 3.3
+        // From the side its light falls on, so it's seen by day.
+        let light = f.g.light(p).sub(p.pos).unit()
+        side = f.pos.sub(body).unit().mix(light, 0.55).add(v3(0.0, 0.0, 0.2)).unit()
+    } else { return false }
+    f.from = f.pos
+    f.out = f.nose()
+    f.look = body
+    f.to = f.g.clear(body.add(side.by(stand)))
+    f.long = clamp(1.8 + f.to.sub(f.from).len() / 650.0, 2.2, 7.5)
+    f.going = what
+    f.then_land = land && what < A_SUN
+    f.begin(.Going)
+    true
+}
+
+/// Where the light on a planet comes from.
+pub fn Galaxy.light(g: Galaxy, p: Planet) -> V3 { if g.suns[p.sun].b > 0.0 { g.suns[p.sun].pos } else { g.mid.add(v3(0.0, 0.0, g.reach)) } }
+
+fn Flight.goes(mut f: Flight, dt: f64) {
+    let t = f.t / f.long
+    let before = f.pos
+    f.pos = f.course(t)
+    let d = f.pos.sub(before)
+    let fast = d.len() / std.f64.max(dt, 0.001)
+    // It faces the way it flies, and at the end what it came for.
+    let way = f.course(t + 0.02).sub(f.pos)
+    let want = way.unit().mix(f.look.sub(f.pos).unit(), smooth(0.5, 0.92, t))
+    f.turn_to(want, dt, 5.0)
+    f.speed = fast
+    f.thrust = clamp(fast / 900.0, 0.1, 1.0)
+    f.throttle = 0.0
+    if t >= 1.0 {
+        f.speed = 0.0
+        f.arrived = 1.0
+        let land = f.then_land && f.going >= 0
+        let p = f.going
+        f.going = -1
+        f.begin(.Flying)
+        if land { f.near = p; let _ = f.land() }
+    }
+}
+fn Flight.turn_to(mut f: Flight, want: V3, dt: f64, rate: f64) {
+    let k = toward(rate, dt)
+    let dy = turn(f.yaw, yaw_of(want))
+    f.yaw += dy * k
+    f.pitch += (clamp(pitch_of(want), -1.35, 1.35) - f.pitch) * k
+    f.lean_to(if f.calm { 0.0 } else { clamp(dy * 1.4, -0.7, 0.7) }, dt)
+}
+fn Flight.lean_to(mut f: Flight, a: f64, dt: f64) { f.bank += (a - f.bank) * toward(3.0, dt) }
+
+// ---------------------------------------------------------------------------
+// By hand
+// ---------------------------------------------------------------------------
+
+fn Flight.flies(mut f: Flight, a: Asked) {
+    let dt = a.dt
+    f.yaw_rate += (a.steer_x * 1.15 - f.yaw_rate) * toward(5.0, dt)
+    f.pitch_rate += (a.steer_y * 0.95 - f.pitch_rate) * toward(5.0, dt)
+    f.yaw += f.yaw_rate * dt
+    f.pitch = clamp(f.pitch + f.pitch_rate * dt, -1.35, 1.35)
+    f.lean_to(if f.calm { 0.0 } else { f.yaw_rate * 0.55 }, dt)
+    f.throttle = if a.set >= 0.0 { clamp(a.set, 0.0, 1.0) } else { clamp(f.throttle + a.more * dt * 0.9, 0.0, 1.0) }
+
+    let nose = f.nose()
+    let want = if a.boost { CRUISE * BOOST } else { CRUISE * f.throttle }
+    // Slower close to things: you're looking at them, and it's no fun to bounce off.
+    let gap = std.f64.max(0.0, f.g.gap(f.pos, -1))
+    want = std.f64.min(want, 26.0 + gap * 1.15)
+    // And out past everything it comes to rest, unless it's on the way back.
+    let from_mid = f.pos.sub(f.g.mid)
+    if nose.dot(from_mid) > 0.0 { want *= 1.0 - smooth(2.0, 2.6, from_mid.len() / f.g.reach) }
+    f.speed += (want - f.speed) * toward(if want < f.speed { 3.2 } else { 1.5 }, dt)
+    f.thrust += ((if a.boost { 1.0 } else { 0.12 + f.throttle * 0.55 }) - f.thrust) * toward(4.0, dt)
+    f.pos = f.g.clear(f.pos.add(nose.by(f.speed * dt)))
+}
+
+/// The planet in front of you, and the one that's close enough to land on.
+fn Flight.sights(mut f: Flight) {
+    f.aimed = -1
+    f.near = -1
+    let nose = f.nose()
+    let best: f64 = 0.0
+    let close: f64 = 1.0e9
+    for i in 0..f.g.planets.len() {
+        let p = f.g.planets[i]
+        let d = p.pos.sub(f.pos)
+        let l = std.f64.max(1.0, d.len())
+        let ahead = d.dot(nose) / l
+        let gap = l - p.r
+        if gap < p.r * 4.0 + 40.0 && ahead > 0.1 && gap * (1.6 - ahead) < close { close = gap * (1.6 - ahead); f.near = i.to_i64() }
+        if ahead < 0.95 { continue }
+        let score = (ahead - 0.95) * 20.0 * std.f64.min(1.0, p.r * 14.0 / l)
+        if score > best { best = score; f.aimed = i.to_i64() }
+    }
+    if f.near >= 0 && f.aimed < 0 { f.aimed = f.near }
+}
+
+// ---------------------------------------------------------------------------
+// Down and up
+// ---------------------------------------------------------------------------
+
+/// Goes down to the planet that's near, or flies to the one ahead and lands there. Returns which, or -1.
+pub fn Flight.land(mut f: Flight) -> i64 {
+    if !(f.phase is .Flying) { return -1 }
+    if f.near < 0 {
+        let a = f.aimed
+        return if a >= 0 && f.go(a, true) { a } else { -1 }
+    }
+    let p = f.g.planets[f.near.to_u64()]
+    f.landed = f.near
+    f.from = f.pos
+    f.look = p.pos
+    f.out = f.nose()
+    f.begin(.Nearing)
+    f.landed
+}
+fn Flight.nears(mut f: Flight, dt: f64) {
+    let p = f.g.planets[f.landed.to_u64()]
+    let t = clamp(f.t / NEARING, 0.0, 1.0)
+    let way = f.from.sub(p.pos)
+    // Down in a curve, over the ground as it comes up.
+    let e = t * t * (1.4 - 0.4 * t)
+    let side = way.unit().cross(v3(0.0, 0.0, 1.0)).unit()
+    let round = way.unit().add(side.by(0.9 * e)).unit()
+    let before = f.pos
+    f.pos = p.pos.add(round.by(lerp(way.len(), p.r * 1.05, e)))
+    let move_on = f.pos.sub(before)
+    f.speed = move_on.len() / std.f64.max(dt, 0.001)
+    f.thrust = 0.35
+    f.turn_to(p.pos.sub(f.pos).unit().mix(move_on.unit(), 0.35), dt, 4.0)
+    f.veil = smooth(0.62, 0.98, t)
+    if t >= 1.0 { f.begin(.Landing); f.high = 90.0 }
+}
+/// The ground under the ship has been worked out: from here on it's what you see.
+pub fn Flight.touch(mut f: Flight, move g: Ground) {
+    f.ground = g
+    // You step out on the side the way begins.
+    let a = f.ground.from - 0.42
+    let x = 12.5 * std.f64.cos(a)
+    let y = 12.5 * std.f64.sin(a)
+    f.foot = v3(x, y, f.ground.height(x, y))
+    f.up_speed = 0.0
+    f.walk_x = 0.0
+    f.walk_y = 0.0
+    f.walk_to = -1
+    f.at_stone = -1
+}
+fn Flight.first_look(f: Flight) -> V3 {
+    let on = if f.ground.stones.is_empty() { f.ground.way(8.0) } else { f.ground.stones[0].pos }
+    v3(on.x, on.y, on.z + 1.4)
+}
+fn Flight.lands(mut f: Flight) {
+    let t = clamp(f.t / LANDING, 0.0, 1.0)
+    f.veil = 1.0 - smooth(0.0, 0.2, t)
+    let down = clamp(t / 0.72, 0.0, 1.0)
+    let left = 1.0 - down
+    f.high = 90.0 * left * left * (1.0 + 0.6 * down)
+    f.thrust = if down < 1.0 { 0.5 + 0.35 * down } else { f.thrust * 0.9 }
+    let eye = f.foot.add(v3(0.0, 0.0, EYES))
+    let away = v3(f.foot.x, f.foot.y, 0.0).unit()
+    let high = away.by(44.0).add(v3(-away.y * 26.0, away.x * 26.0, 40.0))
+    let c = if f.calm { 1.0 } else { ease(clamp(t / 0.86, 0.0, 1.0)) }
+    f.cam = high.mix(eye, c)
+    f.cam.z = std.f64.max(f.cam.z, f.ground.height(f.cam.x, f.cam.y) + EYES)
+    let ship = v3(0.0, 0.0, f.high * 0.75 + 5.0)
+    let want = ship.mix(f.first_look(), ease(clamp((t - 0.66) / 0.34, 0.0, 1.0))).sub(f.cam)
+    f.yaw = yaw_of(want)
+    f.pitch = pitch_of(want)
+    f.view = facing(f.yaw, f.pitch)
+    if t >= 1.0 { f.high = 0.0; f.thrust = 0.0; f.arrived = 2.0; f.begin(.Walking) }
+}
+pub fn Flight.lift(mut f: Flight) -> bool {
+    if !(f.phase is .Walking) { return false }
+    f.begin(.Lifting)
+    true
+}
+fn Flight.lifts(mut f: Flight, dt: f64) {
+    let t = clamp(f.t / LIFTING, 0.0, 1.0)
+    f.thrust = smooth(0.0, 0.15, t)
+    let up = clamp((t - 0.12) / 0.88, 0.0, 1.0)
+    f.high = 130.0 * up * up * up
+    f.cam = f.foot.add(v3(0.0, 0.0, EYES))
+    f.turn_to(v3(0.0, 0.0, f.high + 6.0).sub(f.cam), dt, 4.5)
+    f.pitch = std.f64.min(f.pitch, 1.3)
+    f.view = facing(f.yaw, f.pitch)
+    f.veil = smooth(0.7, 0.98, t)
+    if t < 1.0 { return }
+    let p = f.g.planets[f.landed.to_u64()]
+    // Away from it on its lit side, with the genre in sight past the planet's edge.
+    let light = f.g.light(p).sub(p.pos).unit()
+    f.out = light.add(standing(light).r.by(0.8)).add(v3(0.0, 0.0, 0.3)).unit()
+    f.pos = p.pos.add(f.out.by(p.r * 1.15))
+    f.yaw = yaw_of(f.out)
+    f.pitch = clamp(pitch_of(f.out), -1.2, 1.2)
+    f.bank = 0.0
+    f.trail_yaw = f.yaw
+    f.trail_pitch = f.pitch
+    f.speed = 30.0
+    f.begin(.Leaving)
+}
+fn Flight.leaves(mut f: Flight) {
+    let t = clamp(f.t / LEAVING, 0.0, 1.0)
+    let p = f.g.planets[f.landed.to_u64()]
+    f.veil = 1.0 - smooth(0.0, 0.35, t)
+    f.thrust = 0.8 - 0.5 * t
+    f.pos = f.g.clear(p.pos.add(f.out.by(lerp(p.r * 1.15, p.r * 3.6 + 30.0, smooth(0.0, 1.0, t)))))
+    f.throttle = 0.2
+    f.speed = 40.0
+    if t >= 1.0 { f.landed = -1; f.arrived = 3.0; f.yaw_rate = 0.0; f.pitch_rate = 0.0; f.begin(.Flying) }
+}
+
+// ---------------------------------------------------------------------------
+// On foot
+// ---------------------------------------------------------------------------
+
+/// Walks to a stone, the ship, or the place on the ground that was pointed at last.
+pub fn Flight.walk(mut f: Flight, what: i64) -> bool {
+    if !(f.phase is .Walking) { return false }
+    if what >= A_STONE && what < THE_SHIP && (what - A_STONE).to_u64() < f.ground.stones.len() {
+        let s = f.ground.stones[(what - A_STONE).to_u64()]
+        // Near enough to read it, far enough to see all of it in a tall, narrow window.
+        let off = if f.aspect < 1.0 { 5.6 } else { 4.0 }
+        f.spot_x = s.pos.x + s.face.x * off
+        f.spot_y = s.pos.y + s.face.y * off
+    } else if what == THE_SHIP {
+        let d = std.f64.max(1.0, std.f64.hypot(f.foot.x, f.foot.y))
+        f.spot_x = f.foot.x / d * 6.5
+        f.spot_y = f.foot.y / d * 6.5
+    } else if what == THE_GROUND {
+        f.spot_x = f.under_x
+        f.spot_y = f.under_y
+    } else { return false }
+    f.walk_to = what
+    f.walked = 0.0
+    true
+}
+
+fn Flight.walks(mut f: Flight, a: Asked) {
+    let dt = a.dt
+    f.yaw += a.look_x
+    f.pitch = clamp(f.pitch + a.look_y, -1.2, 1.3)
+    f.bank = 0.0
+    let ahead = a.ahead
+    let side = a.side
+    let long = std.f64.hypot(ahead, side)
+    if long > 1.0 { ahead = ahead / long; side = side / long }
+    let fast = if a.run { RUN } else { WALK }
+    let s = std.f64.sin(f.yaw)
+    let c = std.f64.cos(f.yaw)
+    let vx = (s * ahead + c * side) * fast
+    let vy = (c * ahead - s * side) * fast
+    if long > 0.05 { f.walk_to = -1 }
+    if f.walk_to >= 0 {
+        f.walked += dt
+        let dx = f.spot_x - f.foot.x
+        let dy = f.spot_y - f.foot.y
+        let d = std.f64.hypot(dx, dy)
+        let stone = f.walk_to >= A_STONE && f.walk_to < THE_SHIP
+        let want = v3(dx, dy, 0.0)
+        if d > 0.25 {
+            let k = std.f64.min(1.0, d / 1.6 + 0.15) * std.f64.max(WALK, std.f64.min(RUN, d * 0.55))
+            vx = dx / d * k
+            vy = dy / d * k
+        }
+        // Looking where you go, then at what you came for.
+        if stone && d < 6.0 {
+            let t = f.ground.stones[(f.walk_to - A_STONE).to_u64()]
+            want = t.pos.add(v3(0.0, 0.0, 1.7)).sub(f.foot.add(v3(0.0, 0.0, EYES)))
+        }
+        if f.walk_to != THE_GROUND && (d > 0.6 || stone) {
+            let k = toward(3.4, dt)
+            f.yaw += turn(f.yaw, yaw_of(want)) * k
+            f.pitch += (clamp(pitch_of(want), -0.6, 0.6) - f.pitch) * k
+        }
+        let still = !stone || std.f64.abs(turn(f.yaw, yaw_of(want))) < 0.03
+        if (d <= 0.3 && still) || f.walked > 14.0 { f.walk_to = -1 }
+    }
+    let k = toward(10.0, dt)
+    f.walk_x += (vx - f.walk_x) * k
+    f.walk_y += (vy - f.walk_y) * k
+    let (x, y) = f.ground.step(f.foot.x + f.walk_x * dt, f.foot.y + f.walk_y * dt)
+    f.foot.x = x
+    f.foot.y = y
+    let floor = f.ground.height(x, y)
+    let standing_up = f.foot.z <= floor + 0.02
+    if standing_up && a.jump { f.up_speed = 5.2 }
+    f.up_speed -= FALL * dt
+    f.foot.z += f.up_speed * dt
+    if f.foot.z <= floor || (standing_up && f.up_speed <= 0.0) { f.foot.z = floor; f.up_speed = 0.0 }
+    let going = std.f64.hypot(f.walk_x, f.walk_y)
+    f.steps += going * dt
+    let bob = if f.calm || !standing_up { 0.0 } else { std.f64.sin(f.steps * 1.9) * 0.045 * clamp(going / WALK, 0.0, 1.0) }
+    f.cam = f.foot.add(v3(0.0, 0.0, EYES + bob))
+    f.view = facing(f.yaw, f.pitch)
+    f.veil = 0.0
+    f.thrust = 0.0
+    // The song whose stone you're standing at.
+    f.at_stone = -1
+    let best: f64 = 0.35
+    for i in 0..f.ground.stones.len() {
+        let d = f.ground.stones[i].pos.sub(f.foot)
+        let l = std.f64.hypot(d.x, d.y)
+        if l > 7.5 { continue }
+        let score = (d.x * s + d.y * c) / std.f64.max(l, 0.1) + (7.5 - l) * 0.06
+        if score > best + 0.2 { best = score - 0.2; f.at_stone = i.to_i64() }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A frame
+// ---------------------------------------------------------------------------
+
+pub fn Flight.step(mut f: Flight, a: Asked) {
+    f.t += a.dt
+    f.arrived = 0.0
+    let before = f.pos
+    match f.phase {
+        .Flying => { f.veil = 0.0; f.flies(a) }
+        .Going => {
+            // Taking the stick is how you stop it.
+            if std.f64.abs(a.steer_x) + std.f64.abs(a.steer_y) + std.f64.abs(a.more) > 0.15 { f.stop() } else { f.goes(a.dt) }
+        }
+        .Nearing => f.nears(a.dt)
+        .Landing => f.lands()
+        .Walking => f.walks(a)
+        .Lifting => f.lifts(a.dt)
+        .Leaving => f.leaves()
+    }
+    if f.phase is .Flying { f.sights() } else { f.near = -1; f.aimed = -1 }
+    let wide = if f.aspect < 1.0 { 1.22 } else { 1.05 }
+    f.fov = wide
+    if f.phase.on_ground() { return }
+    f.moved = f.pos.sub(before).by(1.0 / std.f64.max(a.dt, 0.001))
+    let k = clamp(f.swap + (if f.behind { a.dt } else { -a.dt }) * if f.calm { 100.0 } else { 1.7 }, 0.0, 1.0)
+    f.swap = k
+    f.trail_yaw += turn(f.trail_yaw, f.yaw) * toward(4.5, a.dt)
+    f.trail_pitch += (f.pitch - f.trail_pitch) * toward(4.5, a.dt)
+    let seat = facing(f.yaw, f.pitch).lean(f.bank * 0.6)
+    let back = facing(f.trail_yaw, f.trail_pitch).lean(f.bank * 0.15)
+    let e = ease(k)
+    // Eased both ways, so the two never snap.
+    let yaw = f.yaw + turn(f.yaw, f.trail_yaw) * e
+    f.view = facing(yaw, lerp(f.pitch, f.trail_pitch, e)).lean(f.bank * lerp(0.6, 0.15, e))
+    let reach = if f.aspect < 1.0 { 38.0 } else { 29.0 }
+    f.cam = f.pos.add(seat.u.by(0.4 * (1.0 - e))).add(back.f.by(-reach * e)).add(back.u.by(7.5 * e))
+    if !f.calm { f.fov = wide + 0.16 * smooth(CRUISE, CRUISE * BOOST, f.speed) }
+}
+
+/// Stops whatever it's doing by itself.
+pub fn Flight.stop(mut f: Flight) {
+    f.walk_to = -1
+    if f.phase is .Going { f.going = -1; f.then_land = false; f.speed = std.f64.min(f.speed, CRUISE); f.begin(.Flying) }
+}

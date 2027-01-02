@@ -1,0 +1,262 @@
+/// Everything that's drawn from corners: the ship, its cockpit, the ground, the stones, the sky and the orbits.
+/// A corner is eight numbers: where it is, which way it faces, and two more that depend on the shape.
+namespace flight
+
+pub const CORNER: u64 = 8
+
+pub struct Shape { pub v: Vec<f32> = [], pub i: Vec<u32> = [] }
+
+pub fn Shape.corner(mut s: Shape, p: V3, n: V3, a: f64, b: f64) -> u32 {
+    let at = (s.v.len() / CORNER).to_u32()
+    for x in [p.x, p.y, p.z, n.x, n.y, n.z, a, b] { s.v.push(x.to_f32()) }
+    at
+}
+pub fn Shape.three(mut s: Shape, a: u32, b: u32, c: u32) { s.i.push(a); s.i.push(b); s.i.push(c) }
+/// A flat piece with four corners, seen from the side they go round counterclockwise on.
+pub fn Shape.quad(mut s: Shape, a: V3, b: V3, c: V3, d: V3, of: f64) {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let i = s.corner(a, n, of, 0.0)
+    let j = s.corner(b, n, of, 0.0)
+    let k = s.corner(c, n, of, 0.0)
+    let l = s.corner(d, n, of, 0.0)
+    s.three(i, j, k)
+    s.three(i, k, l)
+}
+/// A box from eight corners: a side, and the one across from it in the same order.
+fn Shape.block(mut s: Shape, a: V3, b: V3, c: V3, d: V3, e: V3, f: V3, g: V3, h: V3, of: f64) {
+    let mid = a.add(b).add(c).add(d).add(e).add(f).add(g).add(h).by(0.125)
+    s.side(a, b, c, d, mid, of)
+    s.side(e, f, g, h, mid, of)
+    s.side(a, b, f, e, mid, of)
+    s.side(b, c, g, f, mid, of)
+    s.side(c, d, h, g, mid, of)
+    s.side(d, a, e, h, mid, of)
+}
+/// A flat piece that faces away from `mid`, whichever way round its corners are given.
+fn Shape.side(mut s: Shape, a: V3, b: V3, c: V3, d: V3, mid: V3, of: f64) {
+    if b.sub(a).cross(c.sub(a)).dot(a.add(c).by(0.5).sub(mid)) >= 0.0 { s.quad(a, b, c, d, of) } else { s.quad(a, d, c, b, of) }
+}
+/// A place so far along each of three directions from `at`.
+fn off(at: V3, a: V3, x: f64, b: V3, y: f64, c: V3, z: f64) -> V3 { at.add(a.by(x)).add(b.by(y)).add(c.by(z)) }
+const UP: V3 = V3 { x: 0.0, y: 0.0, z: 1.0 }
+const AHEAD: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// A bar between two places, `w` across and `t` through.
+fn Shape.bar(mut s: Shape, a: V3, b: V3, w: f64, t: f64, of: f64) {
+    let along = b.sub(a).unit()
+    let side = along.cross(v3(0.0, 1.0, 0.0)).unit().by(w / 2.0)
+    let deep = side.unit().cross(along).by(t / 2.0)
+    let none = v3(0.0, 0.0, 0.0)
+    s.block(off(a, side, -1.0, deep, -1.0, none, 0.0), off(a, side, 1.0, deep, -1.0, none, 0.0), off(b, side, 1.0, deep, -1.0, none, 0.0), off(b, side, -1.0, deep, -1.0, none, 0.0), off(a, side, -1.0, deep, 1.0, none, 0.0), off(a, side, 1.0, deep, 1.0, none, 0.0), off(b, side, 1.0, deep, 1.0, none, 0.0), off(b, side, -1.0, deep, 1.0, none, 0.0), of)
+}
+
+// What a part of the ship is made of.
+const HULL: f64 = 0.0
+const TRIM: f64 = 1.0
+const GLASS: f64 = 2.0
+const FLAME: f64 = 3.0
+
+/// A shape turned on a wheel, along y: each row is how far along and how far out.
+fn Shape.lathe(mut s: Shape, rows: [(f64, f64)], round: u64, of: f64) {
+    let first = (s.v.len() / CORNER).to_u32()
+    for i in 0..rows.len() {
+        let before = rows[if i == 0 { 0 } else { i - 1 }]
+        let after = rows[if i + 1 == rows.len() { i } else { i + 1 }]
+        // Rows go from the nose back, so along falls.
+        let dy = after.0 - before.0
+        let dr = after.1 - before.1
+        for j in 0..round + 1 {
+            let a = j.to_f64() / round.to_f64() * TAU
+            let out = v3(std.f64.cos(a), 0.0, std.f64.sin(a))
+            let n = out.by(-dy).add(v3(0.0, dr, 0.0)).unit()
+            let _ = s.corner(out.by(rows[i].1).add(v3(0.0, rows[i].0, 0.0)), n, of, i.to_f64() / (rows.len() - 1).to_f64())
+        }
+    }
+    let wide = round.to_u32() + 1
+    for i in 0..(rows.len() - 1).to_u32() {
+        for j in 0..round.to_u32() {
+            let a = first + i * wide + j
+            s.three(a, a + 1, a + wide)
+            s.three(a + 1, a + wide + 1, a + wide)
+        }
+    }
+}
+
+/// How far the ship's feet are behind its middle.
+pub const FEET: f64 = 5.3
+
+/// The rocket, its nose along y.
+pub fn ship_shape() -> Shape {
+    let s = Shape {}
+    s.lathe([(6.4, 0.0), (6.2, 0.2), (5.6, 0.52), (4.6, 0.95), (3.4, 1.3), (2.2, 1.52), (2.2, 1.56), (1.9, 1.58), (1.9, 1.55), (0.4, 1.62), (-1.0, 1.56), (-2.2, 1.34), (-3.2, 1.05), (-3.6, 0.9), (-3.6, 0.0)], 40, HULL)
+    s.lathe([(-3.5, 0.45), (-3.9, 0.5), (-4.4, 0.72), (-4.7, 0.94), (-4.65, 0.8), (-4.0, 0.3), (-4.0, 0.0)], 28, TRIM)
+    // Three fins, which are its legs too.
+    for i in 0..3 {
+        let a = (i.to_f64() / 3.0 + 0.25) * TAU
+        let out = v3(std.f64.cos(a), 0.0, std.f64.sin(a))
+        let side = v3(-std.f64.sin(a), 0.0, std.f64.cos(a))
+        let mid = v3(0.0, 0.0, 0.0)
+        s.block(off(mid, out, 1.3, AHEAD, -0.4, side, -0.1), off(mid, out, 1.0, AHEAD, -3.2, side, -0.1), off(mid, out, 2.7, AHEAD, -4.3, side, -0.07), off(mid, out, 2.5, AHEAD, -2.9, side, -0.07), off(mid, out, 1.3, AHEAD, -0.4, side, 0.1), off(mid, out, 1.0, AHEAD, -3.2, side, 0.1), off(mid, out, 2.7, AHEAD, -4.3, side, 0.07), off(mid, out, 2.5, AHEAD, -2.9, side, 0.07), TRIM)
+        s.block(off(mid, out, 2.5, AHEAD, -2.9, side, -0.13), off(mid, out, 2.55, AHEAD, -FEET, side, -0.13), off(mid, out, 2.85, AHEAD, -FEET, side, -0.13), off(mid, out, 2.85, AHEAD, -3.1, side, -0.13), off(mid, out, 2.5, AHEAD, -2.9, side, 0.13), off(mid, out, 2.55, AHEAD, -FEET, side, 0.13), off(mid, out, 2.85, AHEAD, -FEET, side, 0.13), off(mid, out, 2.85, AHEAD, -3.1, side, 0.13), TRIM)
+    }
+    // Its window: an eclipse, black with a bright edge.
+    for i in 0..2 {
+        let up = if i == 0 { 1.0 } else { -1.0 }
+        let mid = v3(0.0, 2.95, up * 1.4)
+        let n = v3(0.0, 0.3, up).unit()
+        let b = standing(n)
+        let c = s.corner(mid.add(n.by(0.13)), n, GLASS, 0.0)
+        for j in 0..33 {
+            let a = j.to_f64() / 32.0 * TAU
+            let d = b.r.by(std.f64.cos(a)).add(b.f.by(std.f64.sin(a)))
+            let at = s.corner(mid.add(d.by(0.62)).add(n.by(0.1)), n, GLASS, 1.0)
+            let under = s.corner(mid.add(d.by(0.66)).sub(n.by(0.5)), d, TRIM, 0.0)
+            if j > 0 { s.three(c, at - 2, at); s.three(at - 2, under - 2, at); s.three(at, under - 2, under) }
+        }
+    }
+    s.lathe([(-4.5, 0.7), (-5.2, 0.85), (-6.5, 0.7), (-8.5, 0.35), (-11.0, 0.0)], 20, FLAME)
+    s
+}
+
+fn dash_edge(x: f64) -> V3 { v3(x, 1.5 - 0.26 * x * x, -0.64 - 0.05 * x * x) }
+
+/// What the cockpit has round its window, as seen from the seat: across is x, ahead y, up z.
+pub fn cockpit_shape() -> Shape {
+    let s = Shape {}
+    // The dashboard: a curved top edge, a lip, and the slope down to you.
+    let cells: u64 = 28
+    for i in 0..cells {
+        let a = -1.9 + 3.8 * i.to_f64() / cells.to_f64()
+        let b = -1.9 + 3.8 * (i + 1).to_f64() / cells.to_f64()
+        let (ta, tb) = (dash_edge(a), dash_edge(b))
+        let (la, lb) = (ta.add(v3(0.0, -0.16, 0.012)), tb.add(v3(0.0, -0.16, 0.012)))
+        s.quad(la, lb, tb, ta, HULL)
+        let (da, db) = (la.add(v3(0.0, -0.05, -0.05)), lb.add(v3(0.0, -0.05, -0.05)))
+        s.quad(da, db, lb, la, TRIM)
+        s.quad(v3(da.x * 0.8, 0.5, -0.98), v3(db.x * 0.8, 0.5, -0.98), db, da, TRIM)
+    }
+    // The window's frame.
+    for i in 0..2 {
+        let k = if i == 0 { -1.0 } else { 1.0 }
+        s.bar(v3(k * 1.3, 1.16, -0.74), v3(k * 1.1, 1.12, 0.35), 0.075, 0.1, HULL)
+        s.bar(v3(k * 1.1, 1.12, 0.33), v3(k * 0.62, 1.1, 0.86), 0.075, 0.1, HULL)
+    }
+    s.bar(v3(-0.66, 1.1, 0.84), v3(0.66, 1.1, 0.84), 0.075, 0.1, HULL)
+    s
+}
+
+/// The ground as far as you can see it, finer where you walk. Its last two numbers are unused.
+pub fn ground_shape(g: Ground) -> Shape {
+    let s = Shape {}
+    let rings: u64 = 120
+    let round: u64 = 168
+    for i in 0..rings + 1 {
+        let t = i.to_f64() / rings.to_f64()
+        let r = 300.0 * (0.35 * t + 0.65 * t * t * t)
+        for j in 0..round + 1 {
+            let a = j.to_f64() / round.to_f64() * TAU
+            let x = r * std.f64.cos(a)
+            let y = r * std.f64.sin(a)
+            let _ = s.corner(v3(x, y, g.height(x, y)), g.slope(x, y), 0.0, 0.0)
+        }
+    }
+    let wide = round.to_u32() + 1
+    for i in 0..rings.to_u32() {
+        for j in 0..round.to_u32() {
+            let a = i * wide + j
+            s.three(a, a + wide, a + 1)
+            s.three(a + 1, a + wide, a + wide + 1)
+        }
+    }
+    s
+}
+
+pub const STONE_WIDE: f64 = 2.5
+pub const STONE_DEEP: f64 = 0.42
+
+/// Where the words on a stone start, at most this far up: a tall one is still read at the height of your eyes.
+const WORDS: f64 = 3.0
+
+/// One side of a stone with its words on it.
+fn words(mut s: Shape, at: V3, face: V3, wide: V3, deep: V3, of: f64, reach: f64, high: f64) {
+    let a = s.corner(off(at, wide, -1.0, deep, 1.0, UP, 0.0), face, of, -10.0 - reach)
+    let b = s.corner(off(at, wide, 1.0, deep, 1.0, UP, 0.0), face, of, 10.0 + reach)
+    let c = s.corner(off(at, wide, 1.0, deep, 1.0, UP, high), face, of, 10.0 + reach - high)
+    let d = s.corner(off(at, wide, -1.0, deep, 1.0, UP, high), face, of, -10.0 - reach + high)
+    s.three(a, b, c)
+    s.three(a, c, d)
+}
+
+/// The songs' stones, which say the same on both sides. A side with words has its stone's number, and ten more than how far below its words' start it is, which is less than 0 on the left side.
+/// The other sides have -1 for the number.
+pub fn stones_shape(g: Ground) -> Shape {
+    let s = Shape {}
+    for i in 0..g.stones.len() {
+        let t = g.stones[i]
+        let side = v3(-t.face.y, t.face.x, 0.0)
+        let wide = side.by(STONE_WIDE / 2.0)
+        let deep = t.face.by(STONE_DEEP / 2.0)
+        let of = i.to_f64()
+        let reach = std.f64.min(t.high, WORDS)
+        words(mut s, t.pos, t.face, wide, deep, of, reach, t.high)
+        words(mut s, t.pos, t.face.by(-1.0), wide.by(-1.0), deep.by(-1.0), of, reach, t.high)
+        let low = -0.6
+        s.quad(off(t.pos, wide, 1.0, deep, 1.0, UP, low), off(t.pos, wide, 1.0, deep, -1.0, UP, low), off(t.pos, wide, 1.0, deep, -1.0, UP, t.high), off(t.pos, wide, 1.0, deep, 1.0, UP, t.high), -1.0)
+        s.quad(off(t.pos, wide, 1.0, deep, -1.0, UP, low), off(t.pos, wide, -1.0, deep, -1.0, UP, low), off(t.pos, wide, -1.0, deep, -1.0, UP, 0.0), off(t.pos, wide, 1.0, deep, -1.0, UP, 0.0), -1.0)
+        s.quad(off(t.pos, wide, -1.0, deep, -1.0, UP, low), off(t.pos, wide, -1.0, deep, 1.0, UP, low), off(t.pos, wide, -1.0, deep, 1.0, UP, t.high), off(t.pos, wide, -1.0, deep, -1.0, UP, t.high), -1.0)
+        s.quad(off(t.pos, wide, -1.0, deep, 1.0, UP, t.high), off(t.pos, wide, 1.0, deep, 1.0, UP, t.high), off(t.pos, wide, 1.0, deep, -1.0, UP, t.high), off(t.pos, wide, -1.0, deep, -1.0, UP, t.high), -1.0)
+        s.quad(off(t.pos, wide, -1.0, deep, 1.0, UP, low), off(t.pos, wide, 1.0, deep, 1.0, UP, low), off(t.pos, wide, 1.0, deep, 1.0, UP, 0.0), off(t.pos, wide, -1.0, deep, 1.0, UP, 0.0), -1.0)
+    }
+    s
+}
+
+/// Stars: which way each is, how large and how bright. Most are scattered; the rest make a faint band across the sky.
+pub fn stars_shape() -> Shape {
+    let s = Shape {}
+    let d = Dice.of(0.37)
+    let band = standing(v3(0.35, 0.25, 0.9).unit())
+    for i in 0..3600 {
+        let a = d.roll() * TAU
+        let flat = i % 2 == 0
+        let z = if flat { (d.roll() + d.roll() + d.roll() - 1.5) * 0.26 } else { d.roll() * 2.0 - 1.0 }
+        let r = std.f64.sqrt(std.f64.max(0.0, 1.0 - z * z))
+        let way = band.r.by(r * std.f64.cos(a)).add(band.f.by(r * std.f64.sin(a))).add(band.u.by(z))
+        let bright = std.f64.pow(d.roll(), if flat { 5.0 } else { 3.2 })
+        let _ = s.corner(way, v3(0.0, 0.0, 0.0), 0.9 + 1.9 * bright, 0.16 + 0.84 * bright)
+        s.i.push(i.to_u32())
+    }
+    s
+}
+
+/// Specks that go by, which is how you see you're moving: places in a box that goes along with the ship. Each is a line: 0 its head, 1 its tail.
+pub fn dust_shape() -> Shape {
+    let s = Shape {}
+    let d = Dice.of(0.71)
+    for _ in 0..520 {
+        let p = v3(d.roll(), d.roll(), d.roll())
+        let bright = 0.25 + 0.75 * d.roll()
+        let a = s.corner(p, v3(0.0, 0.0, 0.0), 0.0, bright)
+        let b = s.corner(p, v3(0.0, 0.0, 0.0), 1.0, bright)
+        s.i.push(a)
+        s.i.push(b)
+    }
+    s
+}
+
+/// Every genre's orbits, as lines; the first of the last two numbers is the genre's, the second how far out (0 to 1).
+pub fn orbits_shape(g: Galaxy) -> Shape {
+    let s = Shape {}
+    let round: u64 = 120
+    for k in 0..g.suns.len() {
+        for r in g.suns[k].rings {
+            for j in 0..round {
+                let a = j.to_f64() / round.to_f64() * TAU
+                let p = g.suns[k].pos.add(g.suns[k].plane.r.by(r * std.f64.cos(a))).add(g.suns[k].plane.f.by(r * std.f64.sin(a)))
+                let at = s.corner(p, g.suns[k].plane.u, k.to_f64(), r / std.f64.max(1.0, g.suns[k].reach))
+                s.i.push(at)
+                s.i.push(if j + 1 == round { at + 1 - round.to_u32() } else { at + 1 })
+            }
+        }
+    }
+    s
+}

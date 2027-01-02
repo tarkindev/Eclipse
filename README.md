@@ -10,6 +10,7 @@ Home, the Library, the taste map and the taste profile are four views of one spa
 - **Rewind.** Take the map and the taste profile back to an earlier date and watch your taste form, or go through your albums by the year they came out.
 - **Lyrics.** The words of whatever is playing, over the whole window, following the song line by line or word by word. See [Lyrics](#lyrics).
 - **Routes.** Choose two albums and Eclipse finds a way between them through your own, each close to the last. Put it in Up next and play it.
+- **Flying.** Get in a rocket and fly through your map in 3D. Every album is a planet you can land on and walk around.
 - **Lists.** An open space to lay albums and songs out on, in your library or not. Put them anywhere, at any size and tilt, as sleeves or records, and write and draw between them. Each list has its own stats, and friends see the ones you share. See [Lists](#lists).
 - **Taste profile.** Your albums stacked by score, decade, genre or artist, with your rating habits, favorite genres and top artists. Set your scores against a friend's or an imported profile's: genre match, rating agreement, where you disagree, and their favorites you haven't heard.
 - **Bring music in.** Bring in ratings from RateYourMusic, Album of the Year, any spreadsheet, Spotify or Apple Music data exports, or Last.fm. Apple Music's export (from privacy.apple.com) brings in your library's albums, and its play activity feeds play counts and Wrapped, the same as Spotify's streaming history. Export your own taste as a file a friend can import to compare.
@@ -408,6 +409,17 @@ It is for looking: nothing can be rated or played until you leave it, with **Bac
 
 **Put in Up next** lines the albums up without starting them. Those that open in Spotify or another service may need a press of play there, as Up next does (see [Playing music](#playing-music)).
 
+## Flying
+
+**Fly**, on the taste map, puts you in a rocket. The galaxy is your map in 3D: genres are where they are on the map, at different heights, and their albums circle them, closer the higher you rated them. Albums you rated 4½ stars or more have a ring. Friends who share with you are out there too, with their own albums around them.
+
+You start in the cockpit; **Outside** shows the ship from behind. Steer by dragging or with the arrow keys, or let the ship fly itself: click anything in sight, or open the **star chart** and choose an album, genre or friend.
+
+Every album is a planet to land on. Its cover is the landing pad, and its songs are stones along a path, in order, with your scores and plays on them. Walk up to one to play the album from there or score the song. By the ship you can rate the album, read your review or open the album.
+
+On a phone, drag to steer, and use the slider and **Boost** for speed. On the ground the left side of the screen walks and the right side looks around; tapping a song walks you to it. With reduced motion on in your system settings, the ship takes you places without the sway or the rush.
+
+
 ## Importing
 
 Every import shows a preview first. Then choose:
@@ -529,7 +541,7 @@ Global media shortcuts work from any app:
 
 Change them under `shortcuts` in `config.local.json` using [Electron accelerator syntax](https://www.electronjs.org/docs/latest/api/accelerator), then restart. A shortcut another app already holds is reported in the terminal.
 
-In the app, **Esc** closes the album panel and the lyrics. While you time lyrics, **Space** marks a line and **Backspace** takes the last one back. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll or double-click to zoom, drag to move, right-drag (or Shift-drag) to turn and tilt it, and click a genre or a person to fly in or a record to open it. From the keyboard, Tab steps through the genres and the people around them; with the map focused, the arrow keys move it, + and − zoom, and **Esc** steps back: from a person to everyone, then to your whole map.
+In the app, **Esc** closes the album panel and the lyrics. While you time lyrics, **Space** marks a line and **Backspace** takes the last one back. In Wrapped, → (or Space) goes to the next slide, ← goes back, R starts over, M turns the music off or on and **Esc** closes it. On the map, scroll or double-click to zoom, drag to move, right-drag (or Shift-drag) to turn and tilt it, and click a genre or a person to fly in or a record to open it. From the keyboard, Tab steps through the genres and the people around them; with the map focused, the arrow keys move it, + and − zoom, and **Esc** steps back: from a person to everyone, then to your whole map. While flying, the arrow keys steer, W and S set the speed, Shift or Space boosts, F lands and takes off, V changes the view, M opens the star chart and **Esc** leaves. On an album, W A S D walks, Shift runs, Space jumps, Enter plays the song you're at, 1 to 9 and 0 (for 10) score it and P pauses.
 
 ## How media control works
 
@@ -556,9 +568,19 @@ blood/                 Eclipse's rules, written in Blood: matching, imports, pla
   lists.blood          what a list may hold, what of it a friend is sent, and its stats
   lyrics.blood         what lyrics say is sung when, and which answer is the song
   checks/              compares the rules with the JavaScript they replaced, and checks the lyrics rules and what a playing track is taken for
+flight/                flying, written in Blood: a second, smaller module that runs in the window, for every frame
+  galaxy.blood         the map in 3D: where each genre and album is
+  ship.blood           the ship: steering, flying itself, landing, walking, taking off
+  ground.blood         an album's ground, and where its songs stand
+  shapes.blood         the shapes of the ship, the ground, the stones and the stars
+  seeing.blood         what's in sight, which names have room, what's pointed at, the star chart
+  window.blood         what the window asks for
+  vec.blood            directions, chance and noise
+  checks.js            checks all of it
 src/                   the app code; ships as code updates
   core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
     eclipse.wasm       Eclipse's rules, built from blood/ (npm run blood)
+    flight.wasm        flying, built from flight/ (npm run blood)
     blood.js           starts the rules and carries questions to them and answers back
     host.js            what the code asks of where it runs (saved data, the user's files, dialogs, sign-ins); each app fills it in
     app.js             everything the window asks for, by channel; background genre tagging, covers, track lists; what's playing
@@ -622,6 +644,10 @@ src/                   the app code; ships as code updates
     library.js, taste.js, import.js   the Library, the taste profile and Settings
     lyrics.js          Lyrics: the words over everything, other versions, editing and timing them
     lyricstage.js      draws the record, its light and the words around it
+    flight.js          starts flying (flight.wasm) and asks it about each frame
+    cosmos.js          draws the galaxy, the ship and an album's ground (WebGL)
+    voyage.js          Flying: keys, mouse and touch, the words on screen, the star chart
+    voyage.css         how those look
     lists.js           Lists: the overview, the canvas and arranging it, its stats, and the lists in an album's panel
     player.js          the strip at the bottom that shows what's playing on every screen but Home
     account.js         Your account in Settings, and the questions asked when signing in and out
@@ -698,6 +724,8 @@ After changing anything in `blood/`, run `npm run blood` and commit the new `src
 `node blood/checks/compare.js <folder>` asks the rules and the JavaScript they replaced the same made-up questions and shows any answer that differs. `<folder>` holds that older source (for example `git worktree add ../eclipse-before 7ba157d`); add names such as `library sync` to compare only those parts.
 
 `node blood/checks/lyrics.js` checks the lyrics rules on made-up words.
+
+Flying is a second module, built from `flight/` into `src/core/flight.wasm` by the same `npm run blood`; commit it the same way. It runs in the window itself, because a frame can't wait for an answer from another process, so the page's rules allow WebAssembly. `node flight/checks.js` checks it: getting to every album without going through anything, landing, walking to every song, and how long a frame takes.
 
 `node blood/checks/playing.js` checks which library album a playing track is taken for, however the player credits its artists.
 

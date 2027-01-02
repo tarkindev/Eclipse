@@ -1,0 +1,132 @@
+/// Where everything is. The taste map, lifted into three dimensions: every genre (and person) keeps its
+/// place on the map, at a height of its own and with its orbits leaning its own way, and every
+/// album is a planet on the orbit its rating gives it.
+namespace flight
+
+/// How many of a flight's units go into one of the map's.
+pub const UNIT: f64 = 100.0
+
+pub struct Sun {
+    pub pos: V3
+    pub b: f64          // the black body's radius; 0 for albums that no genre pulls on
+    pub reach: f64      // how far out its orbits go
+    pub plane: Basis    // the one they lie in
+    pub rings: Vec<f64> // how far out each is
+    pub mass: f64       // 0 to 1: how much the genre is loved
+    pub person: bool
+}
+@derive(Copy)
+pub struct Planet {
+    pub pos: V3
+    pub r: f64
+    pub sun: u64
+    pub rating: f64
+    pub seed: f64
+}
+pub struct Galaxy { pub suns: Vec<Sun> = [], pub planets: Vec<Planet> = [], pub mid: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, pub reach: f64 = 1000.0 }
+
+/// The lines of some text, which is how names are handed over.
+fn lines_of(t: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..t.len() { if t[i] == '\n' { out.push((from, i)); from = i + 1 } }
+    out
+}
+
+pub const SUN_ROW: u64 = 8    // x, y, body, reach, mass, a person, no pull of its own, orbits
+pub const PLANET_ROW: u64 = 5 // its sun, how far out, which way, size, rating
+
+/// Lifts the map. `suns` and `planets` are rows of numbers as the map has them, each sun's followed by the
+/// radii of its orbits, and the names (a line each) decide what chance does.
+pub fn lift(suns: [f64], sun_names: [u8], planets: [f64], planet_names: [u8]) -> Galaxy {
+    let out = Galaxy {}
+    let names = lines_of(sun_names)
+    let low: f64 = 1.0e9
+    let high: f64 = -1.0e9
+    let at: u64 = 0
+    while at + SUN_ROW <= suns.len() {
+        low = std.f64.min(low, suns[at + 1] - suns[at + 3])
+        high = std.f64.max(high, suns[at + 1] + suns[at + 3])
+        at += SUN_ROW + suns[at + 7].to_u64()
+    }
+    let deep = std.f64.max(0.0, high - low)
+    at = 0
+    while at + SUN_ROW <= suns.len() && out.suns.len() < names.len() {
+        let name = sun_names[names[out.suns.len()].0..names[out.suns.len()].1]
+        let mass = suns[at + 4]
+        let lean = 0.16 + 0.42 * seed_of(name, 1)
+        let to = seed_of(name, 2) * TAU
+        let up = v3(std.f64.sin(lean) * std.f64.cos(to), std.f64.sin(lean) * std.f64.sin(to), std.f64.cos(lean))
+        // The heaviest stay near the middle, the light ones go further up and down.
+        let z = (seed_of(name, 3) - 0.5) * deep * 0.85 * (1.0 - 0.6 * mass)
+        let rings: Vec<f64> = []
+        let many = suns[at + 7].to_u64()
+        for i in 0..many { if at + SUN_ROW + i < suns.len() { rings.push(suns[at + SUN_ROW + i] * UNIT) } }
+        out.suns.push(Sun {
+            pos: v3(suns[at], -suns[at + 1], z).by(UNIT) // the map's y goes down the screen
+            b: if suns[at + 6] > 0.0 { 0.0 } else { suns[at + 2] * UNIT * 0.9 }
+            reach: suns[at + 3] * UNIT
+            plane: standing(up)
+            rings
+            mass
+            person: suns[at + 5] > 0.0
+        })
+        at += SUN_ROW + many
+    }
+    let called = lines_of(planet_names)
+    for i in 0..planets.len() / PLANET_ROW {
+        let row = planets[i * PLANET_ROW..(i + 1) * PLANET_ROW]
+        let sun = row[0].to_u64()
+        if sun >= out.suns.len() || i >= called.len() { break }
+        let seed = seed_of(planet_names[called[i].0..called[i].1], 4)
+        let plane = out.suns[sun].plane
+        let size = row[3] * UNIT
+        let way = plane.r.by(std.f64.cos(row[2])).sub(plane.f.by(std.f64.sin(row[2])))
+        // A little above or below its orbit, so a crowded one has depth.
+        let pos = out.suns[sun].pos.add(way.by(row[1] * UNIT)).add(plane.u.by((seed - 0.5) * size))
+        out.planets.push(Planet { pos, r: size * 0.34, sun, rating: row[4], seed })
+    }
+    // Your own genres are the middle of it; people are further out.
+    let sum = v3(0.0, 0.0, 0.0)
+    let weight: f64 = 0.0
+    for s in out.suns { if !s.person { sum = sum.add(s.pos); weight += 1.0 } }
+    if weight > 0.0 { out.mid = sum.by(1.0 / weight) }
+    for s in out.suns { out.reach = std.f64.max(out.reach, s.pos.sub(out.mid).len() + s.reach) }
+    out
+}
+
+/// How far the nearest body's surface is from here, leaving out the planet `but`.
+pub fn Galaxy.gap(g: Galaxy, p: V3, but: i64) -> f64 {
+    let best: f64 = 1.0e9
+    for s in g.suns { if s.b > 0.0 { best = std.f64.min(best, s.pos.sub(p).len() - s.b) } }
+    for i in 0..g.planets.len() { if i.to_i64() != but { best = std.f64.min(best, g.planets[i].pos.sub(p).len() - g.planets[i].r) } }
+    best
+}
+
+/// The same place, moved out of anything it's inside of.
+pub fn Galaxy.clear(g: Galaxy, p: V3) -> V3 {
+    let out = p
+    for s in g.suns {
+        let d = out.sub(s.pos)
+        let least = s.b * 1.3
+        if s.b > 0.0 && d.len() < least { out = s.pos.add(d.unit().by(least)) }
+    }
+    for o in g.planets {
+        let d = out.sub(o.pos)
+        let least = o.r * 1.14 + 4.0
+        if d.len() < least { out = o.pos.add(d.unit().by(least)) }
+    }
+    out
+}
+
+/// A planet's own three directions as it turns: its axis leans a little, each its own way.
+pub fn Planet.turned(p: Planet, time: f64) -> Basis {
+    let lean = 0.1 + 0.3 * p.seed
+    let to = p.seed * 57.0
+    let axis = v3(std.f64.sin(lean) * std.f64.cos(to), std.f64.sin(lean) * std.f64.sin(to), std.f64.cos(lean))
+    let b = standing(axis)
+    let a = p.seed * TAU + time * 0.035
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    Basis { r: b.r.by(c).add(b.f.by(s)), f: b.f.by(c).sub(b.r.by(s)), u: b.u }
+}
