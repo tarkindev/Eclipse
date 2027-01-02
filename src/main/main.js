@@ -162,7 +162,7 @@ function updatePresence() {
   const m = core.nowState();
   const claim = m.internal ? null : core.playingClaim(m);
   const album = m.internal ? core.store.data.albums[m.albumId || m.singleId] || null
-    : (claim && claim.entry) || (m.status === 'active' && m.artist && m.album ? core.store.find({ artist: m.artist, title: m.album }) : null);
+    : claim && claim.entry;
   let rated = 0;
   for (const a of Object.values(core.store.data.albums)) if (a.rating) rated++;
   // A cover saved on this computer shows through its uploaded copy (the logo until that's ready).

@@ -305,8 +305,7 @@ const Playback = (() => {
     if (!handoff || s.status !== 'active' || s.internal) return false;
     const a = App.byId.get(handoff.id);
     if (!a) return false;
-    const claimed = s.albumId || s.singleId;
-    const album = claimed ? App.byId.get(claimed) : s.album ? App.findByKey(s.artist, s.album) || (s.albumArtist ? App.findByKey(s.albumArtist, s.album) : null) : null;
+    const album = App.albumOf(s);
     const song = handoff.track !== null && a.tracks[handoff.track] ? a.tracks[handoff.track].title : '';
     if (song) return songKey(song) === songKey(s.title) && (!album || album.id === a.id);
     return Boolean(album && album.id === a.id);

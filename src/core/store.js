@@ -274,6 +274,13 @@ class Store extends EventEmitter {
     return this.data.albums[blood.call('lib.albumOfSingle', this.albums(), single, songs)] || null;
   }
 
+  /** The library album a playing track names ({ artist, albumArtist, album }), or null, however the player credits its artists. */
+  albumPlaying(p) {
+    if (!p || !p.album) return null;
+    const list = this.albums().map(({ id, title, artist, custom }) => ({ id, title, artist, custom }));
+    return this.data.albums[blood.call('lib.albumPlaying', list, { artist: p.artist, albumArtist: p.albumArtist, album: p.album })] || null;
+  }
+
   rememberHeard(a, heard) {
     const next = blood.call('lib.heard', a, heard);
     if (!next) return;

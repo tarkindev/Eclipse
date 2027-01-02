@@ -553,7 +553,7 @@ blood/                 Eclipse's rules, written in Blood: matching, imports, pla
   journeys.blood       the map at an earlier date (Rewind), and a way between two albums (Routes)
   lists.blood          what a list may hold, what of it a friend is sent, and its stats
   lyrics.blood         what lyrics say is sung when, and which answer is the song
-  checks/              compares the rules with the JavaScript they replaced, and checks the lyrics rules
+  checks/              compares the rules with the JavaScript they replaced, and checks the lyrics rules and what a playing track is taken for
 src/                   the app code; ships as code updates
   core/                Eclipse itself, shared by the Windows app and the web app: no Node or Electron here
     eclipse.wasm       Eclipse's rules, built from blood/ (npm run blood)
@@ -696,6 +696,8 @@ After changing anything in `blood/`, run `npm run blood` and commit the new `src
 `node blood/checks/compare.js <folder>` asks the rules and the JavaScript they replaced the same made-up questions and shows any answer that differs. `<folder>` holds that older source (for example `git worktree add ../eclipse-before 7ba157d`); add names such as `library sync` to compare only those parts.
 
 `node blood/checks/lyrics.js` checks the lyrics rules on made-up words.
+
+`node blood/checks/playing.js` checks which library album a playing track is taken for, however the player credits its artists.
 
 ## Troubleshooting
 
