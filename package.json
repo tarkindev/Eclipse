@@ -1,7 +1,7 @@
 {
   "name": "eclipse",
   "productName": "Eclipse",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Eclipse: rate albums, import your taste, and see it on a map. On Windows, the web and your phone.",
   "author": "TarkinDev",
   "main": "shell/boot.js",
